@@ -4,6 +4,13 @@ import type { SectionConfig } from "@/lib/waas/templates/types";
 import { assignMissingIds } from "@/lib/waas/sections/section-ids";
 import { generateIndustryKeywordPlan } from "@/lib/waas/services/keyword-generator";
 import { validateGa4Id, validateGtmId } from "@/lib/waas/analytics";
+import { createClient as createServerClient } from "@/lib/supabase/server";
+import { isPlatformAdmin } from "@/lib/auth/admin";
+import {
+  saveTenantAnalytics,
+  type TenantReadClient,
+} from "@/lib/waas/analytics-store";
+import type { GuardedClient } from "@/lib/waas/sections/guarded-write";
 import { getAdminClient } from "./_shared";
 import type { ActionResult } from "./_shared";
 import { saveTenantSiteVersion } from "./_versioning";
@@ -249,31 +256,33 @@ export async function updateTenantAnalytics(
   if (!ga4.ok) return { success: false, error: ga4.error };
   const gtm = validateGtmId(input.gtmContainerId);
   if (!gtm.ok) return { success: false, error: gtm.error };
+  // Only platform admins may change tracking IDs. The admin layout guards the
+  // page, but a server action can be called directly, so check here too.
+  const authClient = await createServerClient();
+  const {
+    data: { user },
+  } = await authClient.auth.getUser();
+  if (!user || !(await isPlatformAdmin(authClient, user))) {
+    return { success: false, error: "Admin access required." };
+  }
   try {
     const supabase = getAdminClient();
-    const { data: tenantRow, error: fetchErr } = await supabase
-      .from("tenants")
-      .select("brand_config, slug")
-      .eq("id", tenantId)
-      .single();
-    if (fetchErr || !tenantRow)
+    const saved = await saveTenantAnalytics(
+      supabase as unknown as TenantReadClient & GuardedClient,
+      tenantId,
+      { ga4_measurement_id: ga4.value, gtm_container_id: gtm.value },
+    );
+    if (saved.status === "not_found")
       return { success: false, error: "Tenant not found" };
-    const row = tenantRow as {
-      brand_config: Record<string, unknown> | null;
-      slug: string;
-    };
-    const updatedBrandConfig = {
-      ...(row.brand_config ?? {}),
-      analytics: {
-        ga4_measurement_id: ga4.value,
-        gtm_container_id: gtm.value,
-      },
-    };
-    const { error: updateErr } = await supabase
-      .from("tenants")
-      .update({ brand_config: updatedBrandConfig })
-      .eq("id", tenantId);
-    if (updateErr) return { success: false, error: updateErr.message };
+    if (saved.status === "conflict")
+      return {
+        success: false,
+        error:
+          "This tenant was changed by someone else while saving. Reload and try again.",
+      };
+    if (saved.status === "error")
+      return { success: false, error: saved.message };
+    const row = { slug: saved.slug };
     revalidatePath(`/admin/dashboard/${tenantId}`);
     revalidatePath("/_sites", "layout");
     revalidatePath(`/_sites/${row.slug}`);
