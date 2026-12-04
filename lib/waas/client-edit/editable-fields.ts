@@ -129,7 +129,7 @@ export const SECTION_LABELS: Record<string, string> = {
 };
 
 // Sections the client cannot toggle off (always required)
-const REQUIRED_SECTION_IDS = new Set<string>(["hero", "booking"]);
+const REQUIRED_SECTION_IDS = new Set<string>(["hero", "services", "booking"]);
 
 function sectionLabel(id: string, order: number): string {
   const base = SECTION_LABELS[id] ?? id;

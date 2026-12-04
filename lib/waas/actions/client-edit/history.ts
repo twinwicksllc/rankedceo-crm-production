@@ -1,5 +1,6 @@
 "use server";
 
+import { LAYOUT_EVENT_PATH } from "@/lib/waas/sections/layout";
 import { revalidatePath } from "next/cache";
 import {
   resolveClientEditSession,
@@ -130,10 +131,14 @@ export async function getClientEditHistory(
         aiIntent: r.ai_intent,
         createdAt: r.created_at,
         variantIndex: r.variant_index,
-        undoable: isPathUndoable(
-          r.field_path,
-          sectionsByVariant.get(r.variant_index) ?? [],
-        ),
+        // Layout changes are restored from the version snapshot, not by
+        // re-applying a path, so the history list cannot undo them.
+        undoable:
+          r.field_path !== LAYOUT_EVENT_PATH &&
+          isPathUndoable(
+            r.field_path,
+            sectionsByVariant.get(r.variant_index) ?? [],
+          ),
       };
     });
 
@@ -315,6 +320,13 @@ export async function undoClientEdit(
     // Security: must belong to this tenant and this review token
     if (ev.tenant_id !== tenantId || ev.review_token_hash !== tokenHash) {
       return { success: false, error: "Edit event not found." };
+    }
+
+    if (ev.field_path === LAYOUT_EVENT_PATH) {
+      return {
+        success: false,
+        error: "Layout changes cannot be undone from the edit history.",
+      };
     }
 
     // Old position-based paths are unsafe once sections have stable ids.
