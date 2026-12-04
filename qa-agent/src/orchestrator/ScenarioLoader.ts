@@ -71,7 +71,7 @@ const AssertUrlStepSchema = BaseStepSchema.extend({
 const AssertDbStepSchema = BaseStepSchema.extend({
   type: z.literal("assert_db"),
   table: z.string(),
-  where: z.record(z.unknown()),
+  where: z.record(z.string(), z.unknown()),
   expected_count: z.number(),
 });
 const HandoffStepSchema = BaseStepSchema.extend({
@@ -118,7 +118,7 @@ export async function loadScenario(filePath: string): Promise<Scenario> {
   const result = ScenarioSchema.safeParse(interpolated);
 
   if (!result.success) {
-    const errors = result.error.errors
+    const errors = result.error.issues
       .map((e) => `  ${e.path.join(".")}: ${e.message}`)
       .join("\n");
     throw new Error(`Scenario validation failed for "${filePath}":\n${errors}`);
