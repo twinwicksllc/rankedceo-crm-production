@@ -337,3 +337,34 @@ test("buildEditableFields shows stored review values and skips disabled sections
   const none = buildEditableFields({ sections: [off], brandConfig: {} });
   assert.ok(!none.some((f) => f.path.includes("ownerReviews[")));
 });
+
+// ---------------------------------------------------------------------------
+// B3 PR 3: services is locked like hero and booking
+// ---------------------------------------------------------------------------
+
+test("hero, services and booking toggles are locked; others are not", () => {
+  const mk = (section: string, order: number) =>
+    ({
+      id: section,
+      section,
+      enabled: true,
+      order,
+      config: {},
+      content: {},
+    }) as unknown as SectionConfig;
+  const fields = buildEditableFields({
+    sections: [
+      mk("hero", 0),
+      mk("services", 1),
+      mk("about", 2),
+      mk("booking", 3),
+    ],
+    brandConfig: {},
+  });
+  const toggle = (id: string) =>
+    fields.find((f) => f.kind === "toggle" && f.sectionId === id);
+  for (const id of ["hero", "services", "booking"]) {
+    assert.equal(toggle(id)?.maxLength, -1, `${id} should be locked`);
+  }
+  assert.notEqual(toggle("about")?.maxLength, -1);
+});

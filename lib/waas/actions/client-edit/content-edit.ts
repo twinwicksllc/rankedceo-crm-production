@@ -24,6 +24,7 @@ import {
   resolveEditPathForVariant,
   SECTION_ID_PATTERN,
 } from "@/lib/waas/sections/section-ids";
+import { LOCKED_SECTIONS } from "@/lib/waas/sections/layout";
 import type { SectionConfig } from "@/lib/waas/templates/types";
 import { getAdminClient, classifyEditType } from "./_shared";
 import type { ActionResult } from "./_shared";
@@ -152,6 +153,19 @@ export async function updateClientVariantContent(
       return { success: false, error: resolved.error };
     }
     const patchPath = resolved.path;
+
+    // Hero, services and booking cannot be hidden (the deploy-readiness checks
+    // require them); the Layout rules in lib/waas/sections/layout.ts say the same.
+    const toggle = patchPath.match(/^sections\[(\d+)\]\.enabled$/);
+    if (toggle && (newValue === false || newValue === "false")) {
+      const target = storedSections[Number(toggle[1])];
+      if (target && LOCKED_SECTIONS.has(target.section)) {
+        return {
+          success: false,
+          error: `The ${target.section} section cannot be hidden.`,
+        };
+      }
+    }
 
     // Wrap the array in { sections: [...] } so path semantics read naturally
     const wrapped = { sections: storedSections };
