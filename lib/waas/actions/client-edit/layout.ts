@@ -6,7 +6,13 @@ import {
   hashReviewToken,
   resolveClientEditSession,
 } from "@/lib/waas/client-edit/edit-session";
-import { buildLayout, parseLayoutRequest } from "@/lib/waas/sections/layout";
+import {
+  LAYOUT_EVENT_PATH,
+  buildLayout,
+  idsFromLayoutSnapshot,
+  parseLayoutRequest,
+} from "@/lib/waas/sections/layout";
+import { readAll } from "@/lib/waas/sections/read-all";
 import { SECTION_ID_PATTERN } from "@/lib/waas/sections/section-ids";
 import type { SectionConfig } from "@/lib/waas/templates/types";
 import { getAdminClient } from "./_shared";
@@ -82,19 +88,47 @@ export async function applyLayoutChange(
       ? (variant.sections_json as unknown[])
       : [];
 
-    // Ids that existed before (seen in this variant's edit history), so a new
-    // section never reuses a retired id.
+    // Ids that existed before, so a new section never reuses a retired id:
+    // ids in this variant's edit paths, and ids in the layout snapshots that
+    // earlier layout changes stored in old_value / new_value.
     const retired = new Set<string>();
-    const { data: events } = await supabase
-      .from("client_variant_edit_events")
-      .select("field_path")
-      .eq("tenant_id", tenantId)
-      .eq("variant_id", variant.id)
-      .like("field_path", "sections[id=%")
-      .limit(5000);
-    for (const e of (events ?? []) as { field_path: string }[]) {
+    const pathEvents = await readAll<{ field_path: string }>((from, to) =>
+      supabase
+        .from("client_variant_edit_events")
+        .select("field_path")
+        .eq("tenant_id", tenantId)
+        .eq("variant_id", variant.id)
+        .like("field_path", "sections[id=%")
+        .order("created_at", { ascending: true })
+        .range(from, to),
+    );
+    if (pathEvents.error) {
+      return { success: false, error: "Could not check section history." };
+    }
+    for (const e of pathEvents.rows) {
       for (const m of e.field_path.matchAll(SECTION_REF_IN_PATH_RE)) {
         retired.add(m[1]);
+      }
+    }
+    const layoutEvents = await readAll<{
+      old_value: string | null;
+      new_value: string | null;
+    }>((from, to) =>
+      supabase
+        .from("client_variant_edit_events")
+        .select("old_value, new_value")
+        .eq("tenant_id", tenantId)
+        .eq("variant_id", variant.id)
+        .eq("field_path", LAYOUT_EVENT_PATH)
+        .order("created_at", { ascending: true })
+        .range(from, to),
+    );
+    if (layoutEvents.error) {
+      return { success: false, error: "Could not check section history." };
+    }
+    for (const e of layoutEvents.rows) {
+      for (const v of [e.old_value, e.new_value]) {
+        for (const id of idsFromLayoutSnapshot(v)) retired.add(id);
       }
     }
 

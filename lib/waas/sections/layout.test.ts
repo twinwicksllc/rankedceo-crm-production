@@ -4,6 +4,7 @@ import type { SectionConfig, SectionId } from "@/lib/waas/templates/types";
 import {
   MAX_SECTIONS_PER_TYPE,
   buildLayout,
+  idsFromLayoutSnapshot,
   isRemovable,
   parseLayoutRequest,
   type LayoutEntry,
@@ -287,4 +288,40 @@ test("stored layout is not mutated", () => {
     { kind: "duplicate", from: "about", enabled: true },
   ]);
   assert.equal(JSON.stringify(s), snapshot);
+});
+
+test("stray non-section entries in the stored layout are rejected, not dropped", () => {
+  const s = base();
+  const withStray = [...s, null, { content: "x" }] as unknown[];
+  assert.equal(buildLayout(withStray, keepAll(s)).ok, false);
+});
+
+test("stale stored order values count as a change so they get renumbered", () => {
+  const s = base().map((x, i) => ({ ...x, order: i + 1 }));
+  const r = buildLayout(s, keepAll(s));
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.changed, true);
+    assert.deepEqual(
+      r.sections.map((x) => x.order),
+      [0, 1, 2, 3, 4],
+    );
+  }
+});
+
+test("idsFromLayoutSnapshot reads ids from a stored snapshot and ignores junk", () => {
+  assert.deepEqual(
+    idsFromLayoutSnapshot(
+      JSON.stringify([
+        { id: "hero", section: "hero", enabled: true },
+        { id: "faq-abc123", section: "faq", enabled: false },
+        { id: "BAD ID" },
+        null,
+      ]),
+    ),
+    ["hero", "faq-abc123"],
+  );
+  assert.deepEqual(idsFromLayoutSnapshot(null), []);
+  assert.deepEqual(idsFromLayoutSnapshot("not json"), []);
+  assert.deepEqual(idsFromLayoutSnapshot("{}"), []);
 });

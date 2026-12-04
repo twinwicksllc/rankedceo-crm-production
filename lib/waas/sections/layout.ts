@@ -60,6 +60,20 @@ export const ADDABLE_SECTIONS: ReadonlyArray<SectionId> = [
 export const LAYOUT_EVENT_PATH = "layout";
 export const MAX_LAYOUT_SECTIONS = 40;
 
+/** Section ids listed in a stored layout snapshot (the old_value/new_value of a layout event). */
+export function idsFromLayoutSnapshot(value: string | null): string[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((e) => (isRecord(e) ? e.id : undefined))
+      .filter((id): id is string => isValidSectionId(id));
+  } catch {
+    return [];
+  }
+}
+
 export type LayoutEntry =
   | { kind: "keep"; id: string; enabled: boolean }
   | { kind: "duplicate"; from: string; enabled: boolean }
@@ -150,6 +164,12 @@ export function buildLayout(
   rng: () => number = Math.random,
 ): BuildLayoutResult {
   const current = stored.filter(isSectionLike);
+  if (current.length !== stored.length) {
+    // Legacy stray entries (see isSectionLike) would be dropped by a full replace.
+    return fail(
+      "This site's layout has unexpected data. Please contact support.",
+    );
+  }
   const byId = new Map<string, SectionConfig>();
   for (const s of current) {
     if (!isValidSectionId(s.id)) {
@@ -253,7 +273,10 @@ export function buildLayout(
   // Did anything change? Compare id order, visibility and the set of sections.
   const before = current.map((s) => `${s.id}:${s.enabled !== false}`).join("|");
   const after = renumbered.map((s) => `${s.id}:${s.enabled}`).join("|");
-  const changed = before !== after;
+  // Stale or non-contiguous stored `order` values also count as a change, so
+  // the 0..n-1 renumbering gets saved.
+  const orderStale = current.some((s, i) => s.order !== i);
+  const changed = before !== after || orderStale;
   const keptNow = renumbered.filter((s) => kept.has(s.id as string));
   const keptBefore = current.filter((s) => kept.has(s.id as string));
   if (keptNow.some((s, i) => s.id !== keptBefore[i]?.id)) {
