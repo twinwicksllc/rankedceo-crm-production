@@ -74,3 +74,51 @@ export async function saveTenantAnalytics(
   }
   return { status: "conflict" };
 }
+
+export type SaveBothResult =
+  | { status: "saved"; slug: string; crmCopy: "saved" | "missing" }
+  | { status: "waas_not_found" }
+  | { status: "conflict"; project: "waas" | "crm" }
+  | {
+      status: "error";
+      project: "waas" | "crm";
+      message: string;
+      waasSaved: boolean;
+    };
+
+// Until the client switch (E3) ends the DEC-0025 split, live sites read the
+// WaaS project while the admin dashboard reads the CRM copy. Write the WaaS
+// copy first (it is what visitors see); if that fails, stop without touching
+// the CRM copy. Each write has its own updated_at guard. A tenant missing from
+// the CRM project is reported, not treated as a failure.
+export async function saveTenantAnalyticsBoth(
+  waas: TenantReadClient & GuardedClient,
+  crm: TenantReadClient & GuardedClient,
+  tenantId: string,
+  analytics: TenantAnalytics,
+  options: { attempts?: number; now?: () => string } = {},
+): Promise<SaveBothResult> {
+  const w = await saveTenantAnalytics(waas, tenantId, analytics, options);
+  if (w.status === "not_found") return { status: "waas_not_found" };
+  if (w.status === "conflict") return { status: "conflict", project: "waas" };
+  if (w.status === "error") {
+    return {
+      status: "error",
+      project: "waas",
+      message: w.message,
+      waasSaved: false,
+    };
+  }
+  const c = await saveTenantAnalytics(crm, tenantId, analytics, options);
+  if (c.status === "saved")
+    return { status: "saved", slug: w.slug, crmCopy: "saved" };
+  if (c.status === "not_found")
+    return { status: "saved", slug: w.slug, crmCopy: "missing" };
+  if (c.status === "conflict") return { status: "conflict", project: "crm" };
+  return {
+    status: "error",
+    project: "crm",
+    message: c.message,
+    waasSaved: true,
+  };
+}

@@ -7,11 +7,12 @@ import { validateGa4Id, validateGtmId } from "@/lib/waas/analytics";
 import { createClient as createServerClient } from "@/lib/supabase/server";
 import { isPlatformAdmin } from "@/lib/auth/admin";
 import {
-  saveTenantAnalytics,
+  saveTenantAnalyticsBoth,
   type TenantReadClient,
 } from "@/lib/waas/analytics-store";
 import type { GuardedClient } from "@/lib/waas/sections/guarded-write";
 import { getAdminClient } from "./_shared";
+import { getAdminClient as getWaasClient } from "../client-edit/_shared";
 import type { ActionResult } from "./_shared";
 import { saveTenantSiteVersion } from "./_versioning";
 
@@ -266,22 +267,34 @@ export async function updateTenantAnalytics(
     return { success: false, error: "Admin access required." };
   }
   try {
-    const supabase = getAdminClient();
-    const saved = await saveTenantAnalytics(
-      supabase as unknown as TenantReadClient & GuardedClient,
+    const analytics = {
+      ga4_measurement_id: ga4.value,
+      gtm_container_id: gtm.value,
+    };
+    const saved = await saveTenantAnalyticsBoth(
+      getWaasClient() as unknown as TenantReadClient & GuardedClient,
+      getAdminClient() as unknown as TenantReadClient & GuardedClient,
       tenantId,
-      { ga4_measurement_id: ga4.value, gtm_container_id: gtm.value },
+      analytics,
     );
-    if (saved.status === "not_found")
-      return { success: false, error: "Tenant not found" };
-    if (saved.status === "conflict")
+    if (saved.status === "waas_not_found")
       return {
         success: false,
         error:
-          "This tenant was changed by someone else while saving. Reload and try again.",
+          "Tenant not found in the live-site (WaaS) project, so the IDs would not reach the site.",
+      };
+    if (saved.status === "conflict")
+      return {
+        success: false,
+        error: `This tenant was changed by someone else while saving (${saved.project} project). Reload and try again.`,
       };
     if (saved.status === "error")
-      return { success: false, error: saved.message };
+      return {
+        success: false,
+        error: saved.waasSaved
+          ? `Live site updated, but the admin copy failed: ${saved.message}. Save again to retry.`
+          : saved.message,
+      };
     const row = { slug: saved.slug };
     revalidatePath(`/admin/dashboard/${tenantId}`);
     revalidatePath("/_sites", "layout");

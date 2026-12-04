@@ -121,3 +121,33 @@ test("missing tenant is reported", async () => {
     status: "not_found",
   });
 });
+
+// ---- both-project save ----
+import { saveTenantAnalyticsBoth } from "./analytics-store";
+
+const empty = { ga4_measurement_id: null, gtm_container_id: null };
+
+test("saveTenantAnalyticsBoth writes WaaS then CRM; CRM missing is not a failure", async () => {
+  const waas = fake({ brand_config: { a: 1 }, slug: "s", updated_at: "u0" });
+  const crm = fake(null);
+  const r = await saveTenantAnalyticsBoth(
+    waas.client as never,
+    crm.client as never,
+    "t1",
+    { ga4_measurement_id: "G-ABCD1234", gtm_container_id: null },
+  );
+  assert.deepEqual(r, { status: "saved", slug: "s", crmCopy: "missing" });
+  assert.equal(waas.writes.length, 1);
+});
+
+test("saveTenantAnalyticsBoth does not touch CRM when WaaS tenant is missing", async () => {
+  const crm = fake({ brand_config: {}, slug: "s", updated_at: "u0" });
+  const r = await saveTenantAnalyticsBoth(
+    fake(null).client as never,
+    crm.client as never,
+    "t1",
+    empty,
+  );
+  assert.equal(r.status, "waas_not_found");
+  assert.equal(crm.writes.length, 0);
+});
