@@ -3,6 +3,7 @@ import { revalidatePath } from "next/cache";
 import type { SectionConfig } from "@/lib/waas/templates/types";
 import { assignMissingIds } from "@/lib/waas/sections/section-ids";
 import { generateIndustryKeywordPlan } from "@/lib/waas/services/keyword-generator";
+import { validateGa4Id, validateGtmId } from "@/lib/waas/analytics";
 import { getAdminClient } from "./_shared";
 import type { ActionResult } from "./_shared";
 import { saveTenantSiteVersion } from "./_versioning";
@@ -236,6 +237,52 @@ export async function generateSeoKeywords(
     return {
       success: false,
       error: err instanceof Error ? err.message : "Unknown error",
+    };
+  }
+}
+
+export async function updateTenantAnalytics(
+  tenantId: string,
+  input: { ga4MeasurementId?: string | null; gtmContainerId?: string | null },
+): Promise<ActionResult<void>> {
+  const ga4 = validateGa4Id(input.ga4MeasurementId);
+  if (!ga4.ok) return { success: false, error: ga4.error };
+  const gtm = validateGtmId(input.gtmContainerId);
+  if (!gtm.ok) return { success: false, error: gtm.error };
+  try {
+    const supabase = getAdminClient();
+    const { data: tenantRow, error: fetchErr } = await supabase
+      .from("tenants")
+      .select("brand_config, slug")
+      .eq("id", tenantId)
+      .single();
+    if (fetchErr || !tenantRow)
+      return { success: false, error: "Tenant not found" };
+    const row = tenantRow as {
+      brand_config: Record<string, unknown> | null;
+      slug: string;
+    };
+    const updatedBrandConfig = {
+      ...(row.brand_config ?? {}),
+      analytics: {
+        ga4_measurement_id: ga4.value,
+        gtm_container_id: gtm.value,
+      },
+    };
+    const { error: updateErr } = await supabase
+      .from("tenants")
+      .update({ brand_config: updatedBrandConfig })
+      .eq("id", tenantId);
+    if (updateErr) return { success: false, error: updateErr.message };
+    revalidatePath(`/admin/dashboard/${tenantId}`);
+    revalidatePath("/_sites", "layout");
+    revalidatePath(`/_sites/${row.slug}`);
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error:
+        err instanceof Error ? err.message : "Failed to update analytics IDs",
     };
   }
 }

@@ -64,6 +64,11 @@ export interface WaasBrandConfig {
   fonts?: Partial<WaasBrandFonts>;
   contact?: WaasBrandContact;
   social?: WaasBrandSocial;
+  /** B7: tracking IDs (validated in lib/waas/analytics.ts). */
+  analytics?: {
+    ga4_measurement_id?: string | null;
+    gtm_container_id?: string | null;
+  };
 }
 
 // ---------------------------------------------------------------------------

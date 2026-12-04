@@ -17,6 +17,7 @@ import {
   updateTenantSiteSettings,
   updateTenantHeroImage,
   generateSeoKeywords,
+  updateTenantAnalytics,
 } from "@/lib/waas/actions/admin";
 
 interface SiteSettingsFormProps {
@@ -26,6 +27,8 @@ interface SiteSettingsFormProps {
   initialOgImageUrl: string;
   initialCustomCss: string;
   initialHeroImageUrl?: string;
+  initialGa4Id?: string;
+  initialGtmId?: string;
   // PR #104 — SEO Keywords
   initialSeoKeywords?: string[];
   seoKeywordsProvider?: string | null;
@@ -39,6 +42,8 @@ export function SiteSettingsForm({
   initialOgImageUrl,
   initialCustomCss,
   initialHeroImageUrl = "",
+  initialGa4Id = "",
+  initialGtmId = "",
   initialSeoKeywords = [],
   seoKeywordsProvider = null,
   seoLastGeneratedAt = null,
@@ -75,6 +80,31 @@ export function SiteSettingsForm({
   const [keywordsSaving, startKeywordsSave] = useTransition();
   const [kwSaveMsg, setKwSaveMsg] = useState<string | null>(null);
   const [kwSaveErr, setKwSaveErr] = useState<string | null>(null);
+
+  // B7: analytics IDs
+  const [ga4Id, setGa4Id] = useState(initialGa4Id);
+  const [gtmId, setGtmId] = useState(initialGtmId);
+  const [anMsg, setAnMsg] = useState<string | null>(null);
+  const [anErr, setAnErr] = useState<string | null>(null);
+  const [anSaving, startAnSave] = useTransition();
+
+  const onSaveAnalytics = () => {
+    setAnMsg(null);
+    setAnErr(null);
+    startAnSave(async () => {
+      const result = await updateTenantAnalytics(tenantId, {
+        ga4MeasurementId: ga4Id,
+        gtmContainerId: gtmId,
+      });
+      if (!result.success) {
+        setAnErr(result.error ?? "Failed to save analytics IDs.");
+        return;
+      }
+      setGa4Id((v) => v.trim().toUpperCase());
+      setGtmId((v) => v.trim().toUpperCase());
+      setAnMsg("Analytics IDs saved.");
+    });
+  };
 
   const onSave = () => {
     setMessage(null);
@@ -364,6 +394,51 @@ export function SiteSettingsForm({
 
         {message && <p className="text-[11px] text-emerald-300">{message}</p>}
         {error && <p className="text-[11px] text-red-300">{error}</p>}
+      </div>
+
+      {/* ── Analytics (B7) ──────────────────────────────────────────── */}
+      <div>
+        <p className="text-[11px] uppercase tracking-wide text-white/45 mb-2">
+          Analytics &amp; Tracking
+        </p>
+        <div className="rounded-lg border border-white/10 bg-white/5 p-3 space-y-3">
+          <label className="block">
+            <p className="text-[10px] text-white/45 mb-1">GA4 Measurement ID</p>
+            <input
+              value={ga4Id}
+              onChange={(e) => setGa4Id(e.target.value)}
+              maxLength={20}
+              className="w-full h-10 rounded-lg border border-white/15 bg-white/5 px-3 text-xs text-white placeholder:text-white/30 outline-none focus:border-blue-500/60"
+              placeholder="G-XXXXXXXXXX"
+            />
+          </label>
+          <label className="block">
+            <p className="text-[10px] text-white/45 mb-1">GTM Container ID</p>
+            <input
+              value={gtmId}
+              onChange={(e) => setGtmId(e.target.value)}
+              maxLength={20}
+              className="w-full h-10 rounded-lg border border-white/15 bg-white/5 px-3 text-xs text-white placeholder:text-white/30 outline-none focus:border-blue-500/60"
+              placeholder="GTM-XXXXXX"
+            />
+          </label>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onSaveAnalytics}
+              disabled={anSaving}
+              className="rounded-lg border border-white/20 bg-white/8 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {anSaving ? "Saving…" : "Save Analytics IDs"}
+            </button>
+            {anMsg && <p className="text-[11px] text-emerald-300">{anMsg}</p>}
+            {anErr && <p className="text-[11px] text-red-300">{anErr}</p>}
+          </div>
+          <p className="text-[10px] text-white/30">
+            Leave blank to disable. Scripts load on the live site only when an
+            ID is set.
+          </p>
+        </div>
       </div>
 
       {/* ── SEO Keywords ─────────────────────────────────────────────── */}

@@ -604,6 +604,8 @@ export default async function TenantDetailPage({
                   initialHeroImageUrl={
                     (brand?.hero_image_url as string | null | undefined) ?? ""
                   }
+                  initialGa4Id={brand?.analytics?.ga4_measurement_id ?? ""}
+                  initialGtmId={brand?.analytics?.gtm_container_id ?? ""}
                   initialSeoKeywords={
                     Array.isArray(siteConfig?.seo_keywords)
                       ? (siteConfig.seo_keywords as string[])
