@@ -502,6 +502,21 @@ Status values: **in force**, **implemented**, **on hold**, **superseded**. Imple
 
 ---
 
+## DEC-0035 - B7 and B3 PR3 shipped; analytics save writes both projects (2026-12-04)
+
+- Date: 2026-12-04
+- Status: in force
+- Done today:
+  - **B7 analytics (#351, merged):** GA4 and GTM IDs per tenant in `brand_config.analytics`, edited in admin Site Settings.
+  - **B3 PR3 (#352, merged):** `applyLayoutChange`, the layout rules and migration `036_apply_variant_layout.sql`. The B3 reading is confirmed by Tom: only user-added copies can be removed, originals can only be hidden, and "add" creates an empty section with defaults arriving in PR4. No UI calls it until PR4.
+  - **Migration 036 is live in the WaaS project** (`klgvdvryewykzlumbkei`). Tom ran the SQL himself in the SQL editor; the read-only check returned `apply_variant_layout` with `security_definer = true`.
+- Decision (Tom, 2026-12-04): `updateTenantAnalytics` writes **both** projects. Live sites read the WaaS project and the admin dashboard reads the CRM copy (DEC-0025), so the save writes the WaaS copy first, then the CRM copy, each with its own `updated_at` guard. Only this action touches WaaS; other admin actions stay on the CRM project. The action also requires a signed-in platform admin. The E3 client switch ends the split.
+- Behaviour: a tenant missing from WaaS fails the save; one missing from the CRM project still succeeds; a CRM failure after the WaaS write says the live site was updated.
+- Next: B3 PR4 (Layout tab UI), then PR5; B2 service pages; WaaS 033/034 check and the CRM `imports` ruling remain open.
+- Source: Tom, relayed through Tommy in the 2026-12-04 session.
+
+---
+
 ## Not yet recorded
 
 The numbers **DEC-0002, DEC-0009, DEC-0010 and DEC-0011** are not defined anywhere

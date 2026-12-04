@@ -1,6 +1,6 @@
 # B4 + B3: One builder, client restructure, admin handoff (plan)
 
-Status: **APPROVED by Tommy (2026-10-12). PR 1 merged (#279); PR 2 (stable ids) merged. PR 3 (`applyLayoutChange`, rules and the `apply_variant_layout` migration 036) is open; no UI calls it until PR 4.** Decisions are in section 5.
+Status: **APPROVED by Tommy (2026-10-12). PR 1 merged (#279); PR 2 (stable ids) merged. PR 3 (`applyLayoutChange`, rules and the `apply_variant_layout` migration 036) merged (#352) and migration 036 is live in the WaaS project; no UI calls it until PR 4.** Decisions are in section 5.
 Decisions this plan serves: DEC-0007 (one consistent builder for the client, final handed to admins for review and upsell), B3 (let the client restructure), DEC-0005/0006/0008 (extra pages, lead form, analytics are team-sold).
 Verified against `main` @ `20b5b30` by reading code. Anything not verified is marked **unverified**.
 
