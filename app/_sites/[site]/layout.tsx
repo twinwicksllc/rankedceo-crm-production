@@ -12,6 +12,7 @@ import { createClient } from "@supabase/supabase-js";
 import { ThemeProvider } from "@/components/waas/ThemeProvider";
 import { SiteHeader } from "@/components/waas/SiteHeader";
 import { SiteFooter } from "@/components/waas/SiteFooter";
+import { TenantAnalytics } from "@/components/waas/TenantAnalytics";
 import type {
   ResolvedTenant,
   BrandConfig,
@@ -208,6 +209,9 @@ export default async function SiteLayout({
 
       {/* Master footer — shared across all templates */}
       <SiteFooter tenant={tenant} />
+
+      {/* B7: GA4 / GTM, rendered only when valid IDs are set */}
+      <TenantAnalytics brandConfig={tenant.brand_config} />
     </div>
   );
 }

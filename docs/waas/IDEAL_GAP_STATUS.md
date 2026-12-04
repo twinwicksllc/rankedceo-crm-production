@@ -37,7 +37,7 @@ trust/correctness risk, P1 = biggest product gains, P2 = polish/scale).
 | B4 | P1 | Two builders that don't meet | **Partial** | plan written (`docs/waas/B4_B3_UNIFIED_BUILDER_PLAN.md`, #275) + stable-id groundwork (#280); the block builder and the section model are still separate |
 | B5 | P1 | No native lead form on tenant sites | **Fixed** | `components/waas/sections/booking-form.tsx` in the `booking` section, `lib/waas/actions/tenant-lead.ts`, migrations 033/034, email + portal Leads tab + admin filter (this PR, DEC-0033). Live after 033/034 are applied |
 | B6 | P1 | Domain go-live is manual | **Open** | grep for `api.vercel.com` in `lib/` and `app/`: none |
-| B7 | P1 | No analytics/tracking settings | **Open** | grep for `ga4`/`gtm`/`gtag`/`tracking_id` in `lib/waas/` and `app/_sites/`: none |
+| B7 | P1 | No analytics/tracking settings | **Fixed** | `lib/waas/analytics.ts`, `components/waas/TenantAnalytics.tsx`, `updateTenantAnalytics` in `lib/waas/actions/admin/site-settings.ts`, admin Site Settings form. IDs live in `brand_config.analytics` (no migration). Consent stance is an open product question |
 | B8 | P2 | No brand/contrast guardrails | **Open** | grep for `contrast`/`wcag`/`luminance` in `lib/waas/` and `components/waas/`: only template names |
 | B9 | P2 | Preview / draft-publish / schedule | **Partial** | `app/edit/[reviewToken]/preview` exists; admin rollback + version history exist (`app/admin/dashboard/[tenantId]/version-rollback-button.tsx` "Restore" → `rollbackTenantSiteVersion`, "Recent Version History" at `page.tsx:432`); no draft-vs-published or scheduled publish |
 

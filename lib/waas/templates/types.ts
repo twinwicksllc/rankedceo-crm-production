@@ -387,6 +387,11 @@ export interface BrandConfig {
   };
   contact: BrandContact;
   social?: BrandSocial;
+  /** B7: tracking IDs (validated in lib/waas/analytics.ts). */
+  analytics?: {
+    ga4_measurement_id?: string | null;
+    gtm_container_id?: string | null;
+  };
 }
 
 // ---------------------------------------------------------------------------

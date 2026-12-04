@@ -3,7 +3,16 @@ import { revalidatePath } from "next/cache";
 import type { SectionConfig } from "@/lib/waas/templates/types";
 import { assignMissingIds } from "@/lib/waas/sections/section-ids";
 import { generateIndustryKeywordPlan } from "@/lib/waas/services/keyword-generator";
+import { validateGa4Id, validateGtmId } from "@/lib/waas/analytics";
+import { createClient as createServerClient } from "@/lib/supabase/server";
+import { isPlatformAdmin } from "@/lib/auth/admin";
+import {
+  saveTenantAnalyticsBoth,
+  type TenantReadClient,
+} from "@/lib/waas/analytics-store";
+import type { GuardedClient } from "@/lib/waas/sections/guarded-write";
 import { getAdminClient } from "./_shared";
+import { getAdminClient as getWaasClient } from "../client-edit/_shared";
 import type { ActionResult } from "./_shared";
 import { saveTenantSiteVersion } from "./_versioning";
 
@@ -236,6 +245,66 @@ export async function generateSeoKeywords(
     return {
       success: false,
       error: err instanceof Error ? err.message : "Unknown error",
+    };
+  }
+}
+
+export async function updateTenantAnalytics(
+  tenantId: string,
+  input: { ga4MeasurementId?: string | null; gtmContainerId?: string | null },
+): Promise<ActionResult<void>> {
+  const ga4 = validateGa4Id(input.ga4MeasurementId);
+  if (!ga4.ok) return { success: false, error: ga4.error };
+  const gtm = validateGtmId(input.gtmContainerId);
+  if (!gtm.ok) return { success: false, error: gtm.error };
+  // Only platform admins may change tracking IDs. The admin layout guards the
+  // page, but a server action can be called directly, so check here too.
+  const authClient = await createServerClient();
+  const {
+    data: { user },
+  } = await authClient.auth.getUser();
+  if (!user || !(await isPlatformAdmin(authClient, user))) {
+    return { success: false, error: "Admin access required." };
+  }
+  try {
+    const analytics = {
+      ga4_measurement_id: ga4.value,
+      gtm_container_id: gtm.value,
+    };
+    const saved = await saveTenantAnalyticsBoth(
+      getWaasClient() as unknown as TenantReadClient & GuardedClient,
+      getAdminClient() as unknown as TenantReadClient & GuardedClient,
+      tenantId,
+      analytics,
+    );
+    if (saved.status === "waas_not_found")
+      return {
+        success: false,
+        error:
+          "Tenant not found in the live-site (WaaS) project, so the IDs would not reach the site.",
+      };
+    if (saved.status === "conflict")
+      return {
+        success: false,
+        error: `This tenant was changed by someone else while saving (${saved.project} project). Reload and try again.`,
+      };
+    if (saved.status === "error")
+      return {
+        success: false,
+        error: saved.waasSaved
+          ? `Live site updated, but the admin copy failed: ${saved.message}. Save again to retry.`
+          : saved.message,
+      };
+    const row = { slug: saved.slug };
+    revalidatePath(`/admin/dashboard/${tenantId}`);
+    revalidatePath("/_sites", "layout");
+    revalidatePath(`/_sites/${row.slug}`);
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error:
+        err instanceof Error ? err.message : "Failed to update analytics IDs",
     };
   }
 }
