@@ -1,6 +1,6 @@
 # Migration existence audit, 2026-12-04 (read-only; nothing applied)
 
-**Status after Tom's decisions (2026-12-04):** the two draft SQL files are now real versioned migrations in `supabase/migrations/` (`20261204000000_record_live_only_crm_columns.sql`, `20261204000001_catchup_crm_code_columns.sql`). **Nothing has been applied to production and nothing may be until the backup / PITR check is confirmed** (the row counts are in: see section 4). The calendar migration `20260702000000` is approved to apply and stays pending until then.
+**Status after Tom's decisions (2026-12-04):** the two draft SQL files are now real versioned migrations in `supabase/migrations/` (`20261204000000_record_live_only_crm_columns.sql`, `20261204000001_catchup_crm_code_columns.sql`). **Nothing has been applied to production and nothing may be until Tom gives an explicit go-ahead for the repair run** (row counts and backup check are done: see sections 4 and 5). The calendar migration `20260702000000` is approved to apply and stays pending until then.
 
 Live project: `wcednzaxmxwfiijzmjmx` (RankedCEO-CRM, comingled with the eBay listing app and legacy ListrAssistr data). Method: parsed the 45 versioned files in `supabase/migrations` into their net objects (tables, columns, functions, policies, indexes, triggers; later DROPs and renames applied), then compared against catalog-only queries (`information_schema`, `pg_proc`, `pg_policies`, `pg_indexes`, `pg_trigger`). No data was read, exported or changed. WaaS project is out of scope.
 
@@ -76,7 +76,9 @@ Also `smile_assessments` is live and file-defined (a parser artifact, not a gap)
 3. **The 9 unknown tables:** see section 4. Row counts reported by Tom: 0 rows in all 9, so the classifications stand.
 4. **`handle_user_delete` is obsolete:** confirmed; no recreate.
 
-**Open before anything is applied:** Dashboard > Database > Backups: is PITR on, or take a manual backup (the repair's back-out leans on it). This is the last gate.
+**Backup check (Tom, screenshot of Dashboard > Database > Backups, RankedCEO-CRM, 2026-12-04):** daily physical backups are running; the most recent is 2026-12-04 06:24:40 UTC and each is restorable. PITR status was not visible (the Point in time tab was not shown), so the confirmed back-out path is a restore to a daily snapshot: all-or-nothing back to the snapshot time, so any change after 06:24:40 UTC on the day of the run would be lost on restore. Storage objects are not included in the backups.
+
+**Still open:** Tom's explicit go-ahead for the repair run (path (b), the two new migrations, and `20260702000000`). Nothing is applied or merged until then.
 
 ## 6. Queries Tom can run if wanted (my connection can run catalog reads; these are for row evidence I deliberately did not pull)
 ```sql
