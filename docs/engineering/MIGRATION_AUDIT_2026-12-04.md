@@ -1,5 +1,7 @@
 # Migration existence audit, 2026-12-04 (read-only; nothing applied)
 
+**Update (2026-12-04, later): this document is a pre-repair snapshot.** Everything below describing the repair, the calendar migration and the hold on applying anything is how things stood when the audit was written. The repair is now done: the migrations were applied, the migration history holds the 47 local versions, and PR #349 is merged. See DEC-0034 in `DECISIONS.md` for the current state.
+
 **Status after Tom's decisions (2026-12-04):** the two draft SQL files are now real versioned migrations in `supabase/migrations/` (`20261204000000_record_live_only_crm_columns.sql`, `20261204000001_catchup_crm_code_columns.sql`). **Nothing has been applied to production and nothing may be until Tom gives an explicit go-ahead for the repair run** (row counts and backup check are done: see sections 4 and 5). The calendar migration `20260702000000` is approved to apply and stays pending until then.
 
 Live project: `wcednzaxmxwfiijzmjmx` (RankedCEO-CRM, comingled with the eBay listing app and legacy ListrAssistr data). Method: parsed the 45 versioned files in `supabase/migrations` into their net objects (tables, columns, functions, policies, indexes, triggers; later DROPs and renames applied), then compared against catalog-only queries (`information_schema`, `pg_proc`, `pg_policies`, `pg_indexes`, `pg_trigger`). No data was read, exported or changed. WaaS project is out of scope.
