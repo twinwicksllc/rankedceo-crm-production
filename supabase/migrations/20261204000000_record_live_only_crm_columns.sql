@@ -1,4 +1,4 @@
--- DRAFT, not applied. Records CRM columns that exist in production but in no migration,
+-- Records CRM columns that exist in production but in no migration,
 -- so a fresh replay matches production. Idempotent: a no-op where the column exists.
 -- Types and defaults read from information_schema on wcednzaxmxwfiijzmjmx, 2026-12-04.
 

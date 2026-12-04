@@ -1,5 +1,7 @@
 # Migration existence audit, 2026-12-04 (read-only; nothing applied)
 
+**Status after Tom's decisions (2026-12-04):** the two draft SQL files are now real versioned migrations in `supabase/migrations/` (`20261204000000_record_live_only_crm_columns.sql`, `20261204000001_catchup_crm_code_columns.sql`). **Nothing has been applied to production and nothing may be until the row counts on the 9 unknown tables are reported and the backup / PITR check is confirmed.** The calendar migration `20260702000000` is approved to apply and stays pending until then.
+
 Live project: `wcednzaxmxwfiijzmjmx` (RankedCEO-CRM, comingled with the eBay listing app and legacy ListrAssistr data). Method: parsed the 45 versioned files in `supabase/migrations` into their net objects (tables, columns, functions, policies, indexes, triggers; later DROPs and renames applied), then compared against catalog-only queries (`information_schema`, `pg_proc`, `pg_policies`, `pg_indexes`, `pg_trigger`). No data was read, exported or changed. WaaS project is out of scope.
 
 **Limits.** The parser is a heuristic (+/- a few). Policy comparison is unreliable because 000012-000014 and 004 rewrite policies with dynamic SQL; I report only that every CRM table has RLS on and at least one policy live. Types, constraints, grants, and FKs were not compared. The "needed by code" flag is a file-level search for the column name in files that query the table, so it over-counts (for example `metadata` on accounts/users is Stripe metadata, not the column).
@@ -38,13 +40,13 @@ Files not listed in the gap table have no gaps in tables, columns, functions or 
 No-gap files (**MARK APPLIED**): 32 of 45.
 
 ## 3. Forward gaps, classified
-**A. Genuinely missing and used by CRM code (catch-up drafted in `supabase/migrations-unapplied/`):**
-- `calendar_provider_connections` (14 cols, 3 indexes, 2 policies, trigger) and `prevent_appointment_overlap()`: the existing file `20260702000000` is idempotent and is the fix; apply it as is.
+**A. Genuinely missing and used by CRM code (catch-up: `supabase/migrations/20261204000001_catchup_crm_code_columns.sql`):**
+- `calendar_provider_connections` (14 cols, 3 indexes, 2 policies, trigger) and `prevent_appointment_overlap()`: the existing file `20260702000000` is idempotent and is the fix; **Tom approved applying it to production, on hold** until the backup and row-count checks clear.
 - activities: title, description, status, due_date, updated_at (5).
 - forms: description, status, public_url, thank_you_message, submit_button_text, submit_button_color, background_color, allow_multiple_submissions, collect_email, send_notification_email, notification_emails (11); form_fields: field_label, field_key; form_submissions: submission_data, submitted_at.
 - campaigns: description, subject, body, created_by; email_templates: body, created_by; campaign_emails: body.
 - agent_conversations.metadata (1).
-That is 27 columns. Caveat: DEC-0030 deferred the CRM dashboard because these tables' live model differs from the files; adding these columns is a decision for Tom, so the SQL is a draft outside the active folder.
+That is 27 columns. **Approved by Tom:** the CRM is still developing and no campaigns exist yet, so DEC-0030's caution no longer holds back these columns; migration `20261204000001` adds them (nullable, defaults only, no constraints).
 
 **B. Obsolete or superseded (do not recreate):**
 - industry_leads (14 cols, 7+1 indexes, trigger `handle_industry_leads_updated_at`): renamed to lead_name/lead_email/lead_phone and folded into `metadata` by `20240301000005`; live has `on_industry_leads_updated` and `handle_industry_updated_at()`.
@@ -56,23 +58,25 @@ That is 27 columns. Caveat: DEC-0030 deferred the CRM dashboard because these ta
 **C. eBay listing app scope:** none of the 45 files' gaps belong to it. But `000020_enable_rls_category_mappings.sql` touches `category_mappings`, an eBay-side table; that file is in the CRM history. Flag for the separation.
 
 ## 4. Reverse direction: live but not in any file
-**Columns (9, all CRM): record them.** accounts: is_pool_account bool default false, onboarding_data jsonb default '{}', platform_type text default 'CRM', stripe_subscription_id varchar. industry_leads: created_at timestamptz not null default now(), metadata jsonb default '{}', problem_description jsonb default '{}'. users: base_commission_rate numeric, title text. A record-only migration (draft) makes a fresh replay match production.
+**Columns (9, all CRM): record them.** accounts: is_pool_account bool default false, onboarding_data jsonb default '{}', platform_type text default 'CRM', stripe_subscription_id varchar. industry_leads: created_at timestamptz not null default now(), metadata jsonb default '{}', problem_description jsonb default '{}'. users: base_commission_rate numeric, title text. The record-only migration `20261204000000` makes a fresh replay match production.
 
 **Tables/views (54 beyond the 42 file-defined; classification by code references, RLS pattern and repo docs):**
 | Class | Count | Tables |
 |---|---|---|
 | WaaS copies left in CRM (WaaS project is the source of truth) | 13 | audits, leads, tenants, tenant_site_config, tenant_site_deployments, tenant_site_variants, tenant_site_versions, client_domain_change_requests, client_uploaded_assets, client_variant_edit_events, domain_requests, site_templates, notification_log |
 | eBay listing app (inference: names, no CRM code calls, repo doc says so) | 32 | ebay_browse_call_log, ebay_items_refresh_outcomes, ebay_rate_limit_polls, ebay_taxonomy_cache, ebay_taxonomy_meta, category_aspects_cache, category_hygiene_log, competitor_prices, drafts, gemini_usage, knowledge_base, listing_cogs, listing_edits_log, listing_financials, lookup_decisions, market_price_history, market_watches, optimization_history, reprice_rules, spot_price_cache, test_items, user_active_listings, org_invitations, org_members, organizations, profiles, subscriptions, support_tickets, usage_tracking, analysis_attempts, cost_alerts, domain_quality_metrics (view) |
-| Unknown (CRM-style account RLS, no code calls, no file) | 9 | audit_logs, billing_usage, commission_events, commission_payouts, commission_schemes, email_domains, imports, sequence_steps, suppression_list |
+| Unknown (CRM-style account RLS, no code calls, no file): Tom's calls | 9 | **Keep:** commission_events, commission_payouts, commission_schemes (planned CRM commissions feature, unused today); billing_usage (believed to be an AI-usage aggregator). **Keep pending row counts:** audit_logs (unsure what for), email_domains (CRM or website builder, unsure). **Flag for removal or deferral pending row counts:** suppression_list, sequence_steps (neither CRM nor eBay lister). `imports`: not yet ruled on. No table is dropped or changed by this PR. |
 Also `smile_assessments` is live and file-defined (a parser artifact, not a gap). `category_mappings` is live; see C.
 
 **Functions (31, not in files):** eBay: match_ebay_categories, match_knowledge_base, find_duplicate_mappings, find_rotted_mappings, increment_sku_sequence, get_users_for_inventory_sync, get_watches_due_for_refresh, get_next_competitor_price_batch, get_free_tier_window_start, accept_invitation, is_org_member, is_org_owner, get_user_org_id, set_ebay_taxonomy_cache_updated_at, set_ebay_taxonomy_meta_updated_at, set_listing_cogs_updated_at, set_listing_financials_updated_at, set_market_watches_updated_at, set_reprice_rules_updated_at. WaaS: capture_audit_lead, create_prospect_audit, expire_old_audits, get_audit_status, resolve_tenant_by_hostname, update_tenants_updated_at, update_client_domain_change_requests_updated_at, waas_set_updated_at. CRM: get_smile_account_id, get_smile_pool_account_id, submit_smile_assessment_with_pool, handle_industry_updated_at (record-only candidates).
 
-## 5. Questions for Tom
-1. Approve adding the 27 code-referenced columns (draft), given DEC-0030?
-2. Apply `20260702000000` (calendar routing) to production, and when?
-3. The 9 unknown tables: ask whoever owns the listing app/ListrAssistr, or confirm they are legacy CRM.
-4. Confirm handle_user_delete is obsolete.
+## 5. Decisions (Tom, 2026-12-04)
+1. **27-column catch-up: approved in full** (no campaigns exist; nothing to protect).
+2. **Apply `20260702000000` (calendar_provider_connections, prevent_appointment_overlap): approved**, on hold until the backup check and row counts are in.
+3. **The 9 unknown tables:** see section 4. Row counts pending (Tom is running the query below).
+4. **`handle_user_delete` is obsolete:** confirmed; no recreate.
+
+**Open before anything is applied:** (a) row counts on the 9 tables; (b) Dashboard > Database > Backups: is PITR on, or take a manual backup (the repair's back-out leans on it).
 
 ## 6. Queries Tom can run if wanted (my connection can run catalog reads; these are for row evidence I deliberately did not pull)
 ```sql

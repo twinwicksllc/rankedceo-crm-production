@@ -1,4 +1,4 @@
--- DRAFT, not applied, NEEDS TOM'S DECISION (DEC-0030). Adds columns the CRM code writes but
+-- Approved by Tom 2026-12-04 (the CRM is still developing and no campaigns exist, so DEC-0030's caution no longer holds back these columns). Adds columns the CRM code writes but
 -- the live tables lack. All new columns are nullable (or have defaults) and the original
 -- NOT NULL / CHECK / UNIQUE / FK constraints are left out on purpose so this cannot fail on
 -- existing rows; add constraints deliberately once the data model is chosen.
