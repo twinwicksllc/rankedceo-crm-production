@@ -1,5 +1,7 @@
 # Migration existence audit, 2026-12-04 (read-only; nothing applied)
 
+**Update (2026-12-04, later): this document is a pre-repair snapshot.** Everything below describing the repair, the calendar migration and the hold on applying anything is how things stood when the audit was written. The repair is now done: the migrations were applied, the migration history holds the 47 local versions, and PR #349 is merged. See DEC-0034 in `DECISIONS.md` for the current state.
+
 **Status after Tom's decisions (2026-12-04):** the two draft SQL files are now real versioned migrations in `supabase/migrations/` (`20261204000000_record_live_only_crm_columns.sql`, `20261204000001_catchup_crm_code_columns.sql`). **Nothing has been applied to production and nothing may be until Tom gives an explicit go-ahead for the repair run** (row counts and backup check are done: see sections 4 and 5). The calendar migration `20260702000000` is approved to apply and stays pending until then.
 
 Live project: `wcednzaxmxwfiijzmjmx` (RankedCEO-CRM, comingled with the eBay listing app and legacy ListrAssistr data). Method: parsed the 45 versioned files in `supabase/migrations` into their net objects (tables, columns, functions, policies, indexes, triggers; later DROPs and renames applied), then compared against catalog-only queries (`information_schema`, `pg_proc`, `pg_policies`, `pg_indexes`, `pg_trigger`). No data was read, exported or changed. WaaS project is out of scope.
@@ -46,7 +48,7 @@ No-gap files (**MARK APPLIED**): 32 of 45.
 - forms: description, status, public_url, thank_you_message, submit_button_text, submit_button_color, background_color, allow_multiple_submissions, collect_email, send_notification_email, notification_emails (11); form_fields: field_label, field_key; form_submissions: submission_data, submitted_at.
 - campaigns: description, subject, body, created_by; email_templates: body, created_by; campaign_emails: body.
 - agent_conversations.metadata (1).
-That is 27 columns. **Approved by Tom:** the CRM is still developing and no campaigns exist yet, so DEC-0030's caution no longer holds back these columns; migration `20261204000001` adds them (nullable, defaults only, no constraints).
+That is 28 columns (corrected 2026-12-04; an earlier version of this doc said 27, and the 9 recorded plus these 28 make 37 in total, not 36). **Approved by Tom:** the CRM is still developing and no campaigns exist yet, so DEC-0030's caution no longer holds back these columns; migration `20261204000001` adds them (nullable, defaults only, no constraints).
 
 **B. Obsolete or superseded (do not recreate):**
 - industry_leads (14 cols, 7+1 indexes, trigger `handle_industry_leads_updated_at`): renamed to lead_name/lead_email/lead_phone and folded into `metadata` by `20240301000005`; live has `on_industry_leads_updated` and `handle_industry_updated_at()`.
@@ -71,7 +73,7 @@ Also `smile_assessments` is live and file-defined (a parser artifact, not a gap)
 **Functions (31, not in files):** eBay: match_ebay_categories, match_knowledge_base, find_duplicate_mappings, find_rotted_mappings, increment_sku_sequence, get_users_for_inventory_sync, get_watches_due_for_refresh, get_next_competitor_price_batch, get_free_tier_window_start, accept_invitation, is_org_member, is_org_owner, get_user_org_id, set_ebay_taxonomy_cache_updated_at, set_ebay_taxonomy_meta_updated_at, set_listing_cogs_updated_at, set_listing_financials_updated_at, set_market_watches_updated_at, set_reprice_rules_updated_at. WaaS: capture_audit_lead, create_prospect_audit, expire_old_audits, get_audit_status, resolve_tenant_by_hostname, update_tenants_updated_at, update_client_domain_change_requests_updated_at, waas_set_updated_at. CRM: get_smile_account_id, get_smile_pool_account_id, submit_smile_assessment_with_pool, handle_industry_updated_at (record-only candidates).
 
 ## 5. Decisions (Tom, 2026-12-04)
-1. **27-column catch-up: approved in full** (no campaigns exist; nothing to protect).
+1. **28-column catch-up: approved in full** (no campaigns exist; nothing to protect).
 2. **Apply `20260702000000` (calendar_provider_connections, prevent_appointment_overlap): approved**, on hold until the backup check and row counts are in.
 3. **The 9 unknown tables:** see section 4. Row counts reported by Tom: 0 rows in all 9, so the classifications stand.
 4. **`handle_user_delete` is obsolete:** confirmed; no recreate.

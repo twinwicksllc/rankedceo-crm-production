@@ -483,6 +483,25 @@ Status values: **in force**, **implemented**, **on hold**, **superseded**. Imple
 
 ---
 
+## DEC-0034 - Product priorities and handoffs decided 2026-12-04
+
+- Date: 2026-12-04
+- Status: in force
+- Decision (Tom, 2026-12-04):
+  - **Stripe:** start as a sole proprietor, move to an LLC later. The Dec 7 club/veteran-group pilot holds.
+  - **B1 fake reviews:** treated as done. The 2026-10-31 scorecard's "Fixed" (#299) stands and the item is dropped from the plan.
+  - **B7 and B2 order:** B7 first (GA4 plus a GTM field per tenant), then B2 (multi-page sites), starting with service pages.
+  - **B3:** PR3 next (it includes a migration and was waiting on the migration repair, which is now done), then PR4, then PR5.
+  - **SuperNinja team-prompt handoff:** SuperNinja stays out of the repo for now. The item is closed as deferred.
+  - **Website Builder Dashboard:** it is an artifact kept by Muse, not a repo file. The next-work plan is reconciled against its open items.
+- Open and unchecked:
+  - B5 lead capture depends on migrations 033/034 being live in the WaaS project (`klgvdvryewykzlumbkei`). That has not been checked; the 2026-12-04 audit covered only the CRM project.
+  - The CRM `imports` table (empty, 0 rows) is still unruled by Tom.
+- Done: the Supabase migration repair on the CRM project (PR #349, merged 2026-12-04). Migration history now holds the 47 local versions. The 28-column catch-up and the 9 recorded columns (37 in total) and calendar routing are live.
+- Source: Tom, relayed through Tommy in the 2026-12-04 session.
+
+---
+
 ## Not yet recorded
 
 The numbers **DEC-0002, DEC-0009, DEC-0010 and DEC-0011** are not defined anywhere
