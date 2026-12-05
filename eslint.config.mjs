@@ -193,14 +193,6 @@ const eslintConfig = [
       ],
     },
   },
-  {
-    // The website-builder button block ships with href: "#" as the default
-    // until the editor sets a real URL (ButtonBlock.href is required, and
-    // export-html.ts renders it). Intentional placeholder, not a link list.
-    // Fix belongs with the builder work, not this a11y PR.
-    files: ["lib/waas/website-builder/blocks.ts"],
-    rules: { "no-restricted-syntax": "off" },
-  },
 ];
 
 export default eslintConfig;

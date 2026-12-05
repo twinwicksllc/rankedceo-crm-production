@@ -517,6 +517,20 @@ Status values: **in force**, **implemented**, **on hold**, **superseded**. Imple
 
 ---
 
+## DEC-0036 - Onboarding step 6 is dropped; clients use the portal Layout tab (B3 PR5, 2026-12-05)
+
+- Date: 2026-12-05
+- Status: in force. Supersedes DEC-0014 (step 6 becomes the Layout editor).
+- Decision (Tom): onboarding ends after step 5. There is no layout step. Clients arrange their sections in the portal Layout tab (B3 PR4, #354) after onboarding, together with the Edit tab. The old 8-block builder is removed (component, block model, HTML export, save action, QA scenario scene). The `website_blocks` and `website_html` columns stay in the database untouched; nothing reads or writes them. No migration.
+- Why step 6 cannot be the Layout editor:
+  - No variants exist at step 6. The build starts at step 5 and is not awaited (`void generateInitialSiteFromTemplate`), so there may be no `tenant_site_variants` row yet.
+  - The AI (Gemini) pass rewrites sections after the first build and could overwrite layout edits made in step 6.
+  - No variant is chosen until review, and `applyLayoutChange` works on one chosen variant.
+- Effect: step 5 now completes onboarding (tenant set to `pending_review` there as before, success screen shown). Onboarding is 5 steps.
+- Source: Tom, relayed through Tommy in the 2026-12-05 session.
+
+---
+
 ## Not yet recorded
 
 The numbers **DEC-0002, DEC-0009, DEC-0010 and DEC-0011** are not defined anywhere

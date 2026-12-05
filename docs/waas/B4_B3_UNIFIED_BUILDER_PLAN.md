@@ -1,6 +1,6 @@
 # B4 + B3: One builder, client restructure, admin handoff (plan)
 
-Status: **APPROVED by Tommy (2026-10-12). PR 1 merged (#279); PR 2 (stable ids) merged. PR 3 (`applyLayoutChange`, rules and the `apply_variant_layout` migration 036) merged (#352) and migration 036 is live in the WaaS project; PR 4 (client Layout tab and the library starter content for added sections) is in review.** Decisions are in section 5.
+Status: **APPROVED by Tommy (2026-10-12). PR 1 merged (#279); PR 2 (stable ids) merged. PR 3 (`applyLayoutChange`, rules and the `apply_variant_layout` migration 036) merged (#352) and migration 036 is live in the WaaS project; PR 4 (client Layout tab and library starter content) merged (#354). PR 5 changed: onboarding step 6 is dropped rather than replaced (DEC-0036), and the block builder is removed.** Decisions are in section 5.
 Decisions this plan serves: DEC-0007 (one consistent builder for the client, final handed to admins for review and upsell), B3 (let the client restructure), DEC-0005/0006/0008 (extra pages, lead form, analytics are team-sold).
 Verified against `main` @ `20b5b30` by reading code. Anything not verified is marked **unverified**.
 
@@ -73,7 +73,7 @@ One server action, `applyLayoutChange`, validates the whole new layout (in code)
 **This needs one new SQL function, so it is a database change.** It ships as a migration file in the repo, is applied by the team (not by me), and is tested on QA first. That cannot happen until a QA database exists, and it is held until the shared Supabase cleanup (DEC-0013) is settled. If that blocks us, the fallback is to write the layout first and the history row second, with a reconciliation job that flags any layout version that has no history row. I do not recommend the fallback.
 
 ### 3.4 Onboarding step 6
-The block builder stops being a separate product. Onboarding step 6 becomes the same Layout editor the client gets later (DEC-0014). The 8-block editor and its `website_blocks` / `website_html` columns are retired in PR 5 (the columns stay in the database untouched; no migration).
+The block builder stops being a separate product. Onboarding step 6 was to become the Layout editor (DEC-0014); DEC-0036 replaced that: step 6 is dropped and clients use the portal Layout tab. The 8-block editor was removed in PR 5; the `website_blocks` / `website_html` columns stay in the database untouched (no migration).
 
 ### 3.5 Admin handoff (DEC-0007)
 Out of scope for this stage (DEC-0016). The admin already has client review and variant tools. What admins do after a client onboards (review, upsell, add-ons such as extra pages, lead form, analytics, Terms/Privacy) is a separate, larger piece of planning and will get its own plan. This plan only has to make sure the client's finished layout is saved in the same section model the admin tools already read, so the handoff needs no conversion.
@@ -84,13 +84,13 @@ Out of scope for this stage (DEC-0016). The admin already has client review and 
 2. **Stable ids, one-time backfill, id-based paths, legacy history rewrite and undo guard**, with tests for the path patcher, backfill, never-reused ids and undo. Moves type-keyed code (`reorderVariantSections`, `section-regen`, sitemap) to ids.
 3. **`applyLayoutChange` server action + validation + the transactional RPC migration**, with tests for every guardrail. Locks `services` as well as `hero` and `booking`.
 4. **Client Layout tab UI** (reorder, show/hide, add, duplicate, remove).
-5. **Onboarding step 6 replacement** with the Layout editor (DEC-0014).
+5. **Retire onboarding step 6 and the block builder** (DEC-0036, replaces the original "step 6 becomes the Layout editor"). Reason: no variants exist at step 6, the AI pass could overwrite edits, and no variant is chosen until review. Clients use the portal Layout tab from PR 4 instead.
 
 Each PR runs typecheck, tests and lint on the files it changes before pushing (DEC-0012). PR 1 and 2 are the riskiest because they touch how every edit is saved.
 
 ## 5. Decisions (Tommy, 2026-10-12)
 
-- **DEC-0014:** Onboarding step 6 becomes the same Layout editor the client gets later. One consistent builder.
+- **DEC-0014 (superseded by DEC-0036, 2026-12-05):** Onboarding step 6 becomes the same Layout editor the client gets later. One consistent builder.
 - **DEC-0015:** Maximum copies per section type = 3, matching the client regeneration limit (verified: `client_regen_quota` defaults to 3 in `supabase/migrations/waas/026_waas_variant_regenerations.sql`). Hero and booking: 1.
 - **DEC-0016:** The admin Add-ons panel is not part of client onboarding. It moves to a separate "what do admins do once a client onboards" plan.
 
