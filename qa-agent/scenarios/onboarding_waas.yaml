@@ -1,16 +1,15 @@
 id: onboarding_waas
-name: WaaS Customer Onboarding — All 6 Steps + Website Builder
+name: WaaS Customer Onboarding — All 5 Steps
 description: >
   Full end-to-end test of the customer-facing WaaS onboarding flow at /get-started.
-  Drives a test customer through all 6 steps:
+  Drives a test customer through all 5 steps:
     Step 1: Business Identity
     Step 2: Domain Wishlist
     Step 3: Brand Identity
     Step 4: Template Selection
     Step 5: Integrations
-    Step 6: Website Builder (Blocksmith drag-and-drop editor)
-  Verifies each step renders, progresses, and that the builder canvas is
-  pre-filled from the customer's answers before final submission.
+  Verifies each step renders and progresses, and that the success screen
+  shows after step 5 (there is no step 6; layout is edited in the portal).
 
   Requires: QA_ONBOARDING_EMAIL, QA_ONBOARDING_BUSINESS_NAME env vars.
   Optionally uses QA_AUDIT_ID to test the ?auditId= pre-fill path.
@@ -308,95 +307,11 @@ steps:
     type: click
     persona: client
     severity: critical
-    description: Submit Step 5 and advance to Step 6 (Website Builder)
-    selector: 'button:has-text("Next"), button:has-text("Continue"), button[type="submit"]'
+    description: Submit Step 5 to complete onboarding
+    selector: 'button:has-text("Next"), button:has-text("Continue"), button:has-text("Submit"), button[type="submit"]'
     intent: >
-      handleStep5Submit saves integrations to Supabase and advances to Step 6.
-      It no longer marks the tenant as pending_review — that now happens in Step 6.
-
-  # ═══════════════════════════════════════════════════════════════════════════
-  # SCENE 7: Step 6 — Website Builder (Blocksmith)
-  # ═══════════════════════════════════════════════════════════════════════════
-
-  - id: ob7_assert_builder_mounts
-    type: wait_for
-    persona: client
-    severity: critical
-    description: Step 6 — Website Builder full-screen canvas is visible
-    # Builder renders as fixed inset-0. Header has "Blocksmith" / "Website Builder"
-    # text and a Layers icon. The canvas drop zone and block palette are also present.
-    selector: 'header:has-text("Website Builder"), header:has-text("Blocksmith"), [class*="fixed"][class*="inset-0"] header'
-    timeout_ms: 20000
-    intent: >
-      Step 6 mounts the full-screen Blocksmith builder (builder.tsx). The header
-      renders a Layers icon and "Website Builder" label. A failure here means the
-      Builder component crashed on mount or dnd-kit failed to initialise.
-
-  - id: ob7_assert_block_palette
-    type: wait_for
-    persona: client
-    severity: critical
-    description: Step 6 — Block palette sidebar is visible with draggable items
-    # BlockPalette renders <aside> with h2 "Blocks" and PaletteItem buttons
-    selector: 'aside:has-text("Blocks"), aside h2'
-    timeout_ms: 10000
-    intent: >
-      The left sidebar (BlockPalette) must render with its "Blocks" heading and
-      the 8 draggable block type items. If missing, the customer has no way to
-      add new blocks to their page.
-
-  - id: ob7_assert_canvas_prefilled
-    type: wait_for
-    persona: client
-    severity: error
-    description: Step 6 — Canvas has pre-filled hero block from onboarding data
-    # buildInitialBlocks creates a hero block with the business name in the title.
-    # BlockRenderer renders the hero title as an h1 inside the canvas.
-    # We assert any h1 or the canvas card area has content (not empty state).
-    selector: 'main h1, [class*="canvas"] h1, [class*="card"] h1, div:has-text("HVAC")'
-    timeout_ms: 10000
-    intent: >
-      buildInitialBlocks pre-fills the canvas from the customer's onboarding
-      data and chosen template section order. At minimum a Hero block with the
-      business name / trade should be visible. If the canvas is empty, the
-      pre-fill logic failed.
-
-  - id: ob7_assert_inspector_panel
-    type: wait_for
-    persona: client
-    severity: warning
-    description: Step 6 — Inspector panel (right sidebar) is visible
-    # Inspector renders <aside> with h2 "Properties" when no block is selected
-    selector: 'aside:has-text("Properties"), aside h2'
-    timeout_ms: 8000
-    intent: >
-      The Inspector panel (right sidebar) renders "Properties / Select a block
-      to edit". This confirms the 3-panel layout (palette / canvas / inspector)
-      is intact.
-
-  - id: ob7_assert_submit_button
-    type: wait_for
-    persona: client
-    severity: critical
-    description: Step 6 — Submit for Admin Review button is visible in the builder header
-    selector: 'button:has-text("Submit for Admin Review"), header button:has-text("Submit")'
-    timeout_ms: 8000
-    intent: >
-      The builder header renders a "Submit for Admin Review →" button that calls
-      onSubmit(blocks). This is the final CTA of the entire onboarding flow.
-      If it is missing, the customer has no way to complete onboarding.
-
-  - id: ob7_submit_builder
-    type: click
-    persona: client
-    severity: critical
-    description: Step 6 — Click Submit for Admin Review to complete onboarding
-    selector: 'button:has-text("Submit for Admin Review"), header button:has-text("Submit")'
-    intent: >
-      Clicking "Submit for Admin Review" triggers handleStep6Submit which:
-        1. Calls saveOnboardingStepBuilder (saves blocks JSON + HTML to tenant_site_config)
-        2. Sets completed=true, which renders OnboardingSuccess
-      This is the definitive end-to-end test of the full 6-step onboarding flow.
+      handleStep5Submit saves integrations, marks the tenant pending_review and
+      sets completed=true, which renders OnboardingSuccess. There is no step 6.
 
   # ═══════════════════════════════════════════════════════════════════════════
   # SCENE 8: Success Screen
@@ -412,12 +327,12 @@ steps:
     selector: '[data-testid="onboarding-success"], h1:has-text("submitted"), h1:has-text("Success"), h2:has-text("submitted"), h2:has-text("What happens"), p:has-text("review")'
     timeout_ms: 30000
     intent: >
-      After handleStep6Submit sets completed=true, OnboardingFlow renders
+      After handleStep5Submit sets completed=true, OnboardingFlow renders
       <OnboardingSuccess>. This component shows a confirmation heading,
       a 4-step timeline (email sent / review / build / live), and optionally
       a "View Your Portal" link when reviewToken is available.
-      A timeout here means the final Supabase writes (step-builder server action)
-      are taking too long or the success component crashed.
+      A timeout here means the step 5 save is taking too long or the success
+      component crashed.
 
   - id: ob8_assert_portal_link
     type: wait_for
