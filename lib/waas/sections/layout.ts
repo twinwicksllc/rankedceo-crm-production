@@ -8,13 +8,14 @@
 // A request lists the whole desired layout, top to bottom:
 //   { kind: "keep",      id, enabled }       an existing section, new position/visibility
 //   { kind: "duplicate", from, enabled }     a copy of an existing section (new id)
-//   { kind: "add",       section }           a new section of a library type (empty content)
+//   { kind: "add",       section }           a new section of a library type (starter content from library.ts)
 // An existing section that is not listed is removed. Kept sections are never
 // edited here: only their position (`order`) and `enabled` change, so content,
 // config and ids survive a layout change untouched.
 // =============================================================================
 
 import type { SectionConfig, SectionId } from "@/lib/waas/templates/types";
+import { defaultContentFor } from "@/lib/waas/sections/library";
 import {
   isSectionLike,
   isValidSectionId,
@@ -221,7 +222,7 @@ export function buildLayout(
         enabled: true,
         order: 0,
         config: {},
-        content: {},
+        content: defaultContentFor(entry.section),
       });
       notes.push(`added ${entry.section}`);
     }

@@ -8,6 +8,7 @@
 //   ?tab=overview  → PortalHome (default when tab is absent or 'overview')
 //   ?tab=edit      → EditorShell (full editor)
 //   ?tab=history   → EditorShell with history panel open
+//   ?tab=layout    → LayoutTab (reorder, show/hide, add, duplicate, remove)
 //   ?tab=billing   → BillingTab (plan, invoices, upgrade)
 //
 // Resolves the review token, loads the selected variant, builds the editable
@@ -166,6 +167,28 @@ export default async function ClientEditorPage({
             ? null
             : (leadsResult.error ?? "Your messages could not be loaded.")
         }
+      />
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Tab: layout (B3) — the selected variant's sections, in stored order
+  // ------------------------------------------------------------------
+  if (tab === "layout") {
+    const layoutSections = await loadSelectedVariantSections(
+      session.tenantId,
+      session.selectedVariantIndex,
+    );
+    return (
+      <PortalShell
+        session={sessionShape}
+        portalData={null}
+        activeTab="layout"
+        layoutSections={layoutSections.map((s) => ({
+          id: s.id,
+          section: s.section,
+          enabled: s.enabled !== false,
+        }))}
       />
     );
   }
