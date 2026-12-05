@@ -18,6 +18,9 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { deriveServicePages } from "@/lib/waas/service-pages";
+import type { SectionConfig } from "@/lib/waas/templates/types";
+import { getTemplate, resolveSections } from "@/lib/waas/templates/registry";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 3600; // refresh every hour
@@ -87,7 +90,7 @@ export async function GET(
     // Fetch tenant + site config in a single query
     const { data: tenantRow, error } = await client
       .from("tenants")
-      .select("id, status, domain, subdomain, updated_at")
+      .select("id, status, domain, subdomain, updated_at, primary_trade, target_industry")
       .eq("slug", slug)
       .single();
 
@@ -101,6 +104,8 @@ export async function GET(
       domain: string | null;
       subdomain: string | null;
       updated_at: string | null;
+      primary_trade: string | null;
+      target_industry: string | null;
     };
 
     // Only publish sitemaps for active tenants
@@ -119,7 +124,7 @@ export async function GET(
     // Fetch site config to determine which sections are enabled
     const { data: siteConfigRow } = await client
       .from("tenant_site_config")
-      .select("active_sections_json, updated_at")
+      .select("active_sections_json, updated_at, site_templates(slug)")
       .eq("tenant_id", row.id)
       .maybeSingle();
 
@@ -161,6 +166,27 @@ export async function GET(
         lastmod,
         changefreq: "weekly",
         priority: "0.8",
+      });
+    }
+
+    // Derived service pages (B2): one URL per service item.
+    const templateSlug =
+      (siteConfigRow as { site_templates?: { slug?: string } | null } | null)
+        ?.site_templates?.slug ?? "modern";
+    const resolved = resolveSections(
+      getTemplate(templateSlug).default_layout_json,
+      activeSections as unknown as SectionConfig[],
+    );
+    for (const page of deriveServicePages(
+      resolved,
+      [],
+      row.primary_trade ?? row.target_industry,
+    )) {
+      urls.push({
+        loc: `${baseUrl}/services/${page.slug}`,
+        lastmod,
+        changefreq: "monthly",
+        priority: "0.7",
       });
     }
 
