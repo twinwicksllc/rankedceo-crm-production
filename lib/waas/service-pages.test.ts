@@ -79,3 +79,18 @@ test("buildServicePageJsonLd", () => {
   assert.equal(ld.name, "A");
   assert.deepEqual(ld.areaServed, [{ "@type": "Place", name: "Austin" }]);
 });
+
+test("services section without items falls back to the trade list", () => {
+  const empty = { section: "services", enabled: true, content: {} } as unknown as SectionConfig;
+  const pages = deriveServicePages([empty], [], "Plumbing");
+  assert.equal(pages[0].slug, "drain-cleaning");
+  assert.equal(pages.length, 6);
+  // unknown / generic trades produce no pages
+  assert.equal(deriveServicePages([empty], [], "default").length, 0);
+  assert.equal(deriveServicePages([empty], [], null).length, 0);
+  // explicit items win over the fallback
+  assert.equal(
+    deriveServicePages([sec("services", [{ title: "Only One" }])], [], "Plumbing").length,
+    1,
+  );
+});

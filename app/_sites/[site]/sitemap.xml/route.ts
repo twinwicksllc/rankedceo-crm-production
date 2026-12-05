@@ -90,7 +90,7 @@ export async function GET(
     // Fetch tenant + site config in a single query
     const { data: tenantRow, error } = await client
       .from("tenants")
-      .select("id, status, domain, subdomain, updated_at")
+      .select("id, status, domain, subdomain, updated_at, primary_trade, target_industry")
       .eq("slug", slug)
       .single();
 
@@ -104,6 +104,8 @@ export async function GET(
       domain: string | null;
       subdomain: string | null;
       updated_at: string | null;
+      primary_trade: string | null;
+      target_industry: string | null;
     };
 
     // Only publish sitemaps for active tenants
@@ -175,7 +177,11 @@ export async function GET(
       getTemplate(templateSlug).default_layout_json,
       activeSections as unknown as SectionConfig[],
     );
-    for (const page of deriveServicePages(resolved)) {
+    for (const page of deriveServicePages(
+      resolved,
+      [],
+      row.primary_trade ?? row.target_industry,
+    )) {
       urls.push({
         loc: `${baseUrl}/services/${page.slug}`,
         lastmod,

@@ -17,6 +17,10 @@ import { toSafeJsonLdString } from "@/lib/waas/utils/json-ld";
 
 export const revalidate = 60;
 
+function tradeOf(tenant: { primary_trade: string | null; target_industry: string | null }) {
+  return tenant.primary_trade ?? tenant.target_industry;
+}
+
 type Params = Promise<{ site: string; slug: string }>;
 
 export async function generateMetadata({
@@ -26,7 +30,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { site, slug } = await params;
   const result = await getTenantPage(site);
-  const page = result ? findServicePage(result.sections, slug) : null;
+  const page = result ? findServicePage(result.sections, slug, [], tradeOf(result.tenant)) : null;
   if (!result || !page || result.tenant.status !== "active") {
     return { title: "Not Found", robots: { index: false, follow: false } };
   }
@@ -61,13 +65,13 @@ export default async function ServicePage({ params }: { params: Params }) {
   if (!result || result.tenant.status !== "active") notFound();
 
   const { tenant, sections } = result;
-  const page = findServicePage(sections, slug);
+  const page = findServicePage(sections, slug, [], tradeOf(tenant));
   if (!page) notFound();
 
   const brand = tenant.brand_config as BrandConfig;
   const business = brand.business_name ?? tenant.slug;
   const canonical = buildCanonicalUrl(tenant);
-  const others = deriveServicePages(sections).filter((p) => p.slug !== page.slug);
+  const others = deriveServicePages(sections, [], tradeOf(tenant)).filter((p) => p.slug !== page.slug);
   const ctaHref = tenant.calendly_url ?? `${canonical}/#booking`;
 
   const jsonLd = buildServicePageJsonLd({
@@ -100,7 +104,7 @@ export default async function ServicePage({ params }: { params: Params }) {
       <a
         href={ctaHref}
         className="mt-8 inline-block rounded-lg px-6 py-3 font-semibold"
-        style={{ background: "var(--color-primary, #111)", color: "#fff" }}
+        style={{ background: "var(--brand-primary, #111)", color: "#fff" }}
       >
         Book {page.name}
       </a>

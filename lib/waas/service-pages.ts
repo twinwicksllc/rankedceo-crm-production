@@ -8,6 +8,7 @@
 // =============================================================================
 
 import type { SectionConfig } from "@/lib/waas/templates/types";
+import { tradeFallbackLabels } from "@/lib/waas/trade-services";
 
 export interface ServicePage {
   slug: string;
@@ -47,11 +48,14 @@ export function slugifyServiceName(name: string): string {
  * Derive service pages from enabled services sections. Duplicate titles
  * (case-insensitive) collapse to the first; slug collisions get `-2`, `-3`.
  * Slugs are stable for a given title, independent of item order changes
- * other than collisions.
+ * other than collisions. A services section without items falls back to the
+ * trade list ServiceGrid renders, so visible cards and pages agree.
  */
 export function deriveServicePages(
   sections: SectionConfig[],
   overrides: ServicePageOverride[] = [],
+  /** Trade used for the same fallback list ServiceGrid shows when a services section has no items. */
+  trade?: string | null,
 ): ServicePage[] {
   const overrideBySlug = new Map(overrides.map((o) => [o.slug, o]));
   const seenTitles = new Set<string>();
@@ -65,9 +69,16 @@ export function deriveServicePages(
     const content = section.content as
       | { items?: Array<{ title?: unknown; description?: unknown }> }
       | undefined;
-    if (!Array.isArray(content?.items)) continue;
+    let items: Array<{ title?: unknown; description?: unknown }> = [];
+    if (Array.isArray(content?.items) && content.items.length > 0) {
+      items = content.items;
+    } else if (section.section === "services") {
+      // Mirror ServiceGrid: no items -> trade fallback cards. Trades without a
+      // specific list (generic "default" cards) get no pages.
+      items = (tradeFallbackLabels(trade) ?? []).map((title) => ({ title }));
+    }
 
-    for (const item of content.items) {
+    for (const item of items) {
       const name = typeof item?.title === "string" ? item.title.trim() : "";
       if (!name) continue;
       const titleKey = name.toLowerCase();
@@ -101,9 +112,10 @@ export function findServicePage(
   sections: SectionConfig[],
   slug: string,
   overrides: ServicePageOverride[] = [],
+  trade?: string | null,
 ): ServicePage | null {
   return (
-    deriveServicePages(sections, overrides).find((p) => p.slug === slug) ??
+    deriveServicePages(sections, overrides, trade).find((p) => p.slug === slug) ??
     null
   );
 }

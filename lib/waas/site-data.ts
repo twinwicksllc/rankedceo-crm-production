@@ -84,6 +84,10 @@ export function buildCanonicalUrl(tenant: ResolvedTenant): string {
   if (tenant.domain) {
     return `https://${tenant.domain}`;
   }
+  // Same host rules as the tenant sitemap, so canonicals and sitemap URLs agree.
+  if (tenant.subdomain) {
+    return `https://${tenant.subdomain}.rankedceo.com`;
+  }
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://rankedceo.com";
   return `${appUrl}/sites/${tenant.slug}`;
 }
