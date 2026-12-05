@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { SectionConfig, SectionId } from "@/lib/waas/templates/types";
+import { defaultContentFor } from "./library";
 import {
   MAX_SECTIONS_PER_TYPE,
   buildLayout,
@@ -225,7 +226,7 @@ test("add creates an empty section of a library type", () => {
   assert.equal(r.ok, true);
   if (r.ok) {
     assert.equal(r.sections[4].section, "gallery");
-    assert.deepEqual(r.sections[4].content, {});
+    assert.deepEqual(r.sections[4].content, defaultContentFor("gallery"));
     assert.match(r.summary, /added gallery/);
   }
 });

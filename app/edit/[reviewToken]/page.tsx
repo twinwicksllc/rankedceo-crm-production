@@ -8,6 +8,7 @@
 //   ?tab=overview  → PortalHome (default when tab is absent or 'overview')
 //   ?tab=edit      → EditorShell (full editor)
 //   ?tab=history   → EditorShell with history panel open
+//   ?tab=layout    → LayoutTab (reorder, show/hide, add, duplicate, remove)
 //   ?tab=billing   → BillingTab (plan, invoices, upgrade)
 //
 // Resolves the review token, loads the selected variant, builds the editable
@@ -64,6 +65,35 @@ async function loadSelectedVariantSections(
 
   const sections = (row as { sections_json: unknown }).sections_json;
   return Array.isArray(sections) ? (sections as SectionConfig[]) : [];
+}
+
+/**
+ * Like loadSelectedVariantSections, but returns null when the sections could
+ * not be read (missing env, failed query, no variant), so the Layout tab never
+ * edits against an empty snapshot.
+ */
+async function loadLayoutSections(
+  tenantId: string,
+  variantIndex: number | null,
+): Promise<SectionConfig[] | null> {
+  if (variantIndex == null) return [];
+  const url = process.env.NEXT_PUBLIC_WAAS_SUPABASE_URL;
+  const key = process.env.WAAS_SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return null;
+  const supabase = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: row, error } = await supabase
+    .from("tenant_site_variants")
+    .select("sections_json")
+    .eq("tenant_id", tenantId)
+    .eq("variant_index", variantIndex)
+    .single();
+  if (error || !row) return null;
+  const sections = (row as { sections_json: unknown }).sections_json;
+  return Array.isArray(sections) && sections.length > 0
+    ? (sections as SectionConfig[])
+    : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -165,6 +195,30 @@ export default async function ClientEditorPage({
           leadsResult.success
             ? null
             : (leadsResult.error ?? "Your messages could not be loaded.")
+        }
+      />
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Tab: layout (B3) — the selected variant's sections, in stored order
+  // ------------------------------------------------------------------
+  if (tab === "layout") {
+    const layoutSections = await loadLayoutSections(
+      session.tenantId,
+      session.selectedVariantIndex,
+    );
+    return (
+      <PortalShell
+        session={sessionShape}
+        portalData={null}
+        activeTab="layout"
+        layoutSections={
+          layoutSections?.map((s) => ({
+            id: s.id,
+            section: s.section,
+            enabled: s.enabled !== false,
+          })) ?? null
         }
       />
     );

@@ -8,13 +8,14 @@
 // A request lists the whole desired layout, top to bottom:
 //   { kind: "keep",      id, enabled }       an existing section, new position/visibility
 //   { kind: "duplicate", from, enabled }     a copy of an existing section (new id)
-//   { kind: "add",       section }           a new section of a library type (empty content)
+//   { kind: "add",       section }           a new section of a library type (starter content from library.ts)
 // An existing section that is not listed is removed. Kept sections are never
 // edited here: only their position (`order`) and `enabled` change, so content,
 // config and ids survive a layout change untouched.
 // =============================================================================
 
 import type { SectionConfig, SectionId } from "@/lib/waas/templates/types";
+import { defaultContentFor } from "@/lib/waas/sections/library";
 import {
   isSectionLike,
   isValidSectionId,
@@ -44,13 +45,12 @@ export const SINGLE_COPY_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
   "booking",
 ]);
 
-/** Types a client may add or duplicate. Reviews is off until owners can enter real reviews (DEC-0004). */
+/** Types a client may add or duplicate. Reviews is off until owners can enter real reviews (DEC-0004). Financing is off until the Layout tab can set its links and the tenant's financing flag (it renders nothing, or dead links, otherwise). */
 export const ADDABLE_SECTIONS: ReadonlyArray<SectionId> = [
   "answer-first-aeo",
   "bento-emergency",
   "services",
   "trust",
-  "financing",
   "about",
   "faq",
   "how-it-works",
@@ -221,7 +221,7 @@ export function buildLayout(
         enabled: true,
         order: 0,
         config: {},
-        content: {},
+        content: defaultContentFor(entry.section),
       });
       notes.push(`added ${entry.section}`);
     }

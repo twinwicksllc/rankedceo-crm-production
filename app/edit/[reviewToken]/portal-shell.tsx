@@ -6,7 +6,7 @@
 // Outer wrapper for the client portal — renders the top tab nav
 // (Overview / Edit / History / Billing) and switches between tab views.
 //
-// Tab state is URL-driven (?tab=overview | edit | history | audits | leads | billing).
+// Tab state is URL-driven (?tab=overview | edit | layout | history | audits | leads | billing).
 // Navigating tabs does a shallow router.push so Next.js re-fetches
 // the correct server content.
 //
@@ -26,6 +26,7 @@ import { EditorShell } from "./editor-shell";
 import { BillingTab } from "./billing-tab";
 import { AuditHistoryTab } from "./audit-history-tab";
 import { LeadsTab } from "./leads-tab";
+import { LayoutTab, type LayoutTabSection } from "./layout-tab";
 import type { TenantLeadItem } from "@/lib/waas/client-edit/tenant-leads";
 
 // ---------------------------------------------------------------------------
@@ -47,7 +48,15 @@ export interface PortalSession {
 interface PortalShellProps {
   session: PortalSession;
   portalData: TenantPortalData | null;
-  activeTab: "overview" | "edit" | "history" | "billing" | "audits" | "leads";
+  activeTab:
+    | "overview"
+    | "edit"
+    | "layout"
+    | "history"
+    | "billing"
+    | "audits"
+    | "leads";
+  layoutSections?: LayoutTabSection[] | null;
   billingStatus?: TenantBillingStatus | null;
   checkoutSuccess?: boolean;
   autoOpenApproval?: boolean; // Task 8: auto-open approval panel after Stripe checkout
@@ -66,6 +75,7 @@ interface PortalShellProps {
 const TABS = [
   { id: "overview", label: "Overview" },
   { id: "edit", label: "Edit" },
+  { id: "layout", label: "Layout" },
   { id: "history", label: "History" },
   { id: "audits", label: "Audit" },
   { id: "leads", label: "Leads" },
@@ -88,6 +98,7 @@ export function PortalShell({
   auditHistory,
   leads,
   leadsError,
+  layoutSections,
   editorProps,
 }: PortalShellProps) {
   const router = useRouter();
@@ -290,6 +301,18 @@ export function PortalShell({
         {(activeTab === "edit" || activeTab === "history") && !editorProps && (
           <div className="flex flex-1 items-center justify-center text-slate-400 text-sm">
             Loading editor…
+          </div>
+        )}
+
+        {/* Layout tab (B3) */}
+        {activeTab === "layout" && (
+          <div data-testid="layout-tab-content" className="flex flex-1 min-h-0">
+            <LayoutTab
+              reviewToken={session.reviewToken}
+              variantIndex={session.selectedVariantIndex}
+              sections={layoutSections ?? null}
+              locked={session.permissions.isLocked || session.approvalLocked}
+            />
           </div>
         )}
 
