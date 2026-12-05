@@ -39,11 +39,6 @@ export const SECTION_LIBRARY: ReadonlyArray<LibraryEntry> = [
     description: "Licenses, guarantees and other reasons to choose you.",
   },
   {
-    section: "financing",
-    label: "Financing",
-    description: "Financing options (shown only if financing is enabled).",
-  },
-  {
     section: "about",
     label: "About Us",
     description: "Tell your story and what sets you apart.",
@@ -100,7 +95,6 @@ const DEFAULTS: Partial<Record<SectionId, SectionContent>> = {
       { label: "Edit this badge", sub: "Add a license, guarantee or award" },
     ],
   },
-  financing: {},
   about: {
     eyebrow: "About us",
     headline: "About our business",

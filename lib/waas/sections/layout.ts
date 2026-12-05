@@ -45,13 +45,12 @@ export const SINGLE_COPY_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
   "booking",
 ]);
 
-/** Types a client may add or duplicate. Reviews is off until owners can enter real reviews (DEC-0004). */
+/** Types a client may add or duplicate. Reviews is off until owners can enter real reviews (DEC-0004). Financing is off until the Layout tab can set its links and the tenant's financing flag (it renders nothing, or dead links, otherwise). */
 export const ADDABLE_SECTIONS: ReadonlyArray<SectionId> = [
   "answer-first-aeo",
   "bento-emergency",
   "services",
   "trust",
-  "financing",
   "about",
   "faq",
   "how-it-works",

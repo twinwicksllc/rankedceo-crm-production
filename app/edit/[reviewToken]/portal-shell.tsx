@@ -56,7 +56,7 @@ interface PortalShellProps {
     | "billing"
     | "audits"
     | "leads";
-  layoutSections?: LayoutTabSection[];
+  layoutSections?: LayoutTabSection[] | null;
   billingStatus?: TenantBillingStatus | null;
   checkoutSuccess?: boolean;
   autoOpenApproval?: boolean; // Task 8: auto-open approval panel after Stripe checkout
@@ -310,7 +310,7 @@ export function PortalShell({
             <LayoutTab
               reviewToken={session.reviewToken}
               variantIndex={session.selectedVariantIndex}
-              sections={layoutSections ?? []}
+              sections={layoutSections ?? null}
               locked={session.permissions.isLocked || session.approvalLocked}
             />
           </div>

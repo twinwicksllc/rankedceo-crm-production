@@ -7,7 +7,7 @@
 // re-checks every rule on the server. The buttons here only mirror those rules.
 // =============================================================================
 
-import React, { useId, useState, useTransition } from "react";
+import React, { useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   DndContext,
@@ -56,7 +56,8 @@ export interface LayoutTabSection {
 interface LayoutTabProps {
   reviewToken: string;
   variantIndex: number | null;
-  sections: LayoutTabSection[];
+  /** null = the sections could not be loaded. */
+  sections: LayoutTabSection[] | null;
   locked?: boolean;
 }
 
@@ -207,14 +208,14 @@ export function LayoutTab({
 }: LayoutTabProps) {
   const router = useRouter();
   const dndId = useId();
-  const initial = draftFromSections(sections);
+  const initial = sections ? draftFromSections(sections) : null;
   const [saved, setSaved] = useState<Draft | null>(initial);
   const [draft, setDraft] = useState<Draft | null>(initial);
   const [message, setMessage] = useState<{
     kind: "error" | "ok";
     text: string;
   } | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [pending, setPending] = useState(false);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -252,10 +253,11 @@ export function LayoutTab({
     update(moveItem(draft, from, to));
   }
 
-  function save() {
-    if (!draft) return;
+  async function save() {
+    if (!draft || pending) return;
     const request = draftToRequest(draft);
-    startTransition(async () => {
+    setPending(true);
+    try {
       const res = await applyLayoutChange({
         reviewToken,
         variantIndex: variantIndex as number,
@@ -283,7 +285,11 @@ export function LayoutTab({
         text: res.data.changed ? "Layout saved." : "No changes to save.",
       });
       router.refresh();
-    });
+    } catch {
+      setMessage({ kind: "error", text: "Could not save the layout." });
+    } finally {
+      setPending(false);
+    }
   }
 
   const addable = SECTION_LIBRARY.filter((e) =>
