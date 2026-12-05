@@ -531,6 +531,18 @@ Status values: **in force**, **implemented**, **on hold**, **superseded**. Imple
 
 ---
 
+## DEC-0037 - B2 service pages are derived from the services section; a table can override later (2026-12-05)
+
+- Date: 2026-12-05
+- Status: in force
+- Decision (Tom): the first B2 PR ships `/services/[slug]` pages derived from the items of the enabled `services` and `bento-emergency` sections (title, description, CTA, `Service` JSON-LD, sitemap entries). No migration and no new table. The slug resolver (`lib/waas/service-pages.ts`) takes `ServicePageOverride[]` keyed by slug, so a later `service_pages` table can supply own copy, SEO fields and FAQ per service without changing routes or slugs.
+- Why: it ships the local-SEO gain now with no production SQL, and avoids blocking on a table plus builder UI. Richer per-service content is a follow-up PR.
+- Options not taken: a `service_pages` table now (needs migration 037 and builder UI first).
+- Notes: slugs come from the service title (collisions get `-2`), so renaming a service changes its URL; the table follow-up should pin slugs. Location and blog pages are not part of this PR.
+- Source: Tom, relayed through Tommy in the 2026-12-05 session.
+
+---
+
 ## Not yet recorded
 
 The numbers **DEC-0002, DEC-0009, DEC-0010 and DEC-0011** are not defined anywhere
