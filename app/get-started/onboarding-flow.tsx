@@ -533,7 +533,6 @@ export function OnboardingFlow({
     "Brand",
     "Template",
     "Integrations",
-    "Website",
   ];
 
   return (
