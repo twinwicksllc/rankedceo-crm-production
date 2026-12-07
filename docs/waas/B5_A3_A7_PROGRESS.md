@@ -43,14 +43,16 @@ Earlier docs commits on the same branch: `98ea0de` (DEC-0031, `STATUS_2026-10-31
 
 ## Remaining steps
 
+Updated 2026-12-07: the rollout rows below are done. Still open: the end-to-end form test on a live tenant and the Preview and flag rows.
+
 | Step | Who | State |
 |---|---|---|
-| Apply `033_waas_leads_tenant_site_source.sql` to `rankedceo-waas` (alone, let it finish) | Tommy | BLOCKED-ON-TOMMY |
-| Apply `034_waas_leads_tenant_site_columns.sql`, then run `docs/engineering/checks/034_postcheck.sql` (expect 6 PASS) | Tommy; Claude can run the read-only post-check | BLOCKED-ON-TOMMY |
-| Apply `035_insert_tenant_lead_limited.sql` after 033 and 034 (atomic rate limit; the form will not submit without it) | Tommy | BLOCKED-ON-TOMMY |
-| Set `WAAS_LEAD_FORM_SECRET` and `WAAS_LEAD_IP_SALT` in Vercel (form is hidden on live sites without a secret) | Tommy | BLOCKED-ON-TOMMY |
-| Apply migrations BEFORE deploying to Production (else visitors see the "call us" fallback and no lead is saved) | Tommy | BLOCKED-ON-TOMMY |
-| Open the PR for this branch (not opened; branch also carries the earlier docs commits) | Claude, when asked | TODO |
+| Apply `033_waas_leads_tenant_site_source.sql` to `rankedceo-waas` (alone, let it finish) | Tommy | DONE (confirmed live in the WaaS project, read-only catalog check 2026-12-05; 034 post-check script not run, objects checked by name) |
+| Apply `034_waas_leads_tenant_site_columns.sql`, then run `docs/engineering/checks/034_postcheck.sql` (expect 6 PASS) | Tommy; Claude can run the read-only post-check | DONE (confirmed live in the WaaS project, read-only catalog check 2026-12-05; 034 post-check script not run, objects checked by name) |
+| Apply `035_insert_tenant_lead_limited.sql` after 033 and 034 (atomic rate limit; the form will not submit without it) | Tommy | DONE (confirmed live in the WaaS project, read-only catalog check 2026-12-05; 034 post-check script not run, objects checked by name) |
+| Set `WAAS_LEAD_FORM_SECRET` and `WAAS_LEAD_IP_SALT` in Vercel (form is hidden on live sites without a secret) | Tommy | DONE (Tom confirmed set in Vercel Production, 2026-12-07, with a redeploy) |
+| Apply migrations BEFORE deploying to Production (else visitors see the "call us" fallback and no lead is saved) | Tommy | DONE (migrations were live before the Dec 7 redeploy) |
+| Open the PR for this branch (not opened; branch also carries the earlier docs commits) | Claude, when asked | DONE (merged as #340) |
 | Vercel Preview: set `WAAS_LOCAL_PACK_ENABLED=true`, run one real audit with no typed competitors; expect exactly one Serper `/places` call, 3 AUTO-DETECTED competitors, a GBP card, `score_version` 3 | Tommy + Claude | TODO |
 | Save the real `/places` response as a test fixture; confirm field names (`phoneNumber`, hours, thumbnail). Code is defensive and skips absent fields, but they were assumed | Claude | TODO |
 | Preview: open an existing tenant site, confirm the booking form looks right in its brand; submit it; check the email, `/admin/leads` and the portal Leads tab; trip the honeypot and rate limit | Tommy + Claude | TODO |

@@ -35,7 +35,7 @@ trust/correctness risk, P1 = biggest product gains, P2 = polish/scale).
 | B2 | P1 | Single-page sites only | **Open** | `app/_sites/[site]/` still has only `page.tsx` (+ sitemap/robots); no service/location/blog pages |
 | B3 | P1 | Owner can edit but not restructure | **Partial** | stable section ids landed (`#280`, `#279`); no reorder/add/duplicate UI in `actions/client-edit/` or `client-edit/editable-fields.ts` |
 | B4 | P1 | Two builders that don't meet | **Partial** | plan written (`docs/waas/B4_B3_UNIFIED_BUILDER_PLAN.md`, #275) + stable-id groundwork (#280); the block builder and the section model are still separate |
-| B5 | P1 | No native lead form on tenant sites | **Fixed** | `components/waas/sections/booking-form.tsx` in the `booking` section, `lib/waas/actions/tenant-lead.ts`, migrations 033/034, email + portal Leads tab + admin filter (this PR, DEC-0033). Live after 033/034 are applied |
+| B5 | P1 | No native lead form on tenant sites | **Fixed** | `components/waas/sections/booking-form.tsx` in the `booking` section, `lib/waas/actions/tenant-lead.ts`, migrations 033/034, email + portal Leads tab + admin filter (this PR, DEC-0033). Live: 033/034/035 confirmed in the WaaS project (2026-12-05); `WAAS_LEAD_FORM_SECRET` and `WAAS_LEAD_IP_SALT` set in Production (2026-12-07) |
 | B6 | P1 | Domain go-live is manual | **Open** | grep for `api.vercel.com` in `lib/` and `app/`: none |
 | B7 | P1 | No analytics/tracking settings | **Fixed** | `lib/waas/analytics.ts`, `components/waas/TenantAnalytics.tsx`, `updateTenantAnalytics` in `lib/waas/actions/admin/site-settings.ts`, admin Site Settings form. IDs live in `brand_config.analytics` (no migration). Consent stance is an open product question |
 | B8 | P2 | No brand/contrast guardrails | **Open** | grep for `contrast`/`wcag`/`luminance` in `lib/waas/` and `components/waas/`: only template names |
@@ -54,9 +54,9 @@ trust/correctness risk, P1 = biggest product gains, P2 = polish/scale).
 ## Tally
 
 - **Audit:** 5 fixed (A1, A2, A5, A7, A10), 2 partial (A3, A8), 3 open (A4, A6, A9).
-- **Builder:** 2 fixed (B1, B5), 3 partial (B3, B4, B9), 4 open (B2, B6, B7, B8).
+- **Builder:** 3 fixed (B1, B5, B7), 3 partial (B3, B4, B9), 3 open (B2, B6, B8).
 - **Engineering:** 3 fixed (E1, E4, E5), 2 partial (E2, E3), 0 open.
-- **Overall:** 10 fixed, 7 partial, 7 open of 24. (Updated 2026-10-31 for the combined B5/A3/A7 PR; A3 and A7 only take effect once the local-pack flag is on, so A4 stays open.)
+- **Overall:** 11 fixed, 7 partial, 6 open of 24. (B7 moved to fixed on 2026-12-07 to match its row above; counts otherwise as of 2026-10-31, and the B2/B3 rows have not been refreshed for later PRs. Updated 2026-10-31 for the combined B5/A3/A7 PR; A3 and A7 only take effect once the local-pack flag is on, so A4 stays open.)
 
 ## What it means
 
@@ -69,7 +69,7 @@ Against the vision's own recommended order (Part 3):
 1. B1 fake reviews — **done**.
 2. A2 + A1 silent city + honest score — **done**.
 3. E1 CI gate — **done**.
-4. B5 + B7 lead form + tracking — **not started**.
+4. B5 + B7 lead form + tracking — **done** (B5 #340 with migrations 033/034/035 live and the form secret and IP salt set in Production on 2026-12-07; B7 #351).
 5. A3 + A4 + A5 GBP/NAP/citations, local pack on, on-page crawl — **one of three done** (A5).
 6. B2 + B3 multi-page + restructure — **not started** (B3 groundwork only).
 7. A8 + A9 ranked fixes + monthly re-audit — **partial** (A8 ranking/effort landed, but no "fix in builder" action or lead-value estimate; A9 not started).

@@ -480,6 +480,9 @@ Status values: **in force**, **implemented**, **on hold**, **superseded**. Imple
 - Data: `waas_lead_source` gains `tenant_site` (033, run alone); `leads` gains `message`, `page_url`, `service_requested`, `ip_hash`, three indexes and a CHECK that a `tenant_site` lead has a tenant (034). No RLS or grant change; `leads_anon_insert` still allows only `audit_tool` and `email_capture`. Verify with `docs/engineering/checks/034_postcheck.sql`.
 - Used in: `components/waas/sections/{BookingSection,booking-form}.tsx`, `lib/waas/actions/tenant-lead.ts`, `lib/waas/services/{tenant-lead-service,tenant-lead-guard}.ts`, `lib/waas/validation/tenant-lead.ts`, `app/edit/[reviewToken]/leads-tab.tsx`.
 - Source: Tommy approved the plan and the four rollout choices in the 2026-10-31 session.
+- Rollout confirmed (2026-12-05 and 2026-12-07):
+  - 2026-12-05: a read-only catalog check of the WaaS project (`klgvdvryewykzlumbkei`) found the `tenant_site` enum value, the four `leads` columns, the three `idx_leads_tenant_*` indexes, the `leads_tenant_site_requires_tenant` constraint and the `insert_tenant_lead_limited` function (035) all present, and `leads_anon_insert` unchanged. Only existence was checked; the function body was not compared with the repo file.
+  - 2026-12-07: Tom confirmed `WAAS_LEAD_FORM_SECRET` and `WAAS_LEAD_IP_SALT` are set in Vercel Production (fresh random values, set about 9:42 AM Central) and the production redeploy completed. Without the secret the form is hidden on live sites; with it set, the form is live for `active` tenants.
 
 ---
 
@@ -495,7 +498,7 @@ Status values: **in force**, **implemented**, **on hold**, **superseded**. Imple
   - **SuperNinja team-prompt handoff:** SuperNinja stays out of the repo for now. The item is closed as deferred.
   - **Website Builder Dashboard:** it is an artifact kept by Muse, not a repo file. The next-work plan is reconciled against its open items.
 - Open and unchecked:
-  - B5 lead capture depends on migrations 033/034 being live in the WaaS project (`klgvdvryewykzlumbkei`). That has not been checked; the 2026-12-04 audit covered only the CRM project.
+  - ~~B5 lead capture depends on migrations 033/034 being live in the WaaS project (`klgvdvryewykzlumbkei`). That has not been checked.~~ **Resolved 2026-12-05:** a read-only catalog check confirmed 033, 034 and 035 are live in the WaaS project (see DEC-0033 for the objects).
   - The CRM `imports` table (empty, 0 rows) is still unruled by Tom.
 - Done: the Supabase migration repair on the CRM project (PR #349, merged 2026-12-04). Migration history now holds the 47 local versions. The 28-column catch-up and the 9 recorded columns (37 in total) and calendar routing are live.
 - Source: Tom, relayed through Tommy in the 2026-12-04 session.
@@ -512,7 +515,7 @@ Status values: **in force**, **implemented**, **on hold**, **superseded**. Imple
   - **Migration 036 is live in the WaaS project** (`klgvdvryewykzlumbkei`). Tom ran the SQL himself in the SQL editor; the read-only check returned `apply_variant_layout` with `security_definer = true`.
 - Decision (Tom, 2026-12-04): `updateTenantAnalytics` writes **both** projects. Live sites read the WaaS project and the admin dashboard reads the CRM copy (DEC-0025), so the save writes the WaaS copy first, then the CRM copy, each with its own `updated_at` guard. Only this action touches WaaS; other admin actions stay on the CRM project. The action also requires a signed-in platform admin. The E3 client switch ends the split.
 - Behaviour: a tenant missing from WaaS fails the save; one missing from the CRM project still succeeds; a CRM failure after the WaaS write says the live site was updated.
-- Next: B3 PR4 (Layout tab UI), then PR5; B2 service pages; WaaS 033/034 check and the CRM `imports` ruling remain open.
+- Next: B3 PR4 (Layout tab UI), then PR5; B2 service pages; WaaS 033/034 check (done 2026-12-05, see DEC-0034) and the CRM `imports` ruling remain open.
 - Source: Tom, relayed through Tommy in the 2026-12-04 session.
 
 ---
