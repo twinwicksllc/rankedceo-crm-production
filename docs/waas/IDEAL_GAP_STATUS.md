@@ -54,9 +54,9 @@ trust/correctness risk, P1 = biggest product gains, P2 = polish/scale).
 ## Tally
 
 - **Audit:** 5 fixed (A1, A2, A5, A7, A10), 2 partial (A3, A8), 3 open (A4, A6, A9).
-- **Builder:** 2 fixed (B1, B5), 3 partial (B3, B4, B9), 4 open (B2, B6, B7, B8).
+- **Builder:** 3 fixed (B1, B5, B7), 3 partial (B3, B4, B9), 3 open (B2, B6, B8).
 - **Engineering:** 3 fixed (E1, E4, E5), 2 partial (E2, E3), 0 open.
-- **Overall:** 10 fixed, 7 partial, 7 open of 24. (Updated 2026-10-31 for the combined B5/A3/A7 PR; A3 and A7 only take effect once the local-pack flag is on, so A4 stays open.)
+- **Overall:** 11 fixed, 7 partial, 6 open of 24. (B7 moved to fixed on 2026-12-07 to match its row above; counts otherwise as of 2026-10-31, and the B2/B3 rows have not been refreshed for later PRs. Updated 2026-10-31 for the combined B5/A3/A7 PR; A3 and A7 only take effect once the local-pack flag is on, so A4 stays open.)
 
 ## What it means
 
