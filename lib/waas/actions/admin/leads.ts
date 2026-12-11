@@ -2,6 +2,7 @@
 
 import { getAdminClient, type ActionResult } from "./_shared";
 import type { WaasLead } from "@/lib/waas/supabase";
+import { adminGuard } from "./_guard";
 
 export interface AdminLeadListItem extends WaasLead {
   audit_status?: string;
@@ -10,6 +11,8 @@ export interface AdminLeadListItem extends WaasLead {
 }
 
 export async function getAdminLeads(): Promise<ActionResult<AdminLeadListItem[]>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     

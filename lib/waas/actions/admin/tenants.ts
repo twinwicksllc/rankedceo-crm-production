@@ -12,6 +12,7 @@ import {
   isPendingReviewEnumError,
 } from "./_shared";
 import type { ActionResult } from "./_shared";
+import { adminGuard } from "./_guard";
 export type { ActionResult } from "./_shared";
 
 export interface AdminTenantListItem extends WaasTenant {
@@ -67,6 +68,8 @@ export type BulkTenantAction = "activate" | "suspend";
 export async function getAdminTenants(): Promise<
   ActionResult<AdminTenantListItem[]>
 > {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     let statuses: string[] = ["pending_review", "onboarding", "active"];
@@ -168,6 +171,8 @@ export async function getAdminTenants(): Promise<
 export async function archiveTenant(
   tenantId: string,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const now = new Date().toISOString();
@@ -195,6 +200,8 @@ export async function archiveTenant(
 export async function getRecentlyArchivedTenants(
   limit = 8,
 ): Promise<ActionResult<ArchivedTenantListItem[]>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
 
@@ -224,6 +231,8 @@ export async function getRecentlyArchivedTenants(
 export async function restoreArchivedTenant(
   tenantId: string,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { error } = await supabase
@@ -255,6 +264,8 @@ export async function restoreArchivedTenant(
 export async function archiveDuplicatePendingAttempts(): Promise<
   ActionResult<{ archivedCount: number }>
 > {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     let statuses: string[] = ["pending_review", "onboarding"];
@@ -368,6 +379,8 @@ export async function archiveDuplicatePendingAttempts(): Promise<
 export async function getTenantDetail(
   tenantId: string,
 ): Promise<ActionResult<TenantDetailData>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
 
@@ -521,6 +534,8 @@ export async function getTenantDetail(
 export async function searchTenants(
   filters: TenantSearchFilters = {},
 ): Promise<ActionResult<AdminTenantListItem[]>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const {
@@ -621,6 +636,8 @@ export async function bulkUpdateTenantStatus(
   tenantIds: string[],
   action: BulkTenantAction,
 ): Promise<ActionResult<{ updatedCount: number }>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   if (!tenantIds.length)
     return { success: false, error: "No tenants selected." };
 

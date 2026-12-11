@@ -4,8 +4,6 @@ import type { SectionConfig } from "@/lib/waas/templates/types";
 import { assignMissingIds } from "@/lib/waas/sections/section-ids";
 import { generateIndustryKeywordPlan } from "@/lib/waas/services/keyword-generator";
 import { validateGa4Id, validateGtmId } from "@/lib/waas/analytics";
-import { createClient as createServerClient } from "@/lib/supabase/server";
-import { isPlatformAdmin } from "@/lib/auth/admin";
 import {
   saveTenantAnalytics,
   type TenantReadClient,
@@ -14,6 +12,8 @@ import type { GuardedClient } from "@/lib/waas/sections/guarded-write";
 import { getAdminClient } from "./_shared";
 import type { ActionResult } from "./_shared";
 import { saveTenantSiteVersion } from "./_versioning";
+import { adminGuard } from "./_guard";
+import { applyTemplateUnguarded } from "./_apply-template";
 
 export interface TenantSiteSettingsInput {
   metaTitle?: string | null;
@@ -35,60 +35,17 @@ export async function applyTemplate(
   tenantId: string,
   templateSlug: string,
 ): Promise<ActionResult<void>> {
-  try {
-    const supabase = getAdminClient();
-    const { data: template, error: tplError } = await supabase
-      .from("site_templates")
-      .select("id, default_layout_json")
-      .eq("slug", templateSlug)
-      .single();
-    if (tplError || !template) {
-      const { error: upsertError } = await supabase
-        .from("tenant_site_config")
-        .upsert(
-          {
-            tenant_id: tenantId,
-            template_id: null,
-            active_sections_json: [],
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "tenant_id" },
-        );
-      if (upsertError) throw new Error(upsertError.message);
-    } else {
-      const { error: upsertError } = await supabase
-        .from("tenant_site_config")
-        .upsert(
-          {
-            tenant_id: tenantId,
-            template_id: template.id,
-            active_sections_json: [],
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "tenant_id" },
-        );
-      if (upsertError) throw new Error(upsertError.message);
-    }
-    revalidatePath(`/admin/dashboard/${tenantId}`);
-    revalidatePath("/_sites", "layout");
-    await saveTenantSiteVersion(
-      tenantId,
-      "template_applied",
-      `Applied template ${templateSlug}`,
-    );
-    return { success: true };
-  } catch (err) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : "Unknown error",
-    };
-  }
+  const denied = await adminGuard();
+  if (denied) return denied;
+  return applyTemplateUnguarded(tenantId, templateSlug);
 }
 
 export async function updateTenantSiteSettings(
   tenantId: string,
   input: TenantSiteSettingsInput,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const metaTitle = input.metaTitle?.trim() || null;
@@ -170,6 +127,8 @@ export async function updateTenantSiteSettings(
 export async function generateSeoKeywords(
   tenantId: string,
 ): Promise<ActionResult<GenerateSeoKeywordsResult>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { data: tenantRow, error: tenantErr } = await supabase
@@ -256,15 +215,9 @@ export async function updateTenantAnalytics(
   if (!ga4.ok) return { success: false, error: ga4.error };
   const gtm = validateGtmId(input.gtmContainerId);
   if (!gtm.ok) return { success: false, error: gtm.error };
-  // Only platform admins may change tracking IDs. The admin layout guards the
-  // page, but a server action can be called directly, so check here too.
-  const authClient = await createServerClient();
-  const {
-    data: { user },
-  } = await authClient.auth.getUser();
-  if (!user || !(await isPlatformAdmin(authClient, user))) {
-    return { success: false, error: "Admin access required." };
-  }
+  // Only platform admins may change tracking IDs (see ./_guard).
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const analytics = {
       ga4_measurement_id: ga4.value,
@@ -310,6 +263,8 @@ export async function updateTenantHeroImage(
   tenantId: string,
   heroImageUrl: string | null,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { data: tenantRow, error: fetchErr } = await supabase
@@ -347,6 +302,8 @@ export async function rollbackTenantSiteVersion(
   tenantId: string,
   versionId: string,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { data: versionRow, error: versionError } = await supabase

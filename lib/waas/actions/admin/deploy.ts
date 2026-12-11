@@ -10,6 +10,7 @@ import {
   computeDeployReadiness,
   type DeployReadinessReport,
 } from "./compute-deploy-readiness";
+import { adminGuard } from "./_guard";
 
 // Type-only re-export is safe in a "use server" file (erased at runtime).
 // computeDeployReadiness itself is NOT re-exported here — a "use server"
@@ -24,6 +25,8 @@ export type { DeployReadinessReport };
 export async function getDeployReadiness(
   tenantId: string,
 ): Promise<ActionResult<DeployReadinessReport>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const [
@@ -72,6 +75,8 @@ export async function deploySite(
   tenantId: string,
   deployedBy = "admin_console",
 ): Promise<ActionResult<{ deploymentId: string | null }>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const readiness = await getDeployReadiness(tenantId);

@@ -3,6 +3,7 @@ import { revalidatePath } from "next/cache";
 import type { WaasDomainRequest } from "@/lib/waas/types";
 import { getAdminClient } from "./_shared";
 import type { ActionResult } from "./_shared";
+import { adminGuard } from "./_guard";
 
 export type DomainWorkflowStatus =
   "requested" | "under_review" | "provisioning" | "live" | "rejected";
@@ -45,6 +46,8 @@ export async function updateDomainStatus(
   status: WaasDomainRequest["status"],
   notes?: string,
 ): Promise<ActionResult> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { error } = await supabase
@@ -72,6 +75,8 @@ export async function getDomainRequests(
     workflowStatus?: DomainWorkflowStatus | "all";
   } = {},
 ): Promise<ActionResult<AdminDomainRequest[]>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { workflowStatus = "all" } = opts;
@@ -132,6 +137,8 @@ export async function getDomainRequests(
 export async function updateDomainRequestStatus(
   args: UpdateDomainRequestStatusArgs,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   const { requestId, workflowStatus, adminNotes, changedBy = "admin" } = args;
   try {
     const supabase = getAdminClient();

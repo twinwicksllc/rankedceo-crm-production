@@ -66,11 +66,12 @@ test("getAdminClient throws instead of falling back to the CRM project", () => {
 // Boundary check (E3 / DEC-0025): the admin actions must not build a CRM
 // client for WaaS data. The only CRM-project use allowed in this folder is the
 // signed-in-session lookup (`@/lib/supabase/server`) for operator identity, and
-// only in the two files listed below.
+// only in the two files listed below (the platform-admin guard
+// and the operator-identity lookup).
 // ---------------------------------------------------------------------------
 
 const ADMIN_DIR = __dirname;
-const SESSION_IDENTITY_FILES = new Set(["_versioning.ts", "site-settings.ts"]);
+const SESSION_IDENTITY_FILES = new Set(["_versioning.ts", "_guard.ts"]);
 
 function adminSources(): Array<{ name: string; text: string }> {
   return readdirSync(ADMIN_DIR)
@@ -122,7 +123,7 @@ test("session client is used for auth identity only, never for table access", ()
     // call .auth.* and helpers, but must not read or write tables itself.
     // Table access goes through getAdminClient() in other functions.
     const chunks = src.split(/\nexport (?:async )?function |\nasync function |\nfunction /);
-    const sessionChunks = chunks.filter((c) => /createServerClient\(/.test(c));
+    const sessionChunks = chunks.filter((c) => /createServerClient\(|createClient\(/.test(c));
     assert.ok(sessionChunks.length > 0, `${name}: expected a session-client function`);
     for (const chunk of sessionChunks) {
       assert.doesNotMatch(

@@ -10,6 +10,7 @@ import {
   isPendingReviewEnumError,
 } from "./_shared";
 import type { ActionResult } from "./_shared";
+import { adminGuard } from "./_guard";
 
 export interface AdminStats {
   pendingCount: number;
@@ -34,6 +35,8 @@ export interface WaasRevenueStats {
 export async function generateTemplateRecommendations(
   tenantId: string,
 ): Promise<ActionResult<TemplateRecommendation[]>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { data: tenant, error } = await supabase
@@ -80,6 +83,8 @@ export async function generateTemplateRecommendations(
 }
 
 export async function getAdminStats(): Promise<ActionResult<AdminStats>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const countTenants = async (statuses: string[]) => {
@@ -137,6 +142,8 @@ export async function getAdminStats(): Promise<ActionResult<AdminStats>> {
 export async function getWaasRevenueStats(): Promise<
   ActionResult<WaasRevenueStats>
 > {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { data, error } = await supabase
