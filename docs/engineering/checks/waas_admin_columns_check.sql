@@ -11,6 +11,9 @@
 --                    status_history, workflow_status      (migration 017)
 --   site_templates:  default_layout_json                  (008 table shape)
 --   tenants:         plan_interval, stripe_subscription_id (migration 020)
+-- Columns read from wildcard (select "*") results are listed too, because the
+-- select string alone does not name them: tenants.source_audit_id
+-- (getTenantDetail, tenants.ts).
 -- Zero rows means the admin surface is schema-compatible with this project.
 
 with want(t, c) as (
@@ -113,6 +116,7 @@ with want(t, c) as (
     ('tenants','plan_interval'),
     ('tenants','primary_trade'),
     ('tenants','slug'),
+    ('tenants','source_audit_id'),
     ('tenants','status'),
     ('tenants','stripe_subscription_id'),
     ('tenants','subdomain'),
