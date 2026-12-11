@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   decideWaasPortalHost,
+  extractSubdomain,
   isCrmPortalRedirectEnabled,
   isPortalPath,
   portalRedirectTarget,
@@ -72,4 +73,19 @@ test("crm redirect switch is off unless PORTAL_REDIRECT_CRM is 1 or true", () =>
   assert.equal(isCrmPortalRedirectEnabled("1"), true);
   assert.equal(isCrmPortalRedirectEnabled("true"), true);
   assert.equal(isCrmPortalRedirectEnabled("TRUE"), true);
+});
+
+test("extractSubdomain: normalizes host casing so waas cannot be bypassed", () => {
+  assert.equal(extractSubdomain("waas.rankedceo.com"), "waas");
+  assert.equal(extractSubdomain("WAAS.rankedceo.com"), "waas");
+  assert.equal(extractSubdomain("Waas.RankedCEO.COM:443"), "waas");
+  assert.equal(extractSubdomain("AUDIT.rankedceo.com"), "audit");
+});
+
+test("extractSubdomain: existing cases unchanged", () => {
+  assert.equal(extractSubdomain("client-a.rankedceo.com"), "client-a");
+  assert.equal(extractSubdomain("client-a.com"), null);
+  assert.equal(extractSubdomain("rankedceo.com"), null);
+  assert.equal(extractSubdomain("localhost:3000"), null);
+  assert.equal(extractSubdomain("client-a.localhost:3000"), "client-a");
 });

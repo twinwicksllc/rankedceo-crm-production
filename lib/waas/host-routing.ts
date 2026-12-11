@@ -67,3 +67,39 @@ export function isCrmPortalRedirectEnabled(
 ): boolean {
   return value === "1" || value?.toLowerCase() === "true";
 }
+
+/**
+ * Extract subdomain from hostname.
+ *
+ * Hostnames are case-insensitive, so the host is lowercased first; otherwise
+ * `WAAS.rankedceo.com` would skip the portal branch and the reserved-name check.
+ *
+ * Examples:
+ *   client-a.rankedceo.com  -> 'client-a'
+ *   WAAS.RankedCEO.com      -> 'waas'
+ *   client-a.com            -> null  (custom domain, no subdomain to extract)
+ *   rankedceo.com           -> null
+ *   localhost:3000          -> null
+ *   client-a.localhost:3000 -> 'client-a'
+ */
+export function extractSubdomain(hostname: string): string | null {
+  const host = hostname.split(":")[0].toLowerCase(); // strip port, normalize case
+  const parts = host.split(".");
+
+  if (parts.length < 2) return null;
+
+  // sub.localhost -> 'sub'
+  if (parts.length === 2 && parts[1] === "localhost") {
+    return parts[0];
+  }
+
+  // sub.rankedceo.com -> 'sub'
+  const knownDomains = ["rankedceo.com"];
+  const domain = parts.slice(-2).join(".");
+  if (knownDomains.includes(domain) && parts.length > 2) {
+    return parts[0];
+  }
+
+  // custom-domain.com -> no subdomain
+  return null;
+}

@@ -8,6 +8,7 @@ import {
   WAAS_PORTAL_SUBDOMAIN,
 } from "@/lib/waas/reserved-subdomains";
 import {
+  extractSubdomain,
   WAAS_HOST_NOT_FOUND_PATH,
   WAAS_LANDING_PATH,
   decideWaasPortalHost,
@@ -402,40 +403,6 @@ function handleIndustrySubdomain(
 // ---------------------------------------------------------------------------
 // HELPERS
 // ---------------------------------------------------------------------------
-
-/**
- * Extract subdomain from hostname.
- *
- * Examples:
- *   client-a.rankedceo.com  → 'client-a'
- *   smile.rankedceo.com     → 'smile'
- *   crm.rankedceo.com       → 'crm'
- *   client-a.com            → null  (custom domain — no subdomain to extract)
- *   rankedceo.com           → null
- *   localhost:3000          → null
- *   client-a.localhost:3000 → 'client-a'
- */
-function extractSubdomain(hostname: string): string | null {
-  const host = hostname.split(":")[0]; // strip port
-  const parts = host.split(".");
-
-  if (parts.length < 2) return null;
-
-  // sub.localhost → 'sub'
-  if (parts.length === 2 && parts[1] === "localhost") {
-    return parts[0];
-  }
-
-  // sub.rankedceo.com → 'sub'
-  const knownDomains = ["rankedceo.com"];
-  const domain = parts.slice(-2).join(".");
-  if (knownDomains.includes(domain) && parts.length > 2) {
-    return parts[0];
-  }
-
-  // custom-domain.com → no subdomain
-  return null;
-}
 
 /**
  * Returns true if hostname is the main CRM domain (not a WaaS tenant site).
