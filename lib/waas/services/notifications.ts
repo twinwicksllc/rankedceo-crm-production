@@ -55,6 +55,7 @@ export type NotificationType =
   // Task 10 — prospect → tenant conversion flow
   | "onboarding_started" // Prospect converted: account created, ready to start building
   | "account_created" // New user account created (no tenant yet), verify or set password
+  | "onboarding_submitted" // Tenant: we got your answers, here is your portal link
   // B5 — a visitor sent the contact form on the tenant's website
   | "tenant_lead_received"; // Tenant: new lead from your website
 
@@ -228,7 +229,7 @@ async function logNotification(opts: {
 }): Promise<void> {
   try {
     const supabase = getAdminClient();
-    await supabase.from("notification_log").insert({
+    const { error: insertError } = await supabase.from("notification_log").insert({
       tenant_id: opts.tenantId,
       recipient_email: opts.recipientEmail,
       notification_type: opts.type,
@@ -240,6 +241,13 @@ async function logNotification(opts: {
       error_message: opts.errorMessage ?? null,
       dedup_key: opts.dedupKey ?? null,
     });
+    if (insertError) {
+      // The insert returns its error instead of throwing. Without this the
+      // log row silently never existed (the table was empty in production).
+      console.error(
+        `[notifications] notification_log insert failed (${opts.type}, tenant ${opts.tenantId}): ${insertError.message}`,
+      );
+    }
   } catch (logErr) {
     // Never let logging errors break the main flow
     console.error("[notifications] Failed to log notification:", logErr);

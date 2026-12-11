@@ -12,6 +12,7 @@ import {
   saveVariantHistorySnapshot,
 } from "./variants";
 import { ensureClientReviewToken } from "./_review-token";
+import { getPortalUrl } from "@/lib/waas/portal-url";
 import { adminGuard } from "./_guard";
 
 export async function unlockVariantsForEditing(
@@ -265,7 +266,7 @@ export async function markVariantsSentToReview(
           type: "site_ready_for_review",
           tenantId,
           data: {
-            reviewUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? "https://app.rankedceo.com"}/edit/${reviewToken}`,
+            reviewUrl: getPortalUrl(reviewToken) ?? undefined,
           },
           dedupKey: `site_ready_${tenantId}_${new Date().toISOString().slice(0, 10)}`,
         });

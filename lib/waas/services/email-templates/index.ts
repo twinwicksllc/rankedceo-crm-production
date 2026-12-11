@@ -17,7 +17,11 @@ import {
   auditAbandonedStage4,
 } from "./abandonment";
 import { auditReportReady } from "./audit";
-import { onboardingStarted, accountCreated } from "./onboarding";
+import {
+  onboardingStarted,
+  accountCreated,
+  onboardingSubmitted,
+} from "./onboarding";
 import { tenantLeadReceived } from "./leads";
 
 // ---------------------------------------------------------------------------
@@ -66,6 +70,8 @@ export function renderEmailTemplate(
       return onboardingStarted(data);
     case "account_created":
       return accountCreated(data);
+    case "onboarding_submitted":
+      return onboardingSubmitted(data);
     // B5 — lead from the tenant's website form
     case "tenant_lead_received":
       return tenantLeadReceived(data);

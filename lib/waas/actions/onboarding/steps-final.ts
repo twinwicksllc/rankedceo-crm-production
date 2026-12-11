@@ -11,6 +11,8 @@ import type {
 import { ensureClientReviewToken } from "@/lib/waas/actions/admin/_review-token";
 import { generateInitialSiteFromTemplate } from "@/lib/waas/services/generate-initial-site";
 import { generateSeoDefaults } from "@/lib/waas/services/seo-defaults";
+import { sendTenantNotification } from "@/lib/waas/services/notifications";
+import { getPortalUrl } from "@/lib/waas/portal-url";
 import {
   getRawClient,
   updateTenantWithFallback,
@@ -120,11 +122,20 @@ export async function saveOnboardingStepTemplate(
 // Step 5: Save Integrations + Submit (final step)
 // ---------------------------------------------------------------------------
 
+/** What the customer is told about the confirmation email after submitting. */
+export interface OnboardingSubmitResult {
+  reviewToken: string;
+  /** True only when the email was really handed to a provider. */
+  emailSent: boolean;
+  /** Address the email went to, only when emailSent is true. */
+  emailRecipient: string | null;
+}
+
 export async function saveOnboardingStep4(
   tenantId: string,
   data: OnboardingStep4Data,
   packageTier: WaasPackageTier = "standard",
-): Promise<ActionResult<{ reviewToken: string }>> {
+): Promise<ActionResult<OnboardingSubmitResult>> {
   try {
     const supabase = getRawClient();
 
@@ -315,8 +326,52 @@ export async function saveOnboardingStep4(
       });
     }
 
+    // Confirmation email. Awaited so the success page can say truthfully
+    // whether it went out. A failure here never fails the submit: the answers
+    // are saved and the portal link is shown on the success page either way.
+    // The outcome is recorded in notification_log (status failed/sent).
+    let emailSent = false;
+    let emailRecipient: string | null = null;
+    try {
+      const t = freshTenant as WaasTenant | null;
+      const recipient =
+        t?.submitted_by_email?.trim() ||
+        t?.brand_config?.contact?.email?.trim() ||
+        null;
+      const planLabel = packageTier.charAt(0).toUpperCase() + packageTier.slice(1);
+      const result = await sendTenantNotification({
+        type: "onboarding_submitted",
+        tenantId,
+        recipientEmail: recipient ?? undefined,
+        data: {
+          businessName: t?.brand_config?.business_name ?? t?.legal_name ?? undefined,
+          planLabel,
+          clientPortalUrl: getPortalUrl(reviewToken) ?? undefined,
+        },
+        dedupKey: `onboarding_submitted:${tenantId}`,
+        dedupWindowHours: 24,
+      });
+      // "log_only" means no provider key is configured: nothing was sent.
+      // A dedup skip means this tenant already got the email in the last 24h.
+      const delivered =
+        (result.sent && result.provider !== "log_only") ||
+        (result.skipped && !result.error);
+      emailSent = delivered;
+      emailRecipient = delivered ? recipient : null;
+      if (!delivered) {
+        console.error(
+          `[WaaS] onboarding_submitted email NOT sent for tenant ${tenantId}: ${result.error ?? `provider ${result.provider}`}`,
+        );
+      }
+    } catch (mailErr) {
+      console.error(
+        `[WaaS] onboarding_submitted email threw for tenant ${tenantId}:`,
+        mailErr,
+      );
+    }
+
     revalidatePath("/admin/dashboard");
-    return { success: true, data: { reviewToken } };
+    return { success: true, data: { reviewToken, emailSent, emailRecipient } };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";
     return { success: false, error: msg };

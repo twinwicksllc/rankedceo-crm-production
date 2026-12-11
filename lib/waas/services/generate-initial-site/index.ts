@@ -9,6 +9,7 @@ import { runGeminiEnhancement } from "./tier2";
 import { buildProfile } from "./profile";
 import { getAdminClient } from "./_shared";
 import { sendTenantNotification } from "@/lib/waas/services/notifications";
+import { getPortalUrl } from "@/lib/waas/portal-url";
 
 export type { InitialSiteBuildResult } from "./types";
 
@@ -79,17 +80,20 @@ export async function generateInitialSiteFromTemplate(
               ?.client_review_token;
 
             if (reviewToken) {
-              const appUrl =
-                process.env.NEXT_PUBLIC_APP_URL_PROD ??
-                process.env.NEXT_PUBLIC_APP_URL ??
-                "https://crm.rankedceo.com";
+              const portalUrl = getPortalUrl(reviewToken, "overview");
+              if (!portalUrl) {
+                console.warn(
+                  `[WaaS] Tier 2 complete for tenant ${tenantId} but its review token is not a portal token — skipping notification`,
+                );
+                return;
+              }
 
               await sendTenantNotification({
                 type: "ai_enhancement_ready",
                 tenantId,
                 data: {
                   businessName: tenant.brand_config?.business_name ?? tenant.legal_name ?? undefined,
-                  reviewUrl: `${appUrl}/edit/${reviewToken}?tab=overview`,
+                  reviewUrl: portalUrl,
                 },
                 dedupKey: `ai_enhancement_ready:${tenantId}`,
                 dedupWindowHours: 24,
