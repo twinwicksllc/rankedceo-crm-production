@@ -10,6 +10,7 @@ import { cookies } from "next/headers";
 import { getWaasAdminClient, createTenantRecord } from "@/lib/waas/supabase";
 import type { WaasTenantInsert } from "@/lib/waas/supabase";
 import type { CreateWaasTenantInput } from "@/lib/waas/types";
+import { isReservedSubdomainName } from "@/lib/waas/reserved-subdomains";
 
 // ---------------------------------------------------------------------------
 // Auth helper — ensures caller is authenticated CRM user
@@ -97,6 +98,13 @@ export async function POST(req: NextRequest) {
     if (!body.domain && !body.subdomain) {
       return NextResponse.json(
         { error: "At least one of domain or subdomain is required" },
+        { status: 400 },
+      );
+    }
+
+    if (isReservedSubdomainName(body.subdomain)) {
+      return NextResponse.json(
+        { error: `"${body.subdomain}" is reserved for RankedCEO and cannot be used as a tenant subdomain` },
         { status: 400 },
       );
     }

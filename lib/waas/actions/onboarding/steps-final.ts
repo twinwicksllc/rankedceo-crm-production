@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import type {
   OnboardingStepTemplateData,
   OnboardingStep4Data,
@@ -277,11 +278,33 @@ export async function saveOnboardingStep4(
       }
     }
 
-    // Tier 1: run synchronously (instant deterministic build).
-    // Tier 2 (Gemini AI enhancement) is dispatched fire-and-forget inside
-    // generateInitialSiteFromTemplate and does NOT block the response.
+    // Initial site build. Run it with Next's after() so it executes once the
+    // response has been sent and the serverless function is kept alive until
+    // it settles. A bare `void promise` here was cut off when the function
+    // froze, which left tenants with no site variant. Tier 1 (deterministic)
+    // completes first; Tier 2 (Gemini) is awaited via the returned
+    // tier2Promise inside the same after() callback.
     if (freshTenant) {
-      void generateInitialSiteFromTemplate(tenantId, freshTenant as WaasTenant);
+      const tenantForBuild = freshTenant as WaasTenant;
+      after(async () => {
+        try {
+          const build = await generateInitialSiteFromTemplate(
+            tenantId,
+            tenantForBuild,
+          );
+          if (!build.tier1Success) {
+            console.error(
+              `[WaaS] Initial site build failed for tenant ${tenantId}: ${build.message ?? "unknown"}`,
+            );
+          }
+          await build.tier2Promise;
+        } catch (buildErr) {
+          console.error(
+            `[WaaS] Initial site build threw for tenant ${tenantId}:`,
+            buildErr,
+          );
+        }
+      });
     }
 
     revalidatePath("/admin/dashboard");

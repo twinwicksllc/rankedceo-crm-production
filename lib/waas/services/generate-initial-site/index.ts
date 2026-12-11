@@ -42,8 +42,9 @@ export async function generateInitialSiteFromTemplate(
 
     // ── Tier 2: Gemini enhancement — tracked promise chain (was fire-and-forget) ──
     const profile = buildProfile(tenant);
+    let tier2Promise: Promise<void> | undefined;
     if (tier2Dispatched) {
-      runGeminiEnhancement(tenantId, tier1, profile, template)
+      tier2Promise = runGeminiEnhancement(tenantId, tier1, profile, template)
         .then(async () => {
           const { data: configRow, error: statusError } = await supabase
             .from("tenant_site_config")
@@ -120,6 +121,13 @@ export async function generateInitialSiteFromTemplate(
             },
             { onConflict: "tenant_id" },
           );
+        })
+        .catch((err: unknown) => {
+          // Status bookkeeping above can itself fail; never let this reject.
+          console.error(
+            `[WaaS] Tier 2 bookkeeping failed for tenant ${tenantId}:`,
+            err,
+          );
         });
     }
 
@@ -127,6 +135,7 @@ export async function generateInitialSiteFromTemplate(
       tier1Success: true,
       tier2Dispatched,
       templateSlug,
+      tier2Promise,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
