@@ -7,6 +7,13 @@ export interface InitialSiteBuildResult {
   templateSlug: string;
   /** Any non-fatal message for diagnostics */
   message?: string;
+  /**
+   * Settles when the Tier 2 (Gemini) pass and its status bookkeeping finish.
+   * Never rejects. Callers that run inside a lifetime-extending hook (for
+   * example Next's `after()`) should await it so the work is not cut off when
+   * the serverless function freezes. Absent when Tier 2 was not dispatched.
+   */
+  tier2Promise?: Promise<void>;
 }
 
 // ---------------------------------------------------------------------------

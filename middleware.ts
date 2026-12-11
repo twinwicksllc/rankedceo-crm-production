@@ -2,6 +2,18 @@ import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { resolveTenantByHostname } from "@/lib/waas/supabase";
 import { WAAS_HEADERS, type WaasTenantResolved } from "@/lib/waas/types";
+import {
+  INDUSTRY_SUBDOMAINS,
+  RESERVED_SUBDOMAINS,
+  WAAS_PORTAL_SUBDOMAIN,
+} from "@/lib/waas/reserved-subdomains";
+import {
+  WAAS_HOST_NOT_FOUND_PATH,
+  WAAS_LANDING_PATH,
+  decideWaasPortalHost,
+  isCrmPortalRedirectEnabled,
+  portalRedirectTarget,
+} from "@/lib/waas/host-routing";
 
 // ---------------------------------------------------------------------------
 // Multi-tenant middleware — RankedCEO Unified Router
@@ -12,6 +24,7 @@ import { WAAS_HEADERS, type WaasTenantResolved } from "@/lib/waas/types";
 //   1. WaaS Custom Domain     client-a.com           → /_sites/[slug]/*
 //   2. WaaS Subdomain         client-a.rankedceo.com → /_sites/[slug]/*
 //   3. Audit Subdomain        audit.rankedceo.com    → /audit-landing (public landing)
+//   3b. WaaS Portal Host      waas.rankedceo.com     → /edit/*, landing at / (everything else 404)
 //   4. Industry Subdomain     smile.rankedceo.com    → /smile/*
 //                             hvac.rankedceo.com     → /hvac/*
 //                             plumbing.rankedceo.com → /plumbing/*
@@ -25,13 +38,9 @@ import { WAAS_HEADERS, type WaasTenantResolved } from "@/lib/waas/types";
 // CONSTANTS
 // ---------------------------------------------------------------------------
 
-// Known industry subdomains (existing feature — unchanged behaviour)
-const INDUSTRY_SUBDOMAINS = [
-  "smile",
-  "hvac",
-  "plumbing",
-  "electrical",
-] as const;
+// Known industry subdomains (existing feature — unchanged behaviour).
+// The list lives in lib/waas/reserved-subdomains.ts so tenant subdomain
+// assignment can share it.
 type IndustrySubdomain = (typeof INDUSTRY_SUBDOMAINS)[number];
 
 const INDUSTRY_MAP: Record<IndustrySubdomain, string> = {
@@ -66,22 +75,9 @@ if (process.env.NODE_ENV === "production") {
   });
 }
 
-// Internal subdomains that are NEVER treated as WaaS tenants
-const RESERVED_SUBDOMAINS = new Set([
-  ...INDUSTRY_SUBDOMAINS,
-  "crm",
-  "audit", // Audit tool landing page (audit.rankedceo.com → /audit-landing)
-  "www",
-  "api",
-  "admin",
-  "app",
-  "mail",
-  "smtp",
-  "ftp",
-  "staging",
-  "dev",
-  "preview",
-]);
+// Internal subdomains that are NEVER treated as WaaS tenants live in
+// lib/waas/reserved-subdomains.ts (RESERVED_SUBDOMAINS), including "audit" and
+// "waas" (the website-builder portal host).
 
 // CRM public paths (no auth required)
 const PUBLIC_CRM_PATHS = [
@@ -179,6 +175,12 @@ export async function middleware(request: NextRequest) {
     return handleAuditSubdomain(request, response, user);
   }
 
+  // ── 3b. WaaS portal host (waas.rankedceo.com) ─────────────────────────────
+  // Handled before tenant resolution so no tenant lookup ever runs for it.
+  if (subdomain === WAAS_PORTAL_SUBDOMAIN) {
+    return handleWaasPortalHost(request, response);
+  }
+
   // ── 4. Industry subdomains (existing behaviour — unchanged) ───────────────
   if (
     subdomain &&
@@ -191,6 +193,18 @@ export async function middleware(request: NextRequest) {
       user,
       hostname,
     );
+  }
+
+  // ── 4b. CRM host: old portal links move to the waas host ──────────────────
+  // Dark until PORTAL_REDIRECT_CRM=1 is set, so it is only switched on after
+  // waas.rankedceo.com has been verified live.
+  if (
+    isKnownCrmDomain(hostname) &&
+    hostname.split(":")[0] !== "localhost" &&
+    isCrmPortalRedirectEnabled()
+  ) {
+    const target = portalRedirectTarget(pathname, request.nextUrl.search);
+    if (target) return NextResponse.redirect(target, 308);
   }
 
   // ── 5. WaaS tenant resolution ─────────────────────────────────────────────
@@ -478,6 +492,27 @@ function isProductionDomain(request: NextRequest): boolean {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
+// HANDLER: WaaS portal host (waas.rankedceo.com)
+// ---------------------------------------------------------------------------
+
+function handleWaasPortalHost(
+  request: NextRequest,
+  response: NextResponse,
+): NextResponse {
+  const decision = decideWaasPortalHost(request.nextUrl.pathname);
+  if (decision.action === "pass") return response;
+
+  const url = request.nextUrl.clone();
+  url.pathname =
+    decision.action === "landing" ? WAAS_LANDING_PATH : WAAS_HOST_NOT_FOUND_PATH;
+  const rewrite = NextResponse.rewrite(url);
+  response.cookies.getAll().forEach((cookie) => {
+    rewrite.cookies.set(cookie.name, cookie.value);
+  });
+  return rewrite;
+}
+
+// ---------------------------------------------------------------------------
 // HANDLER: Audit Subdomain
 // ---------------------------------------------------------------------------
 
@@ -487,6 +522,11 @@ function handleAuditSubdomain(
   user: { user_metadata?: Record<string, unknown> } | null,
 ): NextResponse {
   const { pathname } = request.nextUrl;
+
+  // The client portal lives on the waas host. A relative /edit/... link that
+  // was emitted from an audit page (or bookmarked) lands here: send it on.
+  const portalTarget = portalRedirectTarget(pathname, request.nextUrl.search);
+  if (portalTarget) return NextResponse.redirect(portalTarget, 308);
 
   // API, Next.js internals, auth callbacks, and /audit/* routes pass through as-is
   const isPassThrough = [
