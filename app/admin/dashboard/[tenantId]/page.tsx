@@ -8,11 +8,11 @@ import React from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
-  ensureClientReviewToken,
   getDeployReadiness,
   getSiteVariants,
   getTenantDetail,
 } from "@/lib/waas/actions/admin";
+import { ensureClientReviewToken } from "@/lib/waas/actions/admin/_review-token";
 import { DeploySiteButton } from "./deploy-site-button";
 import { DomainStatusManager } from "./domain-status-manager";
 import { PreviewTab } from "./preview-tab";

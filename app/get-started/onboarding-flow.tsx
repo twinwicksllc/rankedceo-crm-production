@@ -193,6 +193,8 @@ export function OnboardingFlow({
   const [tenantId, setTenantId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The answers of a failed final submit; the banner then offers "Try again".
+  const [retryData, setRetryData] = useState<Step4FormData | null>(null);
   const [completed, setCompleted] = useState(false);
   const [reviewToken, setReviewToken] = useState<string | null>(null);
 
@@ -470,14 +472,32 @@ export function OnboardingFlow({
     }
     setIsLoading(true);
     setError(null);
+    setRetryData(null);
 
-    const result = await saveOnboardingStep4(tenantId, data, initialTier);
-    if (!result.success) {
-      handleError(result.error ?? "Failed to save integrations.");
+    // The answers stay in the form (this step stays mounted), and the action is
+    // idempotent, so a failed submit can be retried as is. Never fall through
+    // to the success screen without a stored portal token.
+    let result: Awaited<ReturnType<typeof saveOnboardingStep4>>;
+    try {
+      result = await saveOnboardingStep4(tenantId, data, initialTier);
+    } catch {
+      setRetryData(data);
+      handleError(
+        "We couldn't submit your answers. Please check your connection and try again.",
+      );
+      return;
+    }
+    if (!result.success || !result.data?.reviewToken) {
+      setRetryData(data);
+      handleError(
+        result.success
+          ? "We couldn't finish setting up your portal link. Your answers are saved, so please try again."
+          : (result.error ?? "Failed to save integrations."),
+      );
       return;
     }
 
-    setReviewToken(result.data?.reviewToken ?? null);
+    setReviewToken(result.data.reviewToken);
     setIsLoading(false);
     trackEvent("audit_onboarding_step_completed", {
       ...trackingContext.current,
@@ -639,9 +659,24 @@ export function OnboardingFlow({
                   />
                 </svg>
                 <p className="text-red-400 text-sm">{error}</p>
+                {retryData && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStep5Submit(retryData)}
+                    disabled={isLoading}
+                    className="ml-auto shrink-0 rounded-lg border border-red-400/40 px-3 py-1 text-xs font-medium text-red-300 hover:border-red-400 hover:text-red-200 disabled:opacity-50"
+                  >
+                    {isLoading ? "Trying again..." : "Try again"}
+                  </button>
+                )}
                 <button
-                  onClick={() => setError(null)}
-                  className="ml-auto text-red-400/60 hover:text-red-400"
+                  type="button"
+                  aria-label="Dismiss error"
+                  onClick={() => {
+                    setError(null);
+                    setRetryData(null);
+                  }}
+                  className={`${retryData ? "" : "ml-auto "}text-red-400/60 hover:text-red-400`}
                 >
                   ✕
                 </button>

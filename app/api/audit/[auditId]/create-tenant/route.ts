@@ -9,7 +9,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { authUserExistsByEmail } from "@/lib/supabase/auth-user-lookup";
 import { getWaasAdminClient, createTenantRecord, updateTenantRecord } from "@/lib/waas/supabase";
-import { ensureClientReviewToken } from "@/lib/waas/actions/admin";
+import { ensureClientReviewToken } from "@/lib/waas/actions/admin/_review-token";
 import { signAuditToken } from "@/lib/waas/audit-share-token";
 import { createClient } from "@/lib/supabase/server";
 import { authorizeAuditAccess } from "@/lib/waas/audit-access-server";

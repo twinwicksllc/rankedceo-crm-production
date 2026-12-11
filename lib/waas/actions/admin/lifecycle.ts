@@ -11,7 +11,7 @@ import {
   getVariantReviewReadiness,
   saveVariantHistorySnapshot,
 } from "./variants";
-import { ensureClientReviewToken } from "./client-review";
+import { ensureClientReviewToken } from "./_review-token";
 import { adminGuard } from "./_guard";
 
 export async function unlockVariantsForEditing(
@@ -214,7 +214,14 @@ export async function markVariantsSentToReview(
       };
     }
     const tokenResult = await ensureClientReviewToken(tenantId);
-    const reviewToken = tokenResult.data ?? tenantId;
+    if (!tokenResult.success || !tokenResult.data) {
+      // Never email a link built from the tenant ID.
+      return {
+        success: false,
+        error: tokenResult.error ?? "Could not create the client review link.",
+      };
+    }
+    const reviewToken = tokenResult.data;
     const readiness = await getVariantReviewReadiness(tenantId);
     if (!readiness.success || !readiness.data)
       return {

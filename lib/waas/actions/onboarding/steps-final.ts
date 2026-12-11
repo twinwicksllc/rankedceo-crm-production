@@ -8,7 +8,7 @@ import type {
   WaasPackageTier,
   WaasTenant,
 } from "@/lib/waas/types";
-import { ensureClientReviewToken } from "@/lib/waas/actions/admin";
+import { ensureClientReviewToken } from "@/lib/waas/actions/admin/_review-token";
 import { generateInitialSiteFromTemplate } from "@/lib/waas/services/generate-initial-site";
 import { generateSeoDefaults } from "@/lib/waas/services/seo-defaults";
 import {
@@ -173,6 +173,23 @@ export async function saveOnboardingStep4(
       },
     };
 
+    // Create the client review token BEFORE the tenant is marked complete.
+    // If the token cannot be stored we stop here with the tenant still in
+    // onboarding, so a failed submit never leaves a pending_review tenant
+    // without a portal link. The call is idempotent, so the customer can retry.
+    const tokenResult = await ensureClientReviewToken(tenantId);
+    if (!tokenResult.success || !tokenResult.data) {
+      console.error(
+        `[WaaS] Onboarding submit stopped: no review token for tenant ${tenantId}`,
+      );
+      return {
+        success: false,
+        error:
+          "We couldn't finish setting up your portal link. Your answers are saved, so please try again.",
+      };
+    }
+    const reviewToken = tokenResult.data;
+
     const { error } = await updateTenantWithFallback(supabase, tenantId, {
       calendly_url: data.calendly_url || null,
       financing_enabled: data.financing_enabled,
@@ -188,15 +205,6 @@ export async function saveOnboardingStep4(
 
     if (error) return { success: false, error: error.message };
 
-    // FIX #6: Hard-fail if review token cannot be generated — never fall back to tenantId
-    const tokenResult = await ensureClientReviewToken(tenantId);
-    if (!tokenResult.success || !tokenResult.data) {
-      return {
-        success: false,
-        error: `Failed to generate client review token: ${tokenResult.error ?? "unknown error"}`,
-      };
-    }
-    const reviewToken = tokenResult.data;
 
     // Populate SEO defaults (meta_title, meta_description, og_image_url)
     // Only if they are not already set in tenant_site_config

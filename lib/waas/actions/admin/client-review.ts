@@ -9,63 +9,10 @@ import type { ActionResult } from "./_shared";
 import { CLIENT_REGEN_DEFAULT_QUOTA } from "./_shared";
 import {
   saveTenantSiteVersion,
-  generateReviewToken,
   normalizeLifecycleReason,
 } from "./_versioning";
 import { applyTemplateUnguarded } from "./_apply-template";
-
-export async function ensureClientReviewToken(
-  tenantId: string,
-): Promise<ActionResult<string>> {
-  try {
-    const supabase = getAdminClient();
-    const { data: existing } = await supabase
-      .from("tenant_site_config")
-      .select("*")
-      .eq("tenant_id", tenantId)
-      .single();
-
-    const existingToken = (
-      existing as { client_review_token?: string | null } | null
-    )?.client_review_token;
-    if (existingToken && typeof existingToken === "string") {
-      return { success: true, data: existingToken };
-    }
-
-    const newToken = generateReviewToken();
-
-    const payload: Record<string, unknown> = {
-      tenant_id: tenantId,
-      active_sections_json:
-        (existing as { active_sections_json?: unknown } | null)
-          ?.active_sections_json ?? [],
-      updated_at: new Date().toISOString(),
-      client_review_token: newToken,
-    };
-
-    const { error } = await supabase
-      .from("tenant_site_config")
-      .upsert(payload, { onConflict: "tenant_id" });
-
-    if (error) {
-      // Log the real error so it is visible in Vercel logs
-      console.error("[ensureClientReviewToken] upsert failed:", {
-        tenantId,
-        code: error.code,
-        message: error.message,
-        hint: error.hint,
-      });
-      // Return the tenant ID as a last-resort fallback so the caller still gets
-      // a value; resolveClientEditSession handles this via tenant_id lookup.
-      return { success: true, data: tenantId };
-    }
-
-    return { success: true, data: newToken };
-  } catch (err) {
-    console.error("[ensureClientReviewToken] unexpected error:", err);
-    return { success: true, data: tenantId };
-  }
-}
+import { ensureClientReviewToken } from "./_review-token";
 
 export interface ClientReviewSession {
   tenantId: string;
