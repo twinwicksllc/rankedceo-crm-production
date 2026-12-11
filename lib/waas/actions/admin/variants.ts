@@ -17,6 +17,7 @@ import {
   validateVariantSections,
   validateVariantReviewReadiness,
 } from "./_validation";
+import { adminGuard, isCurrentUserPlatformAdmin, ADMIN_REQUIRED_ERROR } from "./_guard";
 
 export interface AdminSiteVariant {
   id: string;
@@ -116,6 +117,7 @@ function mapSiteVariantRow(row: Record<string, unknown>): AdminSiteVariant {
 export async function getTenantVariantStatuses(
   tenantId: string,
 ): Promise<string[]> {
+  if (!(await isCurrentUserPlatformAdmin())) throw new Error(ADMIN_REQUIRED_ERROR);
   const supabase = getAdminClient();
   const { data, error } = await supabase
     .from("tenant_site_variants")
@@ -135,6 +137,7 @@ export async function saveVariantHistorySnapshot(
   variantIndex: number,
   summary: string,
 ): Promise<void> {
+  if (!(await isCurrentUserPlatformAdmin())) throw new Error(ADMIN_REQUIRED_ERROR);
   try {
     const supabase = getAdminClient();
     const { data: variantRow, error: variantError } = await supabase
@@ -175,6 +178,8 @@ export async function saveVariantHistorySnapshot(
 export async function getSiteVariants(
   tenantId: string,
 ): Promise<ActionResult<AdminSiteVariant[]>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { data, error } = await supabase
@@ -206,6 +211,8 @@ export async function getSiteVariants(
 export async function getVariantReviewReadiness(
   tenantId: string,
 ): Promise<ActionResult<VariantReviewReadinessReport>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { data: variants, error: variantsError } = await supabase
@@ -285,6 +292,8 @@ export async function getVariantReviewReadiness(
 export async function getVariantLifecycleTelemetry(
   tenantId: string,
 ): Promise<ActionResult<VariantLifecycleTelemetry>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     let variantStatuses: VariantLifecycleVariantStatus[] = [];
@@ -441,6 +450,8 @@ export async function updateSiteVariant(
   variantIndex: number,
   input: UpdateSiteVariantInput,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     if (!Number.isInteger(variantIndex) || variantIndex < 1 || variantIndex > 3)
       return {
@@ -513,6 +524,8 @@ export async function getVariantEditHistory(
   variantIndex: number,
   limit = 8,
 ): Promise<ActionResult<VariantEditHistoryEntry[]>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { data, error } = await supabase
@@ -565,6 +578,8 @@ export async function rollbackSiteVariantFromHistory(
   variantIndex: number,
   versionId: string,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     if (!versionId) return { success: false, error: "Version ID is required." };
     const statuses = await getTenantVariantStatuses(tenantId);
@@ -686,6 +701,8 @@ export async function reorderVariantSections(
   variantIndex: number,
   orderedIds: string[],
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     if (!tenantId) return { success: false, error: "Missing tenantId" };
     if (!Number.isInteger(variantIndex) || variantIndex < 1 || variantIndex > 3)

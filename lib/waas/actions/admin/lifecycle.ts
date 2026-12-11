@@ -12,12 +12,15 @@ import {
   saveVariantHistorySnapshot,
 } from "./variants";
 import { ensureClientReviewToken } from "./client-review";
+import { adminGuard } from "./_guard";
 
 export async function unlockVariantsForEditing(
   tenantId: string,
   reasonCategory: VariantLifecycleReasonCategory = "workflow_transition",
   reasonText?: string,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const statuses = await getTenantVariantStatuses(tenantId);
@@ -68,6 +71,8 @@ export async function reopenVariantReviewCycle(
   reason: string,
   reasonCategory: VariantLifecycleReasonCategory = "content_revision",
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const normalizedReason = normalizeLifecycleReason(reason);
@@ -129,6 +134,8 @@ export async function generateAndStoreSiteVariants(
   tenantId: string,
   notes?: string,
 ): Promise<ActionResult<void>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const { data: tenant, error: tenantError } = await supabase
@@ -184,6 +191,8 @@ export async function generateAndStoreSiteVariants(
 export async function markVariantsSentToReview(
   tenantId: string,
 ): Promise<ActionResult<string>> {
+  const denied = await adminGuard();
+  if (denied) return denied;
   try {
     const supabase = getAdminClient();
     const statuses = await getTenantVariantStatuses(tenantId);

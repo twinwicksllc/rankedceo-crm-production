@@ -12,7 +12,7 @@ import {
   generateReviewToken,
   normalizeLifecycleReason,
 } from "./_versioning";
-import { applyTemplate } from "./site-settings";
+import { applyTemplateUnguarded } from "./_apply-template";
 
 export async function ensureClientReviewToken(
   tenantId: string,
@@ -335,7 +335,7 @@ export async function selectClientVariantByReviewToken(
       tenantId = reviewToken;
     }
 
-    const apply = await applyTemplate(tenantId, templateSlug);
+    const apply = await applyTemplateUnguarded(tenantId, templateSlug);
     if (!apply.success) {
       return {
         success: false,
@@ -441,7 +441,7 @@ export async function mixClientVariantsByReviewToken(
       tenantId = reviewToken;
     }
 
-    const apply = await applyTemplate(tenantId, primaryTemplateSlug);
+    const apply = await applyTemplateUnguarded(tenantId, primaryTemplateSlug);
     if (!apply.success) {
       return {
         success: false,
