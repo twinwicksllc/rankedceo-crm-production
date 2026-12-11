@@ -22,6 +22,7 @@ import type { EditableField } from "@/lib/waas/client-edit/editable-fields";
 import type { TenantBillingStatus } from "@/lib/waas/actions/billing";
 import type { TenantAuditHistoryItem } from "@/lib/waas/actions/client-edit";
 import { PortalHome } from "./portal-home";
+import { isAwaitingBuild, isEditorTab } from "@/lib/waas/portal-state";
 import { EditorShell } from "./editor-shell";
 import { BillingTab } from "./billing-tab";
 import { AuditHistoryTab } from "./audit-history-tab";
@@ -102,6 +103,10 @@ export function PortalShell({
   editorProps,
 }: PortalShellProps) {
   const router = useRouter();
+  const awaitingBuild = isAwaitingBuild(session);
+  const visibleTabs = awaitingBuild
+    ? TABS.filter((t) => !isEditorTab(t.id))
+    : TABS;
 
   // Track whether the history panel is open in editor mode
   const [historyOpenOnMount, setHistoryOpenOnMount] = useState(
@@ -226,7 +231,7 @@ export function PortalShell({
 
         {/* Tab nav row */}
         <nav className="flex px-4" aria-label="Portal tabs">
-          {TABS.map((tab) => (
+          {visibleTabs.map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -264,6 +269,7 @@ export function PortalShell({
               tenantId={session.tenantId}
               reviewToken={session.reviewToken}
               data={portalData}
+              awaitingBuild={awaitingBuild}
               onGoToEdit={() => navigateTab("edit")}
               onGoToHistory={() => navigateTab("history")}
             />

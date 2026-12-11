@@ -78,6 +78,17 @@ export function OnboardingSuccess({
   // offers a button that is certain to 404 (for example when the token write
   // fell back to a tenant ID).
   const portalHref = getPortalUrl(reviewToken);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const handleCopyLink = () => {
+    if (!portalHref) return;
+    void navigator.clipboard
+      .writeText(portalHref)
+      .then(() => {
+        setLinkCopied(true);
+        setTimeout(() => setLinkCopied(false), 2000);
+      })
+      .catch(() => {});
+  };
 
   return (
     <div className="flex flex-col flex-1">
@@ -220,9 +231,26 @@ export function OnboardingSuccess({
               </p>
               <p className="text-blue-200/60 text-xs leading-relaxed">
                 Once your site is built (within 48 hours), you can review, edit,
-                and approve it using the link below. Bookmark it — we&apos;ll
-                also email it to you.
+                and approve it using this link. Open it any time to check
+                progress. Bookmark it
+                {emailSent ? " — we've also emailed it to you." : "."}
               </p>
+              <div className="mt-3 flex items-center gap-2">
+                <code
+                  data-testid="portal-link-text"
+                  className="min-w-0 flex-1 truncate rounded-lg bg-black/20 px-3 py-2 text-[11px] text-blue-100"
+                >
+                  {portalHref}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  data-testid="copy-portal-link"
+                  className="shrink-0 rounded-lg border border-blue-400/30 px-3 py-2 text-xs font-medium text-blue-200 hover:bg-blue-500/10"
+                >
+                  {linkCopied ? "Copied" : "Copy link"}
+                </button>
+              </div>
             </div>
           )}
 
