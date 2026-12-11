@@ -227,7 +227,7 @@ export default function AuditAuthConfirmPage() {
             </div>
             <h2 className="text-xl font-bold text-white">Signed in!</h2>
             <p className="mt-2 text-sm text-slate-400">
-              Redirecting to your audit dashboard...
+              Signing you in...
             </p>
           </>
         )}

@@ -15,6 +15,7 @@ import {
 } from "@/lib/waas/supabase";
 import type { WaasTenantUpdate } from "@/lib/waas/supabase";
 import type { UpdateWaasTenantInput } from "@/lib/waas/types";
+import { isReservedSubdomainName } from "@/lib/waas/reserved-subdomains";
 
 async function getCrmUser() {
   const cookieStore = await cookies();
@@ -84,6 +85,13 @@ export async function PATCH(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const body = (await req.json()) as UpdateWaasTenantInput;
+
+    if (isReservedSubdomainName(body.subdomain)) {
+      return NextResponse.json(
+        { error: `"${body.subdomain}" is reserved for RankedCEO and cannot be used as a tenant subdomain` },
+        { status: 400 },
+      );
+    }
 
     // Build a typed update — only include known safe fields, never id/slug/created_at
     const update: WaasTenantUpdate = {};

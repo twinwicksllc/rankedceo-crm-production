@@ -24,6 +24,15 @@ import {
 // Tier 1 — Deterministic build
 // ---------------------------------------------------------------------------
 
+/**
+ * Variant slot used by the deterministic Tier 1 build.
+ *
+ * `tenant_site_variants.variant_index` has CHECK (variant_index BETWEEN 1 AND 3)
+ * (migration 015). The previous value, 0, violated it, so every Tier 1 persist
+ * threw and the tenant was marked `ai_enhancement_status = 'failed'`.
+ */
+export const TIER1_VARIANT_INDEX = 1;
+
 export function buildTier1Variant(
   tenant: WaasTenant,
   template: SiteTemplate,
@@ -159,7 +168,7 @@ export function buildTier1Variant(
     .join(" ");
 
   return {
-    variantIndex: 0,
+    variantIndex: TIER1_VARIANT_INDEX,
     variantLabel,
     variantRationale,
     templateSlug: template.slug,

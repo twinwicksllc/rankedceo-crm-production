@@ -11,6 +11,7 @@ import Link from "next/link";
 import { useIsClient } from "@/hooks/use-is-client";
 import { AdvantagePointHeader } from "@/components/advantagepoint/header";
 import type { WaasPackageTier } from "@/lib/waas/types";
+import { getPortalUrl } from "@/lib/waas/portal-url";
 
 interface Props {
   businessName: string;
@@ -59,8 +60,12 @@ export function OnboardingSuccess({ businessName, tier, reviewToken }: Props) {
     { icon: "🚀", label: "Your site goes live", time: "Within 48h" },
   ];
 
-  // Build the portal link — only shown as a button, never auto-navigated
-  const portalHref = reviewToken ? `/edit/${reviewToken}` : null;
+  // Build the portal link — only shown as a button, never auto-navigated.
+  // getPortalUrl returns an absolute link on the website-builder host and
+  // returns null unless the value is a genuine review token, so this page never
+  // offers a button that is certain to 404 (for example when the token write
+  // fell back to a tenant ID).
+  const portalHref = getPortalUrl(reviewToken);
 
   return (
     <div className="flex flex-col flex-1">
@@ -215,7 +220,7 @@ export function OnboardingSuccess({ businessName, tier, reviewToken }: Props) {
             </Link>
 
             {portalHref ? (
-              <Link
+              <a
                 href={portalHref}
                 className="flex-1 h-12 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-white font-semibold text-sm hover:from-blue-500 hover:to-violet-500 transition-all shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2"
               >
@@ -238,7 +243,7 @@ export function OnboardingSuccess({ businessName, tier, reviewToken }: Props) {
                   />
                 </svg>
                 Open My Portal
-              </Link>
+              </a>
             ) : (
               <a
                 href="mailto:support@rankedceo.com"
