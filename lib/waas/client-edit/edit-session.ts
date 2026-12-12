@@ -51,14 +51,6 @@ export type EditSessionResult =
 // ---------------------------------------------------------------------------
 
 /** Columns selected from tenant_site_config in the tenant_id fallback lookup. */
-interface TenantSiteConfigFallbackRow {
-  tenant_id: string;
-  client_review_token: string | null;
-  client_selected_template_slug: string | null;
-  client_edit_session_started_at: string | null;
-  client_approval_at: string | null;
-  client_approval_locked: boolean | null;
-}
 
 export const APPROVAL_GRACE_PERIOD_MS = 60 * 60 * 1000; // 1 hour
 
@@ -92,6 +84,7 @@ function getAdminClient() {
 
 export async function resolveClientEditSession(
   reviewToken: string,
+  client?: ReturnType<typeof getAdminClient>,
 ): Promise<EditSessionResult> {
   if (
     !reviewToken ||
@@ -106,7 +99,7 @@ export async function resolveClientEditSession(
   }
 
   try {
-    const supabase = getAdminClient();
+    const supabase = client ?? getAdminClient();
 
     // 1. Resolve tenant from review token
     const { data: configRow, error: configErr } = await supabase
@@ -125,109 +118,9 @@ export async function resolveClientEditSession(
       .single();
 
     if (configErr || !configRow) {
-      // Legacy fallback: if `ensureClientReviewToken` failed its upsert it returns the
-      // tenantId as the token. Try resolving by tenant_id directly.
-      const isUuid =
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-          reviewToken,
-        );
-      if (isUuid) {
-        const { data: fallbackRow, error: fallbackErr } = await supabase
-          .from("tenant_site_config")
-          .select(
-            `
-            tenant_id,
-            client_review_token,
-            client_selected_template_slug,
-            client_edit_session_started_at,
-            client_approval_at,
-            client_approval_locked
-          `,
-          )
-          .eq("tenant_id", reviewToken)
-          .single();
-
-        if (!fallbackErr && fallbackRow) {
-          // Found by tenant_id — patch the row with a proper token so future visits work
-          // Same object as fallbackRow (cast only, no copy), so the token patch below is preserved.
-          const patchedConfig =
-            fallbackRow as unknown as TenantSiteConfigFallbackRow;
-          const newToken = patchedConfig.client_review_token;
-          if (!newToken) {
-            console.warn(
-              "[resolveClientEditSession] tenant_id fallback succeeded but no token stored; row needs ensureClientReviewToken re-run",
-            );
-          }
-          // Normalise the fallback row — ensure token field is populated
-          if (!patchedConfig.client_review_token) {
-            patchedConfig.client_review_token = reviewToken;
-          }
-          // Re-run rest of resolution with patchedConfig
-          const { data: tenantRowFallback, error: tenantErrFallback } =
-            await supabase
-              .from("tenants")
-              .select("id, slug, brand_config, status")
-              .eq("id", patchedConfig.tenant_id)
-              .single();
-
-          if (tenantErrFallback || !tenantRowFallback) {
-            return {
-              ok: false,
-              reason: "not_found",
-              message: "Tenant not found.",
-            };
-          }
-
-          const tenantFb = tenantRowFallback as {
-            id: string;
-            slug: string;
-            brand_config: Record<string, unknown>;
-            status: string;
-          };
-          const brandConfigFb = tenantFb.brand_config ?? {};
-          const businessNameFb =
-            typeof brandConfigFb.business_name === "string"
-              ? brandConfigFb.business_name
-              : "Your Business";
-          const configFb = patchedConfig;
-
-          const approvalAtFb = configFb.client_approval_at;
-          const isApprovalLockedFb = configFb.client_approval_locked === true;
-          const withinGraceFb = approvalAtFb
-            ? Date.now() - new Date(approvalAtFb).getTime() <
-              APPROVAL_GRACE_PERIOD_MS
-            : false;
-          const canEditFb = !isApprovalLockedFb;
-
-          return {
-            ok: true,
-            session: {
-              tenantId: tenantFb.id,
-              slug: tenantFb.slug,
-              businessName: businessNameFb,
-              reviewToken: configFb.client_review_token ?? reviewToken,
-              selectedVariantIndex: null,
-              selectedTemplateSlug:
-                configFb.client_selected_template_slug ?? null,
-              brandConfig: brandConfigFb,
-              permissions: {
-                canEditText: canEditFb,
-                canSwapImages: canEditFb,
-                canChangeColors: canEditFb,
-                canApprove: !approvalAtFb && !isApprovalLockedFb,
-                canUnaprove:
-                  !!approvalAtFb && withinGraceFb && !isApprovalLockedFb,
-                isLocked: isApprovalLockedFb,
-              },
-              editSessionStartedAt:
-                configFb.client_edit_session_started_at ?? null,
-              approvalAt: approvalAtFb ?? null,
-              approvalLocked: isApprovalLockedFb,
-            },
-          };
-        }
-      }
-
+      // No tenant-ID fallback: every onboarded tenant has a stored review
+      // token (see ensureClientReviewToken), so an unknown key is simply not
+      // found. A dashed tenant UUID used to be accepted here; it is not any more.
       console.error(
         "[resolveClientEditSession] tenant_site_config query failed:",
         {

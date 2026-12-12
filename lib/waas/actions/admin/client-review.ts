@@ -9,63 +9,9 @@ import type { ActionResult } from "./_shared";
 import { CLIENT_REGEN_DEFAULT_QUOTA } from "./_shared";
 import {
   saveTenantSiteVersion,
-  generateReviewToken,
   normalizeLifecycleReason,
 } from "./_versioning";
 import { applyTemplateUnguarded } from "./_apply-template";
-
-export async function ensureClientReviewToken(
-  tenantId: string,
-): Promise<ActionResult<string>> {
-  try {
-    const supabase = getAdminClient();
-    const { data: existing } = await supabase
-      .from("tenant_site_config")
-      .select("*")
-      .eq("tenant_id", tenantId)
-      .single();
-
-    const existingToken = (
-      existing as { client_review_token?: string | null } | null
-    )?.client_review_token;
-    if (existingToken && typeof existingToken === "string") {
-      return { success: true, data: existingToken };
-    }
-
-    const newToken = generateReviewToken();
-
-    const payload: Record<string, unknown> = {
-      tenant_id: tenantId,
-      active_sections_json:
-        (existing as { active_sections_json?: unknown } | null)
-          ?.active_sections_json ?? [],
-      updated_at: new Date().toISOString(),
-      client_review_token: newToken,
-    };
-
-    const { error } = await supabase
-      .from("tenant_site_config")
-      .upsert(payload, { onConflict: "tenant_id" });
-
-    if (error) {
-      // Log the real error so it is visible in Vercel logs
-      console.error("[ensureClientReviewToken] upsert failed:", {
-        tenantId,
-        code: error.code,
-        message: error.message,
-        hint: error.hint,
-      });
-      // Return the tenant ID as a last-resort fallback so the caller still gets
-      // a value; resolveClientEditSession handles this via tenant_id lookup.
-      return { success: true, data: tenantId };
-    }
-
-    return { success: true, data: newToken };
-  } catch (err) {
-    console.error("[ensureClientReviewToken] unexpected error:", err);
-    return { success: true, data: tenantId };
-  }
-}
 
 export interface ClientReviewSession {
   tenantId: string;
@@ -140,34 +86,16 @@ export async function getClientReviewSession(
   try {
     const supabase = getAdminClient();
 
-    let tenantId: string | null = null;
+    // A review link is the token and nothing else: a tenant ID alone never
+    // resolves to a session or a token.
     const { data: byToken } = await supabase
       .from("tenant_site_config")
-      .select("tenant_id, client_selected_template_slug, client_review_token")
+      .select("tenant_id")
       .eq("client_review_token", reviewKey)
-      .single();
-
-    if (byToken) {
-      tenantId = (byToken as { tenant_id: string }).tenant_id;
-    } else {
-      // Legacy fallback: allow direct tenant ID URLs.
-      const { data: byTenantId } = await supabase
-        .from("tenant_site_config")
-        .select("tenant_id, client_selected_template_slug, client_review_token")
-        .eq("tenant_id", reviewKey)
-        .single();
-      if (byTenantId) {
-        tenantId = (byTenantId as { tenant_id: string }).tenant_id;
-      }
-    }
-
-    if (!tenantId) {
-      // Last-resort fallback: treat review key as tenant ID and proceed.
-      tenantId = reviewKey;
-    }
-
-    const tokenResult = await ensureClientReviewToken(tenantId);
-    const safeToken = tokenResult.data ?? reviewKey;
+      .maybeSingle();
+    if (!byToken) return { success: false, error: "Review link not found." };
+    const tenantId = (byToken as { tenant_id: string }).tenant_id;
+    const safeToken = reviewKey;
 
     const { data: tenant, error: tenantError } = await supabase
       .from("tenants")
@@ -331,8 +259,7 @@ export async function selectClientVariantByReviewToken(
     if (byToken) {
       tenantId = (byToken as { tenant_id: string }).tenant_id;
     } else {
-      // Legacy fallback for pre-token links.
-      tenantId = reviewToken;
+      return { success: false, error: "Review link not found." };
     }
 
     const apply = await applyTemplateUnguarded(tenantId, templateSlug);
@@ -438,7 +365,7 @@ export async function mixClientVariantsByReviewToken(
     if (byToken) {
       tenantId = (byToken as { tenant_id: string }).tenant_id;
     } else {
-      tenantId = reviewToken;
+      return { success: false, error: "Review link not found." };
     }
 
     const apply = await applyTemplateUnguarded(tenantId, primaryTemplateSlug);
@@ -554,7 +481,7 @@ function normalizeSectionOrder(sections: SectionConfig[]): SectionConfig[] {
 
 async function resolveTenantIdFromReviewKey(
   reviewKey: string,
-): Promise<string> {
+): Promise<string | null> {
   const supabase = getAdminClient();
   const { data: byToken } = await supabase
     .from("tenant_site_config")
@@ -562,7 +489,7 @@ async function resolveTenantIdFromReviewKey(
     .eq("client_review_token", reviewKey)
     .single();
   if (byToken) return (byToken as { tenant_id: string }).tenant_id;
-  return reviewKey;
+  return null;
 }
 
 function mapRegenerationRow(
@@ -601,6 +528,7 @@ export async function getClientVariantRegenState(
   try {
     const supabase = getAdminClient();
     const tenantId = await resolveTenantIdFromReviewKey(reviewToken);
+    if (!tenantId) return { success: false, error: "Review link not found." };
 
     const { data: configRow, error: configError } = await supabase
       .from("tenant_site_config")
@@ -680,6 +608,7 @@ export async function selectClientVariantGeneration(
   try {
     const supabase = getAdminClient();
     const tenantId = await resolveTenantIdFromReviewKey(reviewToken);
+    if (!tenantId) return { success: false, error: "Review link not found." };
 
     const { data: genRow, error: genError } = await supabase
       .from("tenant_variant_regenerations")
@@ -780,7 +709,7 @@ export async function regenerateSelectedVariantByReviewToken(
     if (byToken) {
       tenantId = (byToken as { tenant_id: string }).tenant_id;
     } else {
-      tenantId = reviewToken;
+      return { success: false, error: "Review link not found." };
     }
 
     // ── Initiative 12: enforce the client regen quota ──────────────────

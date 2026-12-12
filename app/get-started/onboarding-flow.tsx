@@ -191,8 +191,12 @@ export function OnboardingFlow({
 }: OnboardingFlowProps) {
   const [currentStep, setCurrentStep] = useState(1);
   const [tenantId, setTenantId] = useState<string | null>(null);
+  // Issued by step 1 with the new tenant; the server requires it from step 4 on.
+  const [onboardingProof, setOnboardingProof] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The answers of a failed final submit; the banner then offers "Try again".
+  const [retryData, setRetryData] = useState<Step4FormData | null>(null);
   const [completed, setCompleted] = useState(false);
   const [reviewToken, setReviewToken] = useState<string | null>(null);
 
@@ -341,6 +345,7 @@ export function OnboardingFlow({
       },
       auditId,
       data.email,
+      onboardingProof,
     );
 
     if (!result.success || !result.data) {
@@ -349,6 +354,7 @@ export function OnboardingFlow({
     }
 
     setTenantId(result.data.tenantId);
+    setOnboardingProof(result.data.onboardingProof);
     setIsLoading(false);
     trackEvent("audit_onboarding_step_completed", {
       ...trackingContext.current,
@@ -373,7 +379,7 @@ export function OnboardingFlow({
     setIsLoading(true);
     setError(null);
 
-    const result = await saveOnboardingStep2(tenantId, { domains });
+    const result = await saveOnboardingStep2(tenantId, { domains }, onboardingProof);
     if (!result.success) {
       handleError(result.error ?? "Failed to save domains.");
       return;
@@ -405,6 +411,7 @@ export function OnboardingFlow({
       textColor,
       logoUrl,
       businessName,
+      onboardingProof,
     );
     if (!result.success) {
       handleError(result.error ?? "Failed to save brand.");
@@ -438,9 +445,11 @@ export function OnboardingFlow({
       setSelectedTemplateSlug(slugToSave);
     }
 
-    const result = await saveOnboardingStepTemplate(tenantId, {
-      selected_template_slug: slugToSave,
-    });
+    const result = await saveOnboardingStepTemplate(
+      tenantId,
+      { selected_template_slug: slugToSave },
+      onboardingProof,
+    );
 
     // Non-blocking: if schema not yet migrated, still advance
     if (!result.success) {
@@ -470,14 +479,32 @@ export function OnboardingFlow({
     }
     setIsLoading(true);
     setError(null);
+    setRetryData(null);
 
-    const result = await saveOnboardingStep4(tenantId, data, initialTier);
-    if (!result.success) {
-      handleError(result.error ?? "Failed to save integrations.");
+    // The answers stay in the form (this step stays mounted), and the action is
+    // idempotent, so a failed submit can be retried as is. Never fall through
+    // to the success screen without a stored portal token.
+    let result: Awaited<ReturnType<typeof saveOnboardingStep4>>;
+    try {
+      result = await saveOnboardingStep4(tenantId, data, initialTier, onboardingProof);
+    } catch {
+      setRetryData(data);
+      handleError(
+        "We couldn't submit your answers. Please check your connection and try again.",
+      );
+      return;
+    }
+    if (!result.success || !result.data?.reviewToken) {
+      setRetryData(data);
+      handleError(
+        result.success
+          ? "Your submission did not go through and your answers were not saved. Please try submitting again."
+          : (result.error ?? "Failed to save integrations."),
+      );
       return;
     }
 
-    setReviewToken(result.data?.reviewToken ?? null);
+    setReviewToken(result.data.reviewToken);
     setIsLoading(false);
     trackEvent("audit_onboarding_step_completed", {
       ...trackingContext.current,
@@ -639,9 +666,24 @@ export function OnboardingFlow({
                   />
                 </svg>
                 <p className="text-red-400 text-sm">{error}</p>
+                {retryData && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStep5Submit(retryData)}
+                    disabled={isLoading}
+                    className="ml-auto shrink-0 rounded-lg border border-red-400/40 px-3 py-1 text-xs font-medium text-red-300 hover:border-red-400 hover:text-red-200 disabled:opacity-50"
+                  >
+                    {isLoading ? "Trying again..." : "Try again"}
+                  </button>
+                )}
                 <button
-                  onClick={() => setError(null)}
-                  className="ml-auto text-red-400/60 hover:text-red-400"
+                  type="button"
+                  aria-label="Dismiss error"
+                  onClick={() => {
+                    setError(null);
+                    setRetryData(null);
+                  }}
+                  className={`${retryData ? "" : "ml-auto "}text-red-400/60 hover:text-red-400`}
                 >
                   ✕
                 </button>

@@ -8,10 +8,12 @@ import type {
   WaasPackageTier,
   WaasTenant,
 } from "@/lib/waas/types";
-import { ensureClientReviewToken } from "@/lib/waas/actions/admin";
+import { ensureClientReviewToken } from "@/lib/waas/actions/admin/_review-token";
 import { generateInitialSiteFromTemplate } from "@/lib/waas/services/generate-initial-site";
 import { generateSeoDefaults } from "@/lib/waas/services/seo-defaults";
+import { verifyOnboardingProof } from "@/lib/waas/onboarding-proof";
 import {
+  ONBOARDING_SESSION_ERROR,
   getRawClient,
   updateTenantWithFallback,
   ensureLogosBucket,
@@ -28,8 +30,14 @@ import type { ActionResult } from "./_shared";
 export async function saveOnboardingStepTemplate(
   tenantId: string,
   data: OnboardingStepTemplateData,
+  /** The proof step 1 issued for this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult> {
   try {
+    // A tenant ID alone is not enough: needs the proof issued at step 1.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const supabase = getRawClient();
 
     let selectedTemplateSlug: string | null = data.selected_template_slug;
@@ -124,8 +132,15 @@ export async function saveOnboardingStep4(
   tenantId: string,
   data: OnboardingStep4Data,
   packageTier: WaasPackageTier = "standard",
+  /** The proof step 1 issued when it created this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult<{ reviewToken: string }>> {
   try {
+    // A tenant ID alone is not enough: without the proof issued to this
+    // browser session at step 1, nothing is read, written or returned.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const supabase = getRawClient();
 
     const { data: tenant } = await supabase
@@ -173,6 +188,23 @@ export async function saveOnboardingStep4(
       },
     };
 
+    // Create the client review token BEFORE the tenant is marked complete.
+    // If the token cannot be stored we stop here with the tenant still in
+    // onboarding, so a failed submit never leaves a pending_review tenant
+    // without a portal link. The call is idempotent, so the customer can retry.
+    const tokenResult = await ensureClientReviewToken(tenantId);
+    if (!tokenResult.success || !tokenResult.data) {
+      console.error(
+        `[WaaS] Onboarding submit stopped: no review token for tenant ${tenantId}`,
+      );
+      return {
+        success: false,
+        error:
+          "Your submission did not go through and your answers were not saved. Please try submitting again.",
+      };
+    }
+    const reviewToken = tokenResult.data;
+
     const { error } = await updateTenantWithFallback(supabase, tenantId, {
       calendly_url: data.calendly_url || null,
       financing_enabled: data.financing_enabled,
@@ -188,15 +220,6 @@ export async function saveOnboardingStep4(
 
     if (error) return { success: false, error: error.message };
 
-    // FIX #6: Hard-fail if review token cannot be generated — never fall back to tenantId
-    const tokenResult = await ensureClientReviewToken(tenantId);
-    if (!tokenResult.success || !tokenResult.data) {
-      return {
-        success: false,
-        error: `Failed to generate client review token: ${tokenResult.error ?? "unknown error"}`,
-      };
-    }
-    const reviewToken = tokenResult.data;
 
     // Populate SEO defaults (meta_title, meta_description, og_image_url)
     // Only if they are not already set in tenant_site_config
@@ -323,8 +346,14 @@ export async function saveOnboardingStep4(
 export async function getLogoUploadPath(
   tenantId: string,
   fileName: string,
+  /** The proof step 1 issued for this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult<{ uploadPath: string; publicUrl: string }>> {
   try {
+    // A tenant ID alone is not enough: needs the proof issued at step 1.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const url = process.env.NEXT_PUBLIC_WAAS_SUPABASE_URL;
     if (!url) throw new Error("NEXT_PUBLIC_WAAS_SUPABASE_URL not set");
 
