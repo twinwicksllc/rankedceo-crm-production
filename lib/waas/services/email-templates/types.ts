@@ -27,6 +27,8 @@ export interface NotificationTemplateData {
   planInterval?: string; // e.g. 'monthly', 'annual'
   planPrice?: string; // e.g. '$39/mo' or '$399/yr'
   portalUrl?: string; // Stripe Billing Portal URL
+  /** Client portal link (waas host, built with getPortalUrl). Not the Stripe portal. */
+  clientPortalUrl?: string;
   oldPlanLabel?: string; // For plan_changed
   newPlanLabel?: string; // For plan_changed
   // Task 9 — audit report ready email

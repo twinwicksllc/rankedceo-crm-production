@@ -199,6 +199,8 @@ export function OnboardingFlow({
   const [retryData, setRetryData] = useState<Step4FormData | null>(null);
   const [completed, setCompleted] = useState(false);
   const [reviewToken, setReviewToken] = useState<string | null>(null);
+  const [emailSent, setEmailSent] = useState(false);
+  const [emailRecipient, setEmailRecipient] = useState<string | null>(null);
 
   // Step 2 state (managed outside RHF — complex array)
   const [domains, setDomains] = useState<DomainWishlistItem[]>([]);
@@ -505,6 +507,8 @@ export function OnboardingFlow({
     }
 
     setReviewToken(result.data.reviewToken);
+    setEmailSent(result.data.emailSent);
+    setEmailRecipient(result.data.emailRecipient);
     setIsLoading(false);
     trackEvent("audit_onboarding_step_completed", {
       ...trackingContext.current,
@@ -546,6 +550,8 @@ export function OnboardingFlow({
         businessName={businessName}
         tier={initialTier}
         reviewToken={reviewToken}
+        emailSent={emailSent}
+        emailRecipient={emailRecipient}
       />
     );
   }

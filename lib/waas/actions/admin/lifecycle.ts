@@ -12,6 +12,7 @@ import {
   saveVariantHistorySnapshot,
 } from "./variants";
 import { ensureClientReviewToken } from "./_review-token";
+import { getPortalUrl } from "@/lib/waas/portal-url";
 import { adminGuard } from "./_guard";
 
 export async function unlockVariantsForEditing(
@@ -259,18 +260,24 @@ export async function markVariantsSentToReview(
     );
     revalidatePath(`/admin/dashboard/${tenantId}`);
     revalidatePath(`/review/${reviewToken}`);
-    void import("@/lib/waas/services/notifications")
-      .then(({ sendTenantNotification }) => {
-        void sendTenantNotification({
-          type: "site_ready_for_review",
-          tenantId,
-          data: {
-            reviewUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? "https://app.rankedceo.com"}/edit/${reviewToken}`,
-          },
-          dedupKey: `site_ready_${tenantId}_${new Date().toISOString().slice(0, 10)}`,
-        });
-      })
-      .catch(() => {});
+    // Never email a dead link: a token that is not a portal token has no URL.
+    const portalUrl = getPortalUrl(reviewToken);
+    if (!portalUrl) {
+      console.warn(
+        `[WaaS] site_ready_for_review skipped for tenant ${tenantId}: review token is not a portal token`,
+      );
+    } else {
+      void import("@/lib/waas/services/notifications")
+        .then(({ sendTenantNotification }) => {
+          void sendTenantNotification({
+            type: "site_ready_for_review",
+            tenantId,
+            data: { reviewUrl: portalUrl },
+            dedupKey: `site_ready_${tenantId}_${new Date().toISOString().slice(0, 10)}`,
+          });
+        })
+        .catch(() => {});
+    }
     return { success: true, data: reviewToken };
   } catch (err) {
     return {

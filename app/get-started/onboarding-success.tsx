@@ -17,6 +17,10 @@ interface Props {
   businessName: string;
   tier: WaasPackageTier;
   reviewToken: string | null;
+  /** True only when the confirmation email was really sent. */
+  emailSent?: boolean;
+  /** Address it was sent to (shown only when emailSent). */
+  emailRecipient?: string | null;
 }
 
 const TIER_LABELS: Record<WaasPackageTier, string> = {
@@ -40,7 +44,13 @@ function createConfettiParticles(count: number): React.CSSProperties[] {
   }));
 }
 
-export function OnboardingSuccess({ businessName, tier, reviewToken }: Props) {
+export function OnboardingSuccess({
+  businessName,
+  tier,
+  reviewToken,
+  emailSent = false,
+  emailRecipient = null,
+}: Props) {
   const isClient = useIsClient();
   const [confettiDone, setConfettiDone] = useState(false);
   const showConfetti = isClient && !confettiDone;
@@ -54,7 +64,9 @@ export function OnboardingSuccess({ businessName, tier, reviewToken }: Props) {
   }, []);
 
   const steps = [
-    { icon: "📧", label: "Confirmation email sent", time: "Just now" },
+    emailSent
+      ? { icon: "📧", label: "Confirmation email sent", time: "Just now" }
+      : { icon: "📧", label: "Confirmation email on its way", time: "Shortly" },
     { icon: "🔍", label: "Team review begins", time: "Within 1h" },
     { icon: "🏗️", label: "Site build starts", time: "Within 24h" },
     { icon: "🚀", label: "Your site goes live", time: "Within 48h" },
@@ -146,7 +158,11 @@ export function OnboardingSuccess({ businessName, tier, reviewToken }: Props) {
                 />
               </svg>
               <p className="text-emerald-300 text-sm font-medium">
-                Check your email — a confirmation has been sent to you.
+                {emailSent
+                  ? emailRecipient
+                    ? `Check your email: a confirmation was sent to ${emailRecipient}.`
+                    : "Check your email: a confirmation has been sent to you."
+                  : "We'll email your link shortly."}
               </p>
             </div>
           </div>

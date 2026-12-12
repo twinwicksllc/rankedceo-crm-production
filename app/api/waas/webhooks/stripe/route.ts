@@ -28,6 +28,7 @@
 // =============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
+import { getTenantPortalUrl } from "@/lib/waas/services/portal-link";
 import Stripe from "stripe";
 import { createClient } from "@supabase/supabase-js";
 import { sendTenantNotification } from "@/lib/waas/services/notifications";
@@ -306,7 +307,7 @@ export async function POST(request: NextRequest) {
                     ? "monthly"
                     : undefined,
               planPrice: planPriceString(tier, interval),
-              portalUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/edit`,
+              portalUrl: await getTenantPortalUrl(tenantId, getAdminClient(), "billing"),
             },
             recipientEmail: email,
             dedupKey: `subscription_activated:${subscriptionId}`,
@@ -388,7 +389,7 @@ export async function POST(request: NextRequest) {
                       ? "monthly"
                       : undefined,
                 planPrice: planPriceString(newTier, newInterval),
-                portalUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/edit`,
+                portalUrl: await getTenantPortalUrl(tenantId, getAdminClient(), "billing"),
               },
               recipientEmail: email,
               dedupKey: `plan_changed:${sub.id}:${newTier}`,
@@ -456,7 +457,7 @@ export async function POST(request: NextRequest) {
               data: {
                 businessName,
                 planLabel: planLabel(tier),
-                portalUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/edit`,
+                portalUrl: await getTenantPortalUrl(tenant.id, getAdminClient(), "billing"),
               },
               recipientEmail: email,
               dedupKey: `payment_failed:${invoice.id}`,

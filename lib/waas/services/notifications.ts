@@ -55,6 +55,7 @@ export type NotificationType =
   // Task 10 — prospect → tenant conversion flow
   | "onboarding_started" // Prospect converted: account created, ready to start building
   | "account_created" // New user account created (no tenant yet), verify or set password
+  | "onboarding_submitted" // Tenant: we got your answers, here is your portal link
   // B5 — a visitor sent the contact form on the tenant's website
   | "tenant_lead_received"; // Tenant: new lead from your website
 
@@ -67,6 +68,18 @@ export interface SendNotificationArgs {
   /** Dedup key — notification won't be resent if this key was used within dedupWindowHours */
   dedupKey?: string;
   dedupWindowHours?: number; // default 24
+  /**
+   * Use only this provider, even if another provider's key is also set. With
+   * no key for it, nothing is sent (provider "log_only").
+   */
+  onlyProvider?: "resend" | "sendgrid";
+  /**
+   * Atomic dedup: claim `dedupKey` with a row that a unique index allows only
+   * once at a time, so two concurrent calls never both send. Needs `dedupKey`.
+   * Requires waas-notification-dedup-index (without it the claim insert is
+   * rejected and the send proceeds unclaimed, as before).
+   */
+  claimDedup?: boolean;
 }
 
 export interface NotificationResult {
@@ -75,6 +88,8 @@ export interface NotificationResult {
   provider: string;
   messageId: string | null;
   error?: string;
+  /** True when another in-flight call already holds the dedup claim. */
+  claimLost?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -200,6 +215,9 @@ async function isDuplicate(
       .select("id")
       .eq("dedup_key", dedupKey)
       .eq("status", "sent")
+      // A log-only "send" (no provider key) delivered nothing, so it must not
+      // suppress a later real send.
+      .neq("provider", "log_only")
       .gte("created_at", windowAgo)
       .limit(1)
       .single();
@@ -228,7 +246,7 @@ async function logNotification(opts: {
 }): Promise<void> {
   try {
     const supabase = getAdminClient();
-    await supabase.from("notification_log").insert({
+    const { error: insertError } = await supabase.from("notification_log").insert({
       tenant_id: opts.tenantId,
       recipient_email: opts.recipientEmail,
       notification_type: opts.type,
@@ -240,9 +258,116 @@ async function logNotification(opts: {
       error_message: opts.errorMessage ?? null,
       dedup_key: opts.dedupKey ?? null,
     });
+    if (insertError) {
+      // The insert returns its error instead of throwing. Without this the
+      // log row silently never existed (the table was empty in production).
+      console.error(
+        `[notifications] notification_log insert failed (${opts.type}, tenant ${opts.tenantId}): ${insertError.message}`,
+      );
+    }
   } catch (logErr) {
     // Never let logging errors break the main flow
     console.error("[notifications] Failed to log notification:", logErr);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Atomic dedup claim
+//
+// A claim is a notification_log row with status "claimed". A partial unique
+// index (one "claimed" row per dedup_key) lets exactly one caller win it, so
+// two concurrent submits can never both send. The winner updates its row to
+// the final status; a loser sees a unique violation (23505) and skips quietly.
+// ---------------------------------------------------------------------------
+
+/** A claim older than this is presumed dead (crashed caller) and released. */
+const STALE_CLAIM_MINUTES = 10;
+
+type ClaimResult =
+  | { kind: "won"; id: string }
+  | { kind: "lost" }
+  /** Claiming is unavailable (index/CHECK not applied, DB error): send unclaimed. */
+  | { kind: "unavailable" };
+
+async function claimDedupKey(opts: {
+  tenantId: string;
+  recipientEmail: string;
+  type: NotificationType;
+  templateData: NotificationTemplateData;
+  dedupKey: string;
+}): Promise<ClaimResult> {
+  try {
+    const supabase = getAdminClient();
+
+    // Release a dead claim so a crashed earlier attempt cannot block retries.
+    const staleBefore = new Date(
+      Date.now() - STALE_CLAIM_MINUTES * 60 * 1000,
+    ).toISOString();
+    await supabase
+      .from("notification_log")
+      .update({ status: "failed", error_message: "stale claim released" })
+      .eq("dedup_key", opts.dedupKey)
+      .eq("status", "claimed")
+      .lt("created_at", staleBefore);
+
+    const { data, error } = await supabase
+      .from("notification_log")
+      .insert({
+        tenant_id: opts.tenantId,
+        recipient_email: opts.recipientEmail,
+        notification_type: opts.type,
+        subject: "[claim]",
+        template_data: opts.templateData as Record<string, unknown>,
+        status: "claimed",
+        provider: "none",
+        dedup_key: opts.dedupKey,
+      })
+      .select("id")
+      .single();
+
+    if (!error && data) return { kind: "won", id: (data as { id: string }).id };
+    // 23505: someone else holds the claim. That is the expected race outcome.
+    if (error?.code === "23505") return { kind: "lost" };
+    console.error(
+      `[notifications] dedup claim unavailable for ${opts.dedupKey}: ${error?.code ?? ""} ${error?.message ?? "no row returned"}`,
+    );
+    return { kind: "unavailable" };
+  } catch (err) {
+    console.error("[notifications] dedup claim threw:", err);
+    return { kind: "unavailable" };
+  }
+}
+
+/** Turn a won claim into its final row. */
+async function finalizeClaim(
+  id: string,
+  fields: {
+    subject: string;
+    status: "sent" | "failed" | "skipped";
+    provider: string;
+    providerMessageId: string | null;
+    errorMessage?: string;
+  },
+): Promise<void> {
+  try {
+    const supabase = getAdminClient();
+    const { error } = await supabase
+      .from("notification_log")
+      .update({
+        subject: fields.subject,
+        status: fields.status,
+        provider: fields.provider,
+        provider_message_id: fields.providerMessageId,
+        error_message: fields.errorMessage ?? null,
+      })
+      .eq("id", id);
+    if (error) {
+      console.error(
+        `[notifications] could not finalize claim ${id}: ${error.message}`,
+      );
+    }
+  } catch (err) {
+    console.error(`[notifications] finalize claim ${id} threw:`, err);
   }
 }
 
@@ -288,6 +413,8 @@ export async function sendTenantNotification(
     recipientEmail: recipientOverride,
     dedupKey,
     dedupWindowHours = 24,
+    onlyProvider,
+    claimDedup = false,
   } = args;
 
   // 1. Resolve recipient
@@ -307,6 +434,7 @@ export async function sendTenantNotification(
   }
 
   // 2. Deduplication
+  let claimId: string | null = null;
   if (dedupKey) {
     const dupe = await isDuplicate(dedupKey, dedupWindowHours);
     if (dupe) {
@@ -324,49 +452,118 @@ export async function sendTenantNotification(
       });
       return { sent: false, skipped: true, provider: "none", messageId: null };
     }
+
+    if (claimDedup) {
+      const claim = await claimDedupKey({
+        tenantId,
+        recipientEmail,
+        type,
+        templateData: data,
+        dedupKey,
+      });
+      if (claim.kind === "lost") {
+        // Another call is sending this right now. Skip quietly, no error.
+        console.log(`[notifications] Claim held elsewhere, skipping: ${dedupKey}`);
+        return {
+          sent: false,
+          skipped: true,
+          provider: "none",
+          messageId: null,
+          claimLost: true,
+        };
+      }
+      if (claim.kind === "won") {
+        claimId = claim.id;
+        // The previous holder may have finished (claimed -> sent) between the
+        // check above and our claim. Re-check now that we hold the claim.
+        if (await isDuplicate(dedupKey, dedupWindowHours)) {
+          await finalizeClaim(claimId, {
+            subject: "[dedup skip]",
+            status: "skipped",
+            provider: "none",
+            providerMessageId: null,
+          });
+          return { sent: false, skipped: true, provider: "none", messageId: null };
+        }
+      }
+    }
   }
 
-  // 3. Render template
-  const { subject, html } = renderEmailTemplate(type, data);
-
-  // 4. Send via available provider
+  // 3-4. Render and send. If anything throws while we hold a claim, release it
+  // (so a retry is not blocked until the stale-claim timeout) and rethrow.
+  let subject = "";
   let provider = "log_only";
   let messageId: string | null = null;
   let sendError: string | undefined;
+  try {
+    const rendered = renderEmailTemplate(type, data);
+    subject = rendered.subject;
+    const html = rendered.html;
 
-  if (process.env.RESEND_API_KEY) {
-    provider = "resend";
-    const result = await sendViaResend({ to: recipientEmail, subject, html });
-    messageId = result.messageId;
-    sendError = result.error;
-  } else if (process.env.SENDGRID_API_KEY) {
-    provider = "sendgrid";
-    const result = await sendViaSendGrid({ to: recipientEmail, subject, html });
-    messageId = result.messageId;
-    sendError = result.error;
-  } else {
-    // Development fallback — log to console
-    console.log(`[notifications] LOG ONLY — would send to ${recipientEmail}:`);
-    console.log(`  Type:    ${type}`);
-    console.log(`  Subject: ${subject}`);
-    console.log(`  HTML length: ${html.length} chars`);
+    // Send via available provider
+
+    const useResend =
+      Boolean(process.env.RESEND_API_KEY) &&
+      (!onlyProvider || onlyProvider === "resend");
+    const useSendGrid =
+      Boolean(process.env.SENDGRID_API_KEY) &&
+      (!onlyProvider || onlyProvider === "sendgrid");
+
+    if (useResend) {
+      provider = "resend";
+      const result = await sendViaResend({ to: recipientEmail, subject, html });
+      messageId = result.messageId;
+      sendError = result.error;
+    } else if (useSendGrid) {
+      provider = "sendgrid";
+      const result = await sendViaSendGrid({ to: recipientEmail, subject, html });
+      messageId = result.messageId;
+      sendError = result.error;
+    } else {
+      // Development fallback — log to console
+      console.log(`[notifications] LOG ONLY — would send to ${recipientEmail}:`);
+      console.log(`  Type:    ${type}`);
+      console.log(`  Subject: ${subject}`);
+      console.log(`  HTML length: ${html.length} chars`);
+    }
+  } catch (err) {
+    if (claimId) {
+      await finalizeClaim(claimId, {
+        subject: subject || "[render failed]",
+        status: "failed",
+        provider: "none",
+        providerMessageId: null,
+        errorMessage: err instanceof Error ? err.message : "send threw",
+      });
+    }
+    throw err;
   }
 
   const status = sendError ? "failed" : "sent";
 
-  // 5. Log result
-  await logNotification({
-    tenantId,
-    recipientEmail,
-    type,
-    subject,
-    templateData: data,
-    status,
-    provider,
-    providerMessageId: messageId,
-    errorMessage: sendError,
-    dedupKey,
-  });
+  // 5. Log result (a held claim row becomes the final row)
+  if (claimId) {
+    await finalizeClaim(claimId, {
+      subject,
+      status,
+      provider,
+      providerMessageId: messageId,
+      errorMessage: sendError,
+    });
+  } else {
+    await logNotification({
+      tenantId,
+      recipientEmail,
+      type,
+      subject,
+      templateData: data,
+      status,
+      provider,
+      providerMessageId: messageId,
+      errorMessage: sendError,
+      dedupKey,
+    });
+  }
 
   if (sendError) {
     console.error(`[notifications] Send failed (${provider}): ${sendError}`);
