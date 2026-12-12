@@ -26,6 +26,7 @@ import {
   getTenantLeads,
 } from "@/lib/waas/actions/client-edit";
 import { getTenantBillingStatus } from "@/lib/waas/actions/billing";
+import { resolvePortalTab } from "@/lib/waas/portal-state";
 import { PortalShell } from "./portal-shell";
 import type { SectionConfig } from "@/lib/waas/templates/types";
 
@@ -124,7 +125,7 @@ export default async function ClientEditorPage({
 }: PageProps) {
   const { reviewToken } = await params;
   const resolvedSearchParams = await searchParams;
-  const tab = resolvedSearchParams?.tab ?? "overview";
+  const requestedTab = resolvedSearchParams?.tab ?? "overview";
   const checkoutSuccess = resolvedSearchParams?.checkout === "success";
   const autoOpenApproval = resolvedSearchParams?.approve === "1";
 
@@ -142,6 +143,9 @@ export default async function ClientEditorPage({
 
   const session = result.session;
   const sessionShape = buildSessionShape(session);
+  // Before a site exists the editor tabs have nothing to show: send them to
+  // the overview (pending-review state) instead of an empty editor.
+  const tab = resolvePortalTab(requestedTab, session);
 
   // ------------------------------------------------------------------
   // Tab: billing — load billing status and render BillingTab

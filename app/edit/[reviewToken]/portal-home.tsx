@@ -21,6 +21,7 @@
 // =============================================================================
 
 import { useState } from "react";
+import { copyTextToClipboard } from "@/lib/waas/clipboard";
 import { formatEditPath } from "@/lib/waas/client-edit/format-path";
 import type {
   TenantPortalData,
@@ -473,6 +474,49 @@ function DeployReadinessCard({
 }
 
 // ---------------------------------------------------------------------------
+// Pending review: shown from submit until the first site variant exists
+// ---------------------------------------------------------------------------
+
+export function PendingReviewCard({ businessName }: { businessName: string }) {
+  const steps = [
+    { label: "First draft is generated", time: "Within 1 hour" },
+    { label: "Our team reviews it", time: "Within 24 hours" },
+    { label: "Your site is ready for you to review here", time: "Within 48 hours" },
+  ];
+  return (
+    <div
+      data-testid="portal-pending-review"
+      className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+    >
+      <div className="mb-1 flex items-center gap-2">
+        <span className="h-2 w-2 rounded-full bg-amber-400" />
+        <span className="text-sm font-semibold text-amber-500">
+          Pending review
+        </span>
+      </div>
+      <h1 className="mt-2 text-2xl font-bold text-slate-900">
+        We&apos;re building {businessName || "your website"}
+      </h1>
+      <p className="mt-2 text-sm text-slate-500">
+        Your answers are in. Nothing else is needed from you right now. This
+        page is your link back: bookmark it and check in any time.
+      </p>
+      <ol className="mt-5 space-y-3">
+        {steps.map((s, i) => (
+          <li key={s.label} className="flex items-center gap-3">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-600">
+              {i + 1}
+            </span>
+            <span className="flex-1 text-sm text-slate-700">{s.label}</span>
+            <span className="shrink-0 text-xs text-slate-400">{s.time}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Main component
 // ---------------------------------------------------------------------------
 
@@ -481,6 +525,8 @@ interface PortalHomeProps {
   tenantId: string;
   reviewToken: string;
   data: TenantPortalData;
+  /** No site variant yet: show the pending-review page instead of the dashboard. */
+  awaitingBuild?: boolean;
   onGoToEdit: () => void;
   onGoToHistory: () => void;
 }
@@ -490,6 +536,7 @@ export function PortalHome({
   tenantId,
   reviewToken,
   data,
+  awaitingBuild = false,
   onGoToEdit,
   onGoToHistory,
 }: PortalHomeProps) {
@@ -516,13 +563,24 @@ export function PortalHome({
   // Get missing optional profile fields for the complete-profile card
   const missingProfileFields = getMissingProfileFields(data.brandConfig ?? {});
 
-  const handleCopyUrl = () => {
+  const handleCopyUrl = async () => {
     if (!liveUrl) return;
-    void navigator.clipboard.writeText(liveUrl).then(() => {
+    // Never throws; when copying is unavailable the URL stays visible to copy by hand.
+    if (await copyTextToClipboard(liveUrl)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    });
+    }
   };
+
+  if (awaitingBuild) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50">
+        <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+          <PendingReviewCard businessName={businessName} />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50">

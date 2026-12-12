@@ -21,7 +21,8 @@ import type { TenantPortalData } from "@/lib/waas/actions/client-edit";
 import type { EditableField } from "@/lib/waas/client-edit/editable-fields";
 import type { TenantBillingStatus } from "@/lib/waas/actions/billing";
 import type { TenantAuditHistoryItem } from "@/lib/waas/actions/client-edit";
-import { PortalHome } from "./portal-home";
+import { PortalHome, PendingReviewCard } from "./portal-home";
+import { isAwaitingBuild, isEditorTab } from "@/lib/waas/portal-state";
 import { EditorShell } from "./editor-shell";
 import { BillingTab } from "./billing-tab";
 import { AuditHistoryTab } from "./audit-history-tab";
@@ -102,6 +103,10 @@ export function PortalShell({
   editorProps,
 }: PortalShellProps) {
   const router = useRouter();
+  const awaitingBuild = isAwaitingBuild(session);
+  const visibleTabs = awaitingBuild
+    ? TABS.filter((t) => !isEditorTab(t.id))
+    : TABS;
 
   // Track whether the history panel is open in editor mode
   const [historyOpenOnMount, setHistoryOpenOnMount] = useState(
@@ -213,20 +218,23 @@ export function PortalShell({
                 </span>
               )}
           </div>
-          {/* Logout button */}
-          <a
-            href="/api/auth/logout"
-            data-testid="logout"
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded transition-colors whitespace-nowrap"
-            title="Exit the portal"
-          >
-            Exit
-          </a>
+          {/* Logout: the route only accepts POST, so this is a form submit
+              (same pattern as the dashboard and audit logout buttons). */}
+          <form action="/api/auth/logout" method="post">
+            <button
+              type="submit"
+              data-testid="logout"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded transition-colors whitespace-nowrap"
+              title="Exit the portal"
+            >
+              Exit
+            </button>
+          </form>
         </div>
 
         {/* Tab nav row */}
         <nav className="flex px-4" aria-label="Portal tabs">
-          {TABS.map((tab) => (
+          {visibleTabs.map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -264,14 +272,28 @@ export function PortalShell({
               tenantId={session.tenantId}
               reviewToken={session.reviewToken}
               data={portalData}
+              awaitingBuild={awaitingBuild}
               onGoToEdit={() => navigateTab("edit")}
               onGoToHistory={() => navigateTab("history")}
             />
           </div>
         )}
 
+        {/* Pre-build: the pending card needs only the session, so a failed
+            portal-data fetch must not replace it with an error. */}
+        {activeTab === "overview" && !portalData && awaitingBuild && (
+          <div
+            data-testid="overview-tab-content"
+            className="min-h-0 flex-1 overflow-y-auto bg-slate-50"
+          >
+            <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+              <PendingReviewCard businessName={session.businessName} />
+            </div>
+          </div>
+        )}
+
         {/* Overview tab — no portal data (edge case) */}
-        {activeTab === "overview" && !portalData && (
+        {activeTab === "overview" && !portalData && !awaitingBuild && (
           <div className="flex flex-1 items-center justify-center text-slate-400 text-sm">
             Unable to load portal data. &nbsp;
             <button

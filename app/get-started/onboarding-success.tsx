@@ -12,6 +12,7 @@ import { useIsClient } from "@/hooks/use-is-client";
 import { AdvantagePointHeader } from "@/components/advantagepoint/header";
 import type { WaasPackageTier } from "@/lib/waas/types";
 import { getPortalUrl } from "@/lib/waas/portal-url";
+import { copyTextToClipboard } from "@/lib/waas/clipboard";
 
 interface Props {
   businessName: string;
@@ -78,6 +79,15 @@ export function OnboardingSuccess({
   // offers a button that is certain to 404 (for example when the token write
   // fell back to a tenant ID).
   const portalHref = getPortalUrl(reviewToken);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const handleCopyLink = async () => {
+    if (!portalHref) return;
+    const ok = await copyTextToClipboard(portalHref);
+    setCopyFailed(!ok);
+    setLinkCopied(ok);
+    if (ok) setTimeout(() => setLinkCopied(false), 2000);
+  };
 
   return (
     <div className="flex flex-col flex-1">
@@ -220,9 +230,36 @@ export function OnboardingSuccess({
               </p>
               <p className="text-blue-200/60 text-xs leading-relaxed">
                 Once your site is built (within 48 hours), you can review, edit,
-                and approve it using the link below. Bookmark it — we&apos;ll
-                also email it to you.
+                and approve it using this link. Open it any time to check
+                progress. Bookmark it
+                {emailSent ? " — we've also emailed it to you." : "."}
               </p>
+              <div className="mt-3 flex items-center gap-2">
+                <code
+                  data-testid="portal-link-text"
+                  className="min-w-0 flex-1 truncate rounded-lg bg-black/20 px-3 py-2 text-[11px] text-blue-100"
+                >
+                  {portalHref}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  data-testid="copy-portal-link"
+                  className="shrink-0 rounded-lg border border-blue-400/30 px-3 py-2 text-xs font-medium text-blue-200 hover:bg-blue-500/10"
+                >
+                  {linkCopied ? "Copied" : "Copy link"}
+                </button>
+              </div>
+              {copyFailed && (
+                <p
+                  data-testid="copy-portal-link-failed"
+                  role="status"
+                  className="mt-2 text-xs text-amber-200"
+                >
+                  Copying isn&apos;t available in this browser. Select the link
+                  above and copy it by hand.
+                </p>
+              )}
             </div>
           )}
 
