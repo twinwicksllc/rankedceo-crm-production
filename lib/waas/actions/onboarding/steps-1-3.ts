@@ -12,7 +12,12 @@ import {
   isMissingSchemaTable,
 } from "./_shared";
 import type { ActionResult } from "./_shared";
+import { ONBOARDING_SESSION_ERROR } from "./_shared";
 import { extractAuditDataForPreFill } from "./audit";
+import {
+  signOnboardingProof,
+  verifyOnboardingProof,
+} from "@/lib/waas/onboarding-proof";
 
 // ---------------------------------------------------------------------------
 // Step 1: Save Business Identity
@@ -23,8 +28,15 @@ export async function saveOnboardingStep1(
   data: OnboardingStep1Data,
   auditId?: string | null,
   email?: string | null,
-): Promise<ActionResult<{ tenantId: string }>> {
+  /** Required when `tenantId` is given: the proof step 1 issued for it. */
+  onboardingProof?: string | null,
+): Promise<ActionResult<{ tenantId: string; onboardingProof: string }>> {
   try {
+    // Updating an existing tenant needs the proof issued when it was created,
+    // so a bare tenant ID can neither edit it nor obtain a proof for it.
+    if (tenantId && !verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const supabase = getRawClient();
 
     // Generate a slug from the legal name
@@ -96,7 +108,9 @@ export async function saveOnboardingStep1(
         payload,
       );
       if (error) return { success: false, error: error.message };
-      return { success: true, data: { tenantId } };
+      const proof = signOnboardingProof(tenantId);
+      if (!proof) return { success: false, error: ONBOARDING_SESSION_ERROR };
+      return { success: true, data: { tenantId, onboardingProof: proof } };
     } else {
       // Create new tenant
       const { id, error } = await insertTenantWithFallback(supabase, {
@@ -109,7 +123,9 @@ export async function saveOnboardingStep1(
           success: false,
           error: error?.message ?? "Tenant insert failed",
         };
-      return { success: true, data: { tenantId: id } };
+      const proof = signOnboardingProof(id);
+      if (!proof) return { success: false, error: ONBOARDING_SESSION_ERROR };
+      return { success: true, data: { tenantId: id, onboardingProof: proof } };
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";

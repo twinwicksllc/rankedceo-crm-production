@@ -13,6 +13,10 @@ export function getRawClient() {
   });
 }
 
+/** Shown when an onboarding call arrives without a valid onboarding proof. */
+export const ONBOARDING_SESSION_ERROR =
+  "Your session could not be verified. Please refresh the page and start again.";
+
 // ---------------------------------------------------------------------------
 // Action Result type
 // ---------------------------------------------------------------------------

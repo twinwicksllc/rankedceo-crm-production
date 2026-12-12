@@ -11,7 +11,9 @@ import type {
 import { ensureClientReviewToken } from "@/lib/waas/actions/admin/_review-token";
 import { generateInitialSiteFromTemplate } from "@/lib/waas/services/generate-initial-site";
 import { generateSeoDefaults } from "@/lib/waas/services/seo-defaults";
+import { verifyOnboardingProof } from "@/lib/waas/onboarding-proof";
 import {
+  ONBOARDING_SESSION_ERROR,
   getRawClient,
   updateTenantWithFallback,
   ensureLogosBucket,
@@ -124,8 +126,15 @@ export async function saveOnboardingStep4(
   tenantId: string,
   data: OnboardingStep4Data,
   packageTier: WaasPackageTier = "standard",
+  /** The proof step 1 issued when it created this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult<{ reviewToken: string }>> {
   try {
+    // A tenant ID alone is not enough: without the proof issued to this
+    // browser session at step 1, nothing is read, written or returned.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const supabase = getRawClient();
 
     const { data: tenant } = await supabase
@@ -185,7 +194,7 @@ export async function saveOnboardingStep4(
       return {
         success: false,
         error:
-          "We couldn't finish setting up your portal link. Your answers are saved, so please try again.",
+          "Your submission did not go through and your answers were not saved. Please try submitting again.",
       };
     }
     const reviewToken = tokenResult.data;
