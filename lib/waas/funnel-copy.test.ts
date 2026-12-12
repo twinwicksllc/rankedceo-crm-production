@@ -53,4 +53,15 @@ describe("funnel transitions are wired", () => {
     assert.ok(src.indexOf('"free_build_ready"') < src.indexOf("tier2Dispatched ="));
     assert.ok(src.indexOf("persistTier1Variant(tenantId, tier1)") < src.indexOf('"free_build_ready"'));
   });
+
+  it("success page says the build is being prepared, not already prepared", () => {
+    assert.match(read("app/get-started/onboarding-success.tsx"), /free starter build is being prepared/);
+    assert.doesNotMatch(read("app/get-started/onboarding-success.tsx"), /starter build is prepared/);
+  });
+
+  it("step-1 update carries the stored onboarding meta over", () => {
+    const steps = read("lib/waas/actions/onboarding/steps-1-3.ts");
+    assert.match(steps, /keptMeta/);
+    assert.match(steps, /\[ONBOARDING_META_KEY\]: keptMeta/);
+  });
 });

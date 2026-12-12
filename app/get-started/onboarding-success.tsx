@@ -68,7 +68,7 @@ export function OnboardingSuccess({
     emailSent
       ? { icon: "📧", label: "Confirmation email sent", time: "Just now" }
       : { icon: "✅", label: "Your answers are saved", time: "Just now" },
-    { icon: "🏗️", label: "Your free starter build is prepared", time: "Now" },
+    { icon: "🏗️", label: "Your free starter build is being prepared", time: "In progress" },
     { icon: "👀", label: "Preview it in your portal", time: "Any time" },
     { icon: "🚀", label: "Our team polishes and launches it", time: "When you're ready" },
   ];

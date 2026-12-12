@@ -85,6 +85,13 @@ describe("countTenants", () => {
     const names = calls.map((c) => c[0]);
     assert.deepEqual(names, ["eq", "gte", "eq", "neq"]);
     assert.equal(calls[0][1][0], "brand_config->onboarding_meta->>ip_hash");
+    // submit-time caps window on completion time, not creation time
+    assert.equal(calls[1][1][0], "onboarding_completed_at");
+  });
+  it("step-1 caps window on created_at", async () => {
+    const { client, calls } = fakeSupabase({ count: 1, error: null });
+    await countTenants(client, "ip", { ipHash: "h" });
+    assert.equal(calls[1][1][0], "created_at");
   });
   it("matches email case-insensitively with wildcards escaped, and audit without a window", async () => {
     const e = fakeSupabase({ count: 1, error: null });

@@ -150,12 +150,29 @@ export async function saveOnboardingStep1(
     };
 
     if (tenantId) {
-      // Update existing tenant
-      const { error } = await updateTenantWithFallback(
-        supabase,
-        tenantId,
-        payload,
-      );
+      // Update existing tenant. The update replaces brand_config, so carry over
+      // the stored onboarding meta (creator IP hash) or the per-IP submit cap
+      // would silently stop applying after a back/next through step 1.
+      let keptMeta: unknown;
+      try {
+        const { data: prior } = await supabase
+          .from("tenants")
+          .select("brand_config")
+          .eq("id", tenantId)
+          .single();
+        keptMeta = (
+          prior as { brand_config?: Record<string, unknown> } | null
+        )?.brand_config?.[ONBOARDING_META_KEY];
+      } catch {
+        keptMeta = undefined;
+      }
+      const { error } = await updateTenantWithFallback(supabase, tenantId, {
+        ...payload,
+        brand_config: {
+          ...payload.brand_config,
+          ...(keptMeta ? { [ONBOARDING_META_KEY]: keptMeta } : {}),
+        },
+      });
       if (error) return { success: false, error: error.message };
       const proof = signOnboardingProof(tenantId);
       if (!proof) return { success: false, error: ONBOARDING_SESSION_ERROR };
