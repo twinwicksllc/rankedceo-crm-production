@@ -28,6 +28,10 @@ import {
 } from "@/components/waas/admin/ReadinessChips";
 import type { AdminTenantListItem } from "@/lib/waas/actions/admin";
 import type { WaasDomainRequest, WaasPackageTier } from "@/lib/waas/types";
+import {
+  WAAS_FUNNEL_STAGE_LABELS,
+  parseFunnelStage,
+} from "@/lib/waas/funnel";
 
 interface PageProps {
   params: Promise<{ tenantId: string }>;
@@ -105,6 +109,13 @@ export default async function TenantDetailPage({
             {tenant.primary_trade ?? "—"} &bull;{" "}
             {tenant.city ? `${tenant.city}, ${tenant.state}` : "—"} &bull;{" "}
             {tenant.package_tier} plan
+            {parseFunnelStage(tenant.funnel_stage) && (
+              <>
+                {" "}
+                &bull; Funnel:{" "}
+                {WAAS_FUNNEL_STAGE_LABELS[parseFunnelStage(tenant.funnel_stage)!]}
+              </>
+            )}
           </p>
         </div>
         {/* Deploy Site */}

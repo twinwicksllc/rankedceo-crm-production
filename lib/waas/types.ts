@@ -16,6 +16,10 @@ export type WaasPackageTier =
 export type WaasTenantStatus =
   "onboarding" | "pending_review" | "active" | "suspended" | "cancelled";
 
+// Free-build-first funnel stage (migration 037). See lib/waas/funnel.ts.
+export type WaasFunnelStage =
+  "onboarded" | "free_build_ready" | "paid_in_polish_queue" | "live";
+
 export type WaasAuditStatus =
   "pending" | "running" | "completed" | "failed" | "expired";
 
@@ -108,6 +112,11 @@ export interface WaasTenant {
   stripe_customer_id?: string | null; // Stripe customer ID (e.g. cus_...)
   stripe_subscription_id?: string | null; // Active subscription ID (e.g. sub_...)
   plan_interval?: "month" | "year" | null; // billing cadence
+  // Funnel fields (migration 037); absent until the migration is applied
+  funnel_stage?: WaasFunnelStage | null;
+  funnel_stage_updated_at?: string | null;
+  launch_paid_at?: string | null;
+  launch_checkout_session_id?: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
