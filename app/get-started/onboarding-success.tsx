@@ -67,10 +67,10 @@ export function OnboardingSuccess({
   const steps = [
     emailSent
       ? { icon: "📧", label: "Confirmation email sent", time: "Just now" }
-      : { icon: "📧", label: "Confirmation email on its way", time: "Shortly" },
-    { icon: "🔍", label: "Team review begins", time: "Within 1h" },
-    { icon: "🏗️", label: "Site build starts", time: "Within 24h" },
-    { icon: "🚀", label: "Your site goes live", time: "Within 48h" },
+      : { icon: "✅", label: "Your answers are saved", time: "Just now" },
+    { icon: "🏗️", label: "Your free starter build is prepared", time: "Now" },
+    { icon: "👀", label: "Preview it in your portal", time: "Any time" },
+    { icon: "🚀", label: "Our team polishes and launches it", time: "When you're ready" },
   ];
 
   // Build the portal link — only shown as a button, never auto-navigated.
@@ -131,14 +131,15 @@ export function OnboardingSuccess({
             <strong className="text-white">
               {businessName || "Your business"}
             </strong>{" "}
-            has been submitted for review.
+            is in. This is your free starter build: our team polishes and
+            launches it when you&apos;re ready.
           </p>
           <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-blue-500/10 border border-blue-500/20 mb-8">
             <span className="text-blue-400 text-sm font-semibold">
               {TIER_LABELS[tier]} Plan
             </span>
             <span className="text-white/30 text-sm">•</span>
-            <span className="text-white/50 text-sm">Pending Review</span>
+            <span className="text-white/50 text-sm">Free starter build</span>
           </div>
 
           {/* Email notice */}
@@ -172,7 +173,7 @@ export function OnboardingSuccess({
                   ? emailRecipient
                     ? `Check your email: a confirmation was sent to ${emailRecipient}.`
                     : "Check your email: a confirmation has been sent to you."
-                  : "We'll email your link shortly."}
+                  : "Save your portal link below. It is your way back in."}
               </p>
             </div>
           </div>
@@ -226,12 +227,11 @@ export function OnboardingSuccess({
                     strokeLinecap="round"
                   />
                 </svg>
-                Your review portal link
+                Your portal link
               </p>
               <p className="text-blue-200/60 text-xs leading-relaxed">
-                Once your site is built (within 48 hours), you can review, edit,
-                and approve it using this link. Open it any time to check
-                progress. Bookmark it
+                Your free starter build shows here as soon as it is ready. Open
+                this link any time to see it and check progress. Bookmark it
                 {emailSent ? " — we've also emailed it to you." : "."}
               </p>
               <div className="mt-3 flex items-center gap-2">

@@ -58,14 +58,14 @@ function buildJourneySteps(s: TenantPortalSiteStatus): JourneyStep[] {
     },
     {
       key: "review",
-      label: "Sent for Review",
+      label: "Team Check",
       state: isReview
         ? "complete"
         : s.initialBuildCompletedAt
           ? "active"
           : "pending",
       date: null, // no dedicated column — infer from context
-      sla: "Within 24 hrs",
+      sla: "",
     },
     {
       key: "approved",

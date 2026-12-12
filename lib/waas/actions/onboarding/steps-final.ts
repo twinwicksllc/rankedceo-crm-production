@@ -13,6 +13,7 @@ import { generateInitialSiteFromTemplate } from "@/lib/waas/services/generate-in
 import { generateSeoDefaults } from "@/lib/waas/services/seo-defaults";
 import { sendTenantNotification } from "@/lib/waas/services/notifications";
 import { getPortalUrl } from "@/lib/waas/portal-url";
+import { advanceFunnelStage } from "@/lib/waas/funnel";
 import { verifyOnboardingProof } from "@/lib/waas/onboarding-proof";
 import {
   ONBOARDING_SESSION_ERROR,
@@ -230,6 +231,20 @@ export async function saveOnboardingStep4(
     });
 
     if (error) return { success: false, error: error.message };
+
+    // Funnel stage: submitted. Best-effort and idempotent; before migration 037
+    // the column does not exist and this reports column_missing, never failing
+    // the submit.
+    const funnelResult = await advanceFunnelStage(
+      supabase,
+      tenantId,
+      "onboarded",
+    );
+    if (!funnelResult.ok) {
+      console.warn(
+        `[WaaS] funnel stage onboarded not recorded for tenant ${tenantId}: ${funnelResult.reason}`,
+      );
+    }
 
 
     // Populate SEO defaults (meta_title, meta_description, og_image_url)

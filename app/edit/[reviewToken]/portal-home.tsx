@@ -39,6 +39,10 @@ import { StatusStrip } from "./status-strip";
 import { AuditScoreComparisonCard } from "./audit-score-card";
 import { WAAS_PLAN_DISPLAY } from "@/lib/waas/billing-config";
 
+/** The one wording for the free starter build, shared by the portal states. */
+export const STARTER_BUILD_LABEL =
+  "This is your free starter build \u2014 our team polishes and launches it when you're ready.";
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -127,11 +131,10 @@ function statusConfig(status: TenantPortalSiteStatus): {
   }
   if (status.tenantStatus === "pending_review") {
     return {
-      label: "Pending Review",
+      label: "Free Starter Build",
       color: "text-amber-400",
       dot: "bg-amber-400",
-      description:
-        "Review your designs and click Approve & Publish when ready.",
+      description: STARTER_BUILD_LABEL,
       pulseDot: false,
     };
   }
@@ -474,14 +477,14 @@ function DeployReadinessCard({
 }
 
 // ---------------------------------------------------------------------------
-// Pending review: shown from submit until the first site variant exists
+// Starter build in progress: shown from submit until the first site variant exists
 // ---------------------------------------------------------------------------
 
 export function PendingReviewCard({ businessName }: { businessName: string }) {
   const steps = [
-    { label: "First draft is generated", time: "Within 1 hour" },
-    { label: "Our team reviews it", time: "Within 24 hours" },
-    { label: "Your site is ready for you to review here", time: "Within 48 hours" },
+    { label: "Your answers are saved", time: "Done" },
+    { label: "Your free starter build is prepared", time: "In progress" },
+    { label: "You preview it here, then we polish and launch it", time: "When you're ready" },
   ];
   return (
     <div
@@ -491,15 +494,15 @@ export function PendingReviewCard({ businessName }: { businessName: string }) {
       <div className="mb-1 flex items-center gap-2">
         <span className="h-2 w-2 rounded-full bg-amber-400" />
         <span className="text-sm font-semibold text-amber-500">
-          Pending review
+          Free starter build
         </span>
       </div>
       <h1 className="mt-2 text-2xl font-bold text-slate-900">
         We&apos;re building {businessName || "your website"}
       </h1>
       <p className="mt-2 text-sm text-slate-500">
-        Your answers are in. Nothing else is needed from you right now. This
-        page is your link back: bookmark it and check in any time.
+        Your answers are in. {STARTER_BUILD_LABEL} This page is your link
+        back: bookmark it and check in any time.
       </p>
       <ol className="mt-5 space-y-3">
         {steps.map((s, i) => (
