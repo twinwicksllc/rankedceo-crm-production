@@ -23,9 +23,9 @@ test("onboarding_submitted template: portal link, timeline, escaped business nam
   assert.ok(html.includes(`href="${PORTAL}"`));
   assert.ok(!html.includes("<script>alert(1)</script>"));
   assert.ok(html.includes("&lt;script&gt;"));
-  assert.match(html, /Within 1 hour/);
-  assert.match(html, /Within 24 hours/);
-  assert.match(html, /Within 48 hours/);
+  // Free-build copy: a starter build, no review wait and no time promises.
+  assert.match(html, /free starter build/i);
+  assert.doesNotMatch(html, /Within (1|24|48) /);
 });
 
 test("onboarding_submitted template: no dead link when the portal URL is missing", () => {
@@ -33,7 +33,8 @@ test("onboarding_submitted template: no dead link when the portal URL is missing
     businessName: "Acme",
   });
   assert.ok(!html.includes('href="#"'));
-  assert.match(html, /email your personal portal link/i);
+  assert.match(html, /portal link is shown on the confirmation page/i);
+  assert.doesNotMatch(html, /We'll email your personal portal link/i);
 });
 
 // ---------------------------------------------------------------------------

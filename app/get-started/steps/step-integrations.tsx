@@ -512,9 +512,9 @@ export function StepIntegrations({ form, onSubmit, onBack, isLoading }: Props) {
                 What happens next?
               </p>
               <p className="text-blue-700/80 dark:text-blue-200/70 text-xs leading-relaxed">
-                After you submit, our team reviews your information and begins
-                building your RankedCEO website. You&apos;ll receive a
-                confirmation email and your site will be live within 48 hours.
+                After you submit, we build your free starter website, which you
+                can preview in your portal. Our team polishes and launches it
+                when you&apos;re ready.
               </p>
             </div>
           </div>

@@ -9,6 +9,7 @@ import {
 } from "@/lib/waas/client-edit/regeneratable-sections";
 import { getAdminClient } from "./_shared";
 import type { ActionResult } from "./_shared";
+import { AI_LOCKED_MESSAGE, getTenantAiAccess } from "@/lib/waas/ai-access";
 
 // =============================================================================
 // 10. regenerateSection   (PR #102)
@@ -147,6 +148,10 @@ export async function regenerateSection(
       error: "Editing is locked — approval has been submitted.",
     };
   }
+
+  // Funnel (F7): AI section regeneration unlocks after payment.
+  const aiAccess = await getTenantAiAccess(getAdminClient(), session.tenantId);
+  if (!aiAccess.unlocked) return { success: false, error: AI_LOCKED_MESSAGE };
 
   // --- Validate inputs ---
   if (!Number.isInteger(variantIndex) || variantIndex < 1) {

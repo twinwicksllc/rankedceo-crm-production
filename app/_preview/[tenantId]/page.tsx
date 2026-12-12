@@ -1,6 +1,9 @@
 import { notFound } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
 import { SectionRenderer } from "@/components/waas/SectionRenderer";
+import { createClient as createServerSupabase } from "@/lib/supabase/server";
+import { isPlatformAdmin } from "@/lib/auth/admin";
+import { canViewPreview } from "@/lib/waas/preview-access";
 import { getTemplate, resolveSections } from "@/lib/waas/templates/registry";
 import type {
   ResolvedTenant,
@@ -139,12 +142,39 @@ export default async function PreviewTenantPage({
   searchParams,
 }: {
   params: Promise<{ tenantId: string }>;
-  searchParams?: Promise<{ template?: string; variant?: string; generation?: string }>;
+  searchParams?: Promise<{ template?: string; variant?: string; generation?: string; token?: string }>;
 }) {
   const { tenantId } = await params;
   const resolvedSearchParams = await searchParams;
   const result = await getPreviewPage(tenantId, resolvedSearchParams?.template);
   if (!result) notFound();
+
+  // Funnel (F7): never render a tenant from a bare tenant ID. A request needs
+  // the tenant's own review token (?token=) or a platform-admin session.
+  const tenantToken =
+    (result.siteConfig as { client_review_token?: string | null } | null)
+      ?.client_review_token ?? null;
+  let isAdmin = false;
+  if (
+    !canViewPreview({
+      isAdmin: false,
+      tokenParam: resolvedSearchParams?.token,
+      tenantToken,
+    })
+  ) {
+    try {
+      const authClient = await createServerSupabase();
+      const {
+        data: { user },
+      } = await authClient.auth.getUser();
+      isAdmin = await isPlatformAdmin(authClient, user);
+    } catch {
+      isAdmin = false;
+    }
+    if (!canViewPreview({ isAdmin, tokenParam: null, tenantToken: null })) {
+      notFound();
+    }
+  }
 
   let sections = result.sections;
   const variantIndex = Number(resolvedSearchParams?.variant ?? "");

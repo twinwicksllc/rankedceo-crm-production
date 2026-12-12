@@ -113,6 +113,8 @@ export function ReviewClient({
   const [compareViewport, setCompareViewport] = useState<Viewport>("desktop");
 
   const previewBase = useMemo(() => `/_preview/${tenantId}`, [tenantId]);
+  // The preview route requires the tenant's review token (no bare-ID renders).
+  const previewAuth = `token=${encodeURIComponent(reviewToken)}`;
 
   const handleSelect = (templateSlug: string) => {
     setMessage(null);
@@ -449,8 +451,8 @@ export function ReviewClient({
             const isSelected = selected === variant.slug;
             const previewSrc =
               typeof variant.variantIndex === "number"
-                ? `${previewBase}?variant=${variant.variantIndex}`
-                : `${previewBase}?template=${variant.slug}`;
+                ? `${previewBase}?variant=${variant.variantIndex}&${previewAuth}`
+                : `${previewBase}?template=${variant.slug}&${previewAuth}`;
 
             return (
               <section
@@ -632,7 +634,7 @@ export function ReviewClient({
                       >
                         <iframe
                           title={`Generation ${generation.generationIndex} preview`}
-                          src={`${previewBase}?generation=${generation.id}`}
+                          src={`${previewBase}?generation=${generation.id}&${previewAuth}`}
                           className="h-[380px] w-full border-0"
                           loading="lazy"
                           sandbox="allow-same-origin allow-scripts allow-forms"

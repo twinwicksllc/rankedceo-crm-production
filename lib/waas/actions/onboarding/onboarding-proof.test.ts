@@ -53,6 +53,8 @@ const STEP1 = {
   zip: "78701",
   primary_trade: "plumbing",
 };
+// Abuse-guard signals a real browser sends: empty honeypot, form shown a while ago.
+const HUMAN = { website: "", shownAt: Date.now() - 60_000 };
 const STEP4 = {
   calendly_url: "",
   financing_enabled: false,
@@ -123,7 +125,7 @@ test("step 1 update path: a bare tenant ID can neither edit the tenant nor get a
 // ---------------------------------------------------------------------------
 
 test("legitimate flow: step 1 creates the tenant and issues a proof; step 4 accepts it", async () => {
-  const s1 = await saveOnboardingStep1(null, STEP1, null, "owner@example.com");
+  const s1 = await saveOnboardingStep1(null, STEP1, null, "owner@example.com", null, HUMAN);
   assert.equal(s1.success, true, s1.error);
   assert.equal(s1.data?.tenantId, A);
   const proof = s1.data?.onboardingProof;
@@ -230,7 +232,7 @@ for (const [name, call] of Object.entries(calls)) {
 }
 
 test("legitimate flow: step 1, 2, 3, template and 4 all complete the gate with one proof", async () => {
-  const s1 = await saveOnboardingStep1(null, STEP1, null, "owner@example.com");
+  const s1 = await saveOnboardingStep1(null, STEP1, null, "owner@example.com", null, HUMAN);
   const proof = s1.data!.onboardingProof;
   for (const [name, call] of Object.entries(calls)) {
     const r = await call(A, proof);
@@ -262,4 +264,20 @@ test("onboarding-flow passes the proof to every tenant-scoped call", () => {
   assert.ok(/saveOnboardingStep2\(tenantId, \{ domains \}, onboardingProof\)/.test(src));
   assert.ok(/businessName,\n      onboardingProof,\n    \)/.test(src), "step 3");
   assert.ok(/saveOnboardingStepTemplate\(\s*tenantId,[\s\S]*?onboardingProof,\s*\)/.test(src), "template");
+});
+
+test("guard: a direct call with no form signals creates nothing and gets an unusable proof", async () => {
+  const s1 = await saveOnboardingStep1(null, STEP1, null, "bot@example.com");
+  assert.equal(s1.success, true, "fake success so a bot learns nothing");
+  assert.equal(verifyOnboardingProof(s1.data!.tenantId, s1.data!.onboardingProof), false);
+  assert.equal(urls.length, 0, "no database request was made");
+});
+
+test("guard: a filled honeypot gets the same fake success", async () => {
+  const s1 = await saveOnboardingStep1(null, STEP1, null, "bot@example.com", null, {
+    website: "http://spam.example",
+    shownAt: Date.now() - 60_000,
+  });
+  assert.equal(s1.success, true);
+  assert.equal(verifyOnboardingProof(s1.data!.tenantId, s1.data!.onboardingProof), false);
 });

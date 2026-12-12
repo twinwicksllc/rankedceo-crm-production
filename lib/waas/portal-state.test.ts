@@ -38,7 +38,7 @@ test("wiring: page redirects tabs via resolvePortalTab, shell hides editor tabs,
   assert.ok(/resolvePortalTab\(requestedTab, session\)/.test(page));
   assert.ok(/visibleTabs\.map/.test(shell) && /isEditorTab/.test(shell));
   assert.ok(/awaitingBuild=\{awaitingBuild\}/.test(shell));
-  assert.ok(/PendingReviewCard/.test(home) && /Within 1 hour/.test(home));
+  assert.ok(/PendingReviewCard/.test(home) && /free starter build/i.test(home));
 });
 
 test("success page copies the stable waas portal link", () => {

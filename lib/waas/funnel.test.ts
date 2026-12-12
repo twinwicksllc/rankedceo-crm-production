@@ -115,3 +115,15 @@ describe("advanceFunnelStage", () => {
     assert.equal(!r.ok && r.reason, "invalid_stage");
   });
 });
+
+describe("advanceFunnelStage never throws into the caller", () => {
+  it("turns a thrown client error into db_error", async () => {
+    const throwing = {
+      from() {
+        throw new Error("network down");
+      },
+    } as unknown as FunnelClient;
+    const r = await advanceFunnelStage(throwing, "t1", "onboarded");
+    assert.equal(!r.ok && r.reason, "db_error");
+  });
+});

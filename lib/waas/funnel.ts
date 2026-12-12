@@ -13,6 +13,7 @@
 // moves may skip stages (an old tenant can go straight to `live`).
 // =============================================================================
 
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { WaasFunnelStage } from "./types";
 
 export type { WaasFunnelStage };
@@ -86,11 +87,12 @@ export interface FunnelClient {
  * `column_missing` instead of throwing, so wiring this in ahead of the SQL is safe.
  */
 export async function advanceFunnelStage(
-  client: FunnelClient,
+  rawClient: FunnelClient | SupabaseClient,
   tenantId: string,
   to: WaasFunnelStage,
   extra: Record<string, unknown> = {},
 ): Promise<AdvanceFunnelResult> {
+  const client = rawClient as FunnelClient;
   if (!parseFunnelStage(to)) return { ok: false, reason: "invalid_stage" };
 
   const earlier = stagesBefore(to);
@@ -98,16 +100,27 @@ export async function advanceFunnelStage(
     .concat(earlier.length ? [`funnel_stage.in.(${earlier.join(",")})`] : [])
     .join(",");
 
-  const { data, error } = await client
-    .from("tenants")
-    .update({
-      ...extra,
-      funnel_stage: to,
-      funnel_stage_updated_at: new Date().toISOString(),
-    })
-    .eq("id", tenantId)
-    .or(filter)
-    .select("id");
+  let data: unknown[] | null;
+  let error: { message: string; code?: string } | null;
+  try {
+    ({ data, error } = await client
+      .from("tenants")
+      .update({
+        ...extra,
+        funnel_stage: to,
+        funnel_stage_updated_at: new Date().toISOString(),
+      })
+      .eq("id", tenantId)
+      .or(filter)
+      .select("id"));
+  } catch (e) {
+    // Never throw into a caller's request: report it instead.
+    return {
+      ok: false,
+      reason: "db_error",
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
 
   if (error) {
     const missing =

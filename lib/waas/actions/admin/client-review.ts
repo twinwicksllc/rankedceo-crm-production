@@ -12,6 +12,7 @@ import {
   normalizeLifecycleReason,
 } from "./_versioning";
 import { applyTemplateUnguarded } from "./_apply-template";
+import { AI_LOCKED_MESSAGE, getTenantAiAccess } from "@/lib/waas/ai-access";
 
 export interface ClientReviewSession {
   tenantId: string;
@@ -711,6 +712,10 @@ export async function regenerateSelectedVariantByReviewToken(
     } else {
       return { success: false, error: "Review link not found." };
     }
+
+    // Funnel (F7): client-triggered AI regeneration unlocks after payment.
+    const aiAccess = await getTenantAiAccess(supabase, tenantId);
+    if (!aiAccess.unlocked) return { success: false, error: AI_LOCKED_MESSAGE };
 
     // ── Initiative 12: enforce the client regen quota ──────────────────
     // Regens are capped (default 3, see CLIENT_REGEN_DEFAULT_QUOTA / the
