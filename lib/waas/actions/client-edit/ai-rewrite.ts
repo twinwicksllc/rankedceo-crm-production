@@ -1,7 +1,9 @@
 "use server";
 
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
+import { getAdminClient } from "./_shared";
 import type { ActionResult } from "./_shared";
+import { AI_LOCKED_MESSAGE, getTenantAiAccess } from "@/lib/waas/ai-access";
 
 // =============================================================================
 // 4. requestAiRewrite
@@ -46,6 +48,13 @@ export async function requestAiRewrite(
       error: "Text editing is not available for this session.",
     };
   }
+
+  // Funnel (F7): AI rewrite unlocks after payment.
+  const aiAccess = await getTenantAiAccess(
+    getAdminClient(),
+    sessionResult.session.tenantId,
+  );
+  if (!aiAccess.unlocked) return { success: false, error: AI_LOCKED_MESSAGE };
 
   // Sanitize inputs
   if (!currentText?.trim()) {
@@ -195,6 +204,13 @@ export async function requestAiRewriteVariants(
       error: "Text editing is not available for this session.",
     };
   }
+
+  // Funnel (F7): AI rewrite unlocks after payment.
+  const aiAccess = await getTenantAiAccess(
+    getAdminClient(),
+    sessionResult.session.tenantId,
+  );
+  if (!aiAccess.unlocked) return { success: false, error: AI_LOCKED_MESSAGE };
 
   // --- Input validation ---
   if (!currentText?.trim())
