@@ -39,7 +39,7 @@ function fakeClient(f: Fake): SupabaseClient {
       update: (p: Record<string, unknown>) => ((op = "update"), (payload = p), q),
       insert: (p: Record<string, unknown>) => ((op = "insert"), (payload = p), q),
       eq: (c: string, v: unknown) => (filters.push([c, v]), q),
-      is: (c: string, v: unknown) => (filters.push([`is:${c}`, v]), q),
+      or: (expr: string) => (filters.push(["or", expr]), q),
       maybeSingle: async () => {
         f.calls.push("read");
         if (f.readError) return { data: null, error: f.readError };
@@ -56,8 +56,18 @@ function fakeClient(f: Fake): SupabaseClient {
           if (f.updateError) return resolve({ error: f.updateError });
           if (!f.dropWrites) {
             const row = f.rows.find((r) => r.tenant_id === filters[0][1]);
-            // honour ".is(client_review_token, null)"
-            if (row && row.client_review_token === null)
+            // honour ".or(client_review_token.is.null,client_review_token.eq.)":
+            // only a NULL or empty-string token may be filled
+            const orExpr = filters.find(([c]) => c === "or")?.[1];
+            assert.equal(
+              orExpr,
+              "client_review_token.is.null,client_review_token.eq.",
+              "update must match NULL and empty-string tokens only",
+            );
+            if (
+              row &&
+              (row.client_review_token === null || row.client_review_token === "")
+            )
               row.client_review_token = payload.client_review_token as string;
           }
           return resolve({ error: null });
@@ -114,6 +124,29 @@ test("config row without a token: stores a 32-hex token and reads it back", asyn
   assert.ok(isReviewToken(r.data ?? ""), "token is 32 hex");
   assert.equal(f.rows[0].client_review_token, r.data);
   assert.deepEqual(f.calls, ["read", "update", "read"]);
+});
+
+test("config row with an EMPTY-STRING token: stores a token and reads it back", async () => {
+  const f: Fake = { rows: [{ tenant_id: T, client_review_token: "" }], calls: [] };
+  const r = await ensureClientReviewToken(T, fakeClient(f));
+  assert.equal(r.success, true);
+  assert.ok(isReviewToken(r.data ?? ""), "token is 32 hex");
+  assert.equal(f.rows[0].client_review_token, r.data);
+  assert.deepEqual(f.calls, ["read", "update", "read"]);
+});
+
+test("empty-string token: a concurrent real token is not overwritten", async () => {
+  const winner = "ffffffffffffffffffffffffffffffff";
+  const f: Fake = {
+    rows: [{ tenant_id: T, client_review_token: "" }],
+    calls: [],
+    beforeWrite: (rows) => {
+      rows[0].client_review_token = winner;
+    },
+  };
+  const r = await ensureClientReviewToken(T, fakeClient(f));
+  assert.deepEqual(r, { success: true, data: winner });
+  assert.equal(f.rows[0].client_review_token, winner);
 });
 
 test("no config row: creates one with the token and reads it back", async () => {
@@ -238,7 +271,6 @@ test("the legitimate server-side callers import it from the internal module", ()
     "lib/waas/actions/onboarding/steps-final.ts",
     "app/api/audit/[auditId]/create-tenant/route.ts",
     "lib/waas/actions/admin/lifecycle.ts",
-    "lib/waas/actions/admin/client-review.ts",
     "app/admin/dashboard/[tenantId]/page.tsx",
   ];
   for (const f of callers) {
