@@ -5,8 +5,16 @@ import {
   signOnboardingProof,
   verifyOnboardingProof,
 } from "@/lib/waas/onboarding-proof";
-import { saveOnboardingStep1 } from "./steps-1-3";
-import { saveOnboardingStep4 } from "./steps-final";
+import {
+  saveOnboardingStep1,
+  saveOnboardingStep2,
+  saveOnboardingStep3,
+} from "./steps-1-3";
+import {
+  saveOnboardingStep4,
+  saveOnboardingStepTemplate,
+  getLogoUploadPath,
+} from "./steps-final";
 import { ONBOARDING_SESSION_ERROR } from "./_shared";
 import { getClientReviewSession } from "@/lib/waas/actions/admin/client-review";
 
@@ -182,4 +190,76 @@ test("token-failure copy says the submission did not complete and invites a retr
     assert.ok(/did not go through and your answers were not saved/.test(src), f);
     assert.ok(/try submitting again/i.test(src), f);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Steps 2, 3, template and logo path: same gate
+// ---------------------------------------------------------------------------
+
+type Call = (tenant: string, proof?: string | null) => Promise<{ success: boolean; error?: string; data?: unknown }>;
+const STEP2 = { domains: [] } as never;
+const calls: Record<string, Call> = {
+  step2: (t, p) => saveOnboardingStep2(t, STEP2, p),
+  step3: (t, p) => saveOnboardingStep3(t, "#111111", "#222222", "#333333", null, "Acme", p),
+  template: (t, p) =>
+    saveOnboardingStepTemplate(t, { selected_template_slug: "modern" } as never, p),
+  logoPath: (t, p) => getLogoUploadPath(t, "logo.png", p),
+};
+
+for (const [name, call] of Object.entries(calls)) {
+  test(`${name}: a bare foreign tenant ID is refused with no database access`, async () => {
+    const r = await call(B);
+    assert.equal(r.success, false);
+    assert.equal(r.error, ONBOARDING_SESSION_ERROR);
+    assert.equal(r.data, undefined);
+    assert.equal(urls.length, 0);
+  });
+
+  test(`${name}: another tenant's proof is refused with no database access`, async () => {
+    const r = await call(B, signOnboardingProof(A));
+    assert.equal(r.success, false);
+    assert.equal(r.error, ONBOARDING_SESSION_ERROR);
+    assert.equal(urls.length, 0);
+  });
+
+  test(`${name}: the tenant's own proof passes the gate`, async () => {
+    const r = await call(A, signOnboardingProof(A));
+    assert.notEqual(r.error, ONBOARDING_SESSION_ERROR);
+    assert.ok(urls.length > 0, "proceeded to the database");
+  });
+}
+
+test("legitimate flow: step 1, 2, 3, template and 4 all complete the gate with one proof", async () => {
+  const s1 = await saveOnboardingStep1(null, STEP1, null, "owner@example.com");
+  const proof = s1.data!.onboardingProof;
+  for (const [name, call] of Object.entries(calls)) {
+    const r = await call(A, proof);
+    assert.notEqual(r.error, ONBOARDING_SESSION_ERROR, `${name} refused a valid proof`);
+  }
+  const s4 = await saveOnboardingStep4(A, STEP4, "standard", proof);
+  assert.notEqual(s4.error, ONBOARDING_SESSION_ERROR);
+});
+
+test("every onboarding action that takes a tenant ID is gated (guards future additions)", () => {
+  const files = [
+    "lib/waas/actions/onboarding/steps-1-3.ts",
+    "lib/waas/actions/onboarding/steps-final.ts",
+  ];
+  const ungated: string[] = [];
+  for (const f of files) {
+    const src = readFileSync(f, "utf8");
+    const re = /export async function (\w+)\(\s*tenantId: string( \| null)?,[\s\S]*?\{\n  try \{\n([\s\S]{0,400})/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(src))) {
+      if (!/verifyOnboardingProof\(tenantId, onboardingProof\)/.test(m[3])) ungated.push(`${f}:${m[1]}`);
+    }
+  }
+  assert.deepEqual(ungated, []);
+});
+
+test("onboarding-flow passes the proof to every tenant-scoped call", () => {
+  const src = readFileSync("app/get-started/onboarding-flow.tsx", "utf8");
+  assert.ok(/saveOnboardingStep2\(tenantId, \{ domains \}, onboardingProof\)/.test(src));
+  assert.ok(/businessName,\n      onboardingProof,\n    \)/.test(src), "step 3");
+  assert.ok(/saveOnboardingStepTemplate\(\s*tenantId,[\s\S]*?onboardingProof,\s*\)/.test(src), "template");
 });

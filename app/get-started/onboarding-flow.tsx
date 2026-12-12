@@ -379,7 +379,7 @@ export function OnboardingFlow({
     setIsLoading(true);
     setError(null);
 
-    const result = await saveOnboardingStep2(tenantId, { domains });
+    const result = await saveOnboardingStep2(tenantId, { domains }, onboardingProof);
     if (!result.success) {
       handleError(result.error ?? "Failed to save domains.");
       return;
@@ -411,6 +411,7 @@ export function OnboardingFlow({
       textColor,
       logoUrl,
       businessName,
+      onboardingProof,
     );
     if (!result.success) {
       handleError(result.error ?? "Failed to save brand.");
@@ -444,9 +445,11 @@ export function OnboardingFlow({
       setSelectedTemplateSlug(slugToSave);
     }
 
-    const result = await saveOnboardingStepTemplate(tenantId, {
-      selected_template_slug: slugToSave,
-    });
+    const result = await saveOnboardingStepTemplate(
+      tenantId,
+      { selected_template_slug: slugToSave },
+      onboardingProof,
+    );
 
     // Non-blocking: if schema not yet migrated, still advance
     if (!result.success) {

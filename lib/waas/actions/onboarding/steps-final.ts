@@ -30,8 +30,14 @@ import type { ActionResult } from "./_shared";
 export async function saveOnboardingStepTemplate(
   tenantId: string,
   data: OnboardingStepTemplateData,
+  /** The proof step 1 issued for this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult> {
   try {
+    // A tenant ID alone is not enough: needs the proof issued at step 1.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const supabase = getRawClient();
 
     let selectedTemplateSlug: string | null = data.selected_template_slug;
@@ -340,8 +346,14 @@ export async function saveOnboardingStep4(
 export async function getLogoUploadPath(
   tenantId: string,
   fileName: string,
+  /** The proof step 1 issued for this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult<{ uploadPath: string; publicUrl: string }>> {
   try {
+    // A tenant ID alone is not enough: needs the proof issued at step 1.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const url = process.env.NEXT_PUBLIC_WAAS_SUPABASE_URL;
     if (!url) throw new Error("NEXT_PUBLIC_WAAS_SUPABASE_URL not set");
 

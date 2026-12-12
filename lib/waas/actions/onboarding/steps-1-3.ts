@@ -140,8 +140,14 @@ export async function saveOnboardingStep1(
 export async function saveOnboardingStep2(
   tenantId: string,
   data: OnboardingStep2Data,
+  /** The proof step 1 issued for this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult> {
   try {
+    // A tenant ID alone is not enough: needs the proof issued at step 1.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const supabase = getRawClient();
 
     // Always persist wishlist in tenant config so onboarding works even when
@@ -239,8 +245,14 @@ export async function saveOnboardingStep3(
   textColor: string,
   logoUrl: string | null,
   businessName: string,
+  /** The proof step 1 issued for this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult> {
   try {
+    // A tenant ID alone is not enough: needs the proof issued at step 1.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const supabase = getRawClient();
 
     // Fetch existing brand_config to merge
