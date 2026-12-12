@@ -21,6 +21,7 @@
 // =============================================================================
 
 import { useState } from "react";
+import { copyTextToClipboard } from "@/lib/waas/clipboard";
 import { formatEditPath } from "@/lib/waas/client-edit/format-path";
 import type {
   TenantPortalData,
@@ -476,7 +477,7 @@ function DeployReadinessCard({
 // Pending review: shown from submit until the first site variant exists
 // ---------------------------------------------------------------------------
 
-function PendingReviewCard({ businessName }: { businessName: string }) {
+export function PendingReviewCard({ businessName }: { businessName: string }) {
   const steps = [
     { label: "First draft is generated", time: "Within 1 hour" },
     { label: "Our team reviews it", time: "Within 24 hours" },
@@ -562,12 +563,13 @@ export function PortalHome({
   // Get missing optional profile fields for the complete-profile card
   const missingProfileFields = getMissingProfileFields(data.brandConfig ?? {});
 
-  const handleCopyUrl = () => {
+  const handleCopyUrl = async () => {
     if (!liveUrl) return;
-    void navigator.clipboard.writeText(liveUrl).then(() => {
+    // Never throws; when copying is unavailable the URL stays visible to copy by hand.
+    if (await copyTextToClipboard(liveUrl)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    });
+    }
   };
 
   if (awaitingBuild) {

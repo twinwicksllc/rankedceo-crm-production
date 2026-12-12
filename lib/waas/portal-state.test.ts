@@ -44,5 +44,5 @@ test("wiring: page redirects tabs via resolvePortalTab, shell hides editor tabs,
 test("success page copies the stable waas portal link", () => {
   const src = readFileSync("app/get-started/onboarding-success.tsx", "utf8");
   assert.ok(/getPortalUrl\(reviewToken\)/.test(src));
-  assert.ok(/navigator\.clipboard\s*\.writeText\(portalHref\)/.test(src));
+  assert.ok(/copyTextToClipboard\(portalHref\)/.test(src));
 });

@@ -12,6 +12,7 @@ import { useIsClient } from "@/hooks/use-is-client";
 import { AdvantagePointHeader } from "@/components/advantagepoint/header";
 import type { WaasPackageTier } from "@/lib/waas/types";
 import { getPortalUrl } from "@/lib/waas/portal-url";
+import { copyTextToClipboard } from "@/lib/waas/clipboard";
 
 interface Props {
   businessName: string;
@@ -79,15 +80,13 @@ export function OnboardingSuccess({
   // fell back to a tenant ID).
   const portalHref = getPortalUrl(reviewToken);
   const [linkCopied, setLinkCopied] = useState(false);
-  const handleCopyLink = () => {
+  const [copyFailed, setCopyFailed] = useState(false);
+  const handleCopyLink = async () => {
     if (!portalHref) return;
-    void navigator.clipboard
-      .writeText(portalHref)
-      .then(() => {
-        setLinkCopied(true);
-        setTimeout(() => setLinkCopied(false), 2000);
-      })
-      .catch(() => {});
+    const ok = await copyTextToClipboard(portalHref);
+    setCopyFailed(!ok);
+    setLinkCopied(ok);
+    if (ok) setTimeout(() => setLinkCopied(false), 2000);
   };
 
   return (
@@ -251,6 +250,16 @@ export function OnboardingSuccess({
                   {linkCopied ? "Copied" : "Copy link"}
                 </button>
               </div>
+              {copyFailed && (
+                <p
+                  data-testid="copy-portal-link-failed"
+                  role="status"
+                  className="mt-2 text-xs text-amber-200"
+                >
+                  Copying isn&apos;t available in this browser. Select the link
+                  above and copy it by hand.
+                </p>
+              )}
             </div>
           )}
 
