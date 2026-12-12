@@ -14,6 +14,12 @@ import { generateSeoDefaults } from "@/lib/waas/services/seo-defaults";
 import { sendTenantNotification } from "@/lib/waas/services/notifications";
 import { getPortalUrl } from "@/lib/waas/portal-url";
 import { advanceFunnelStage } from "@/lib/waas/funnel";
+import {
+  ONBOARDING_RATE_ERROR,
+  checkOnboardingSubmit,
+  readStoredIpHash,
+} from "@/lib/waas/services/onboarding-guard";
+import { countTenants } from "./_guard";
 import { verifyOnboardingProof } from "@/lib/waas/onboarding-proof";
 import {
   ONBOARDING_SESSION_ERROR,
@@ -157,13 +163,34 @@ export async function saveOnboardingStep4(
 
     const { data: tenant } = await supabase
       .from("tenants")
-      .select("brand_config")
+      .select("brand_config, submitted_by_email")
       .eq("id", tenantId)
       .single();
 
     const existingConfig =
       (tenant as { brand_config: Record<string, unknown> } | null)
         ?.brand_config ?? {};
+
+    // Abuse guard (F8): each submit starts a build and sends an email, so cap
+    // completed submissions per creator IP and per email. A retry of this same
+    // tenant never counts against itself.
+    const submitVerdict = checkOnboardingSubmit({
+      ip: await countTenants(supabase, "ip", {
+        ipHash: readStoredIpHash(existingConfig),
+        completedOnly: true,
+        excludeTenantId: tenantId,
+      }),
+      email: await countTenants(supabase, "email", {
+        email:
+          (tenant as { submitted_by_email?: string | null } | null)
+            ?.submitted_by_email ?? null,
+        completedOnly: true,
+        excludeTenantId: tenantId,
+      }),
+    });
+    if (submitVerdict === "rate_limited") {
+      return { success: false, error: ONBOARDING_RATE_ERROR };
+    }
 
     const updatedBrandConfig = {
       ...existingConfig,
