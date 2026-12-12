@@ -365,12 +365,19 @@ export async function saveOnboardingStep4(
         },
         dedupKey: `onboarding_submitted:${tenantId}`,
         dedupWindowHours: 24,
+        // SendGrid only, even if a Resend key is ever added.
+        onlyProvider: "sendgrid",
+        // Atomic claim: two submits in flight can never both send.
+        claimDedup: true,
       });
-      // "log_only" means no provider key is configured: nothing was sent.
-      // A dedup skip means this tenant already got the email in the last 24h.
+      // Delivered only when a real provider took it. A log-only "send" does
+      // not count. A dedup skip counts only because dedup now ignores log-only
+      // rows, so a skip means a real email already went out in the window. A
+      // lost claim means another submit is sending it right now: not confirmed
+      // here, so the page says it is on its way rather than "sent".
       const delivered =
         (result.sent && result.provider !== "log_only") ||
-        (result.skipped && !result.error);
+        (result.skipped && !result.claimLost && !result.error);
       emailSent = delivered;
       emailRecipient = delivered ? recipient : null;
       if (!delivered) {

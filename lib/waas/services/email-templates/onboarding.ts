@@ -103,7 +103,15 @@ export function onboardingSubmitted(data: NotificationTemplateData): {
   const planLabel = data.planLabel ? escapeHtml(data.planLabel) : null;
   const portalUrl = data.clientPortalUrl ? escapeHtml(data.clientPortalUrl) : null;
 
-  const subject = `We received your answers for ${data.businessName ?? "your website"}`;
+  // The subject is a mail header and the business name is customer-typed:
+  // collapse CR/LF (and other control characters) so it cannot break or inject
+  // a header.
+  const subjectName =
+    (data.businessName ?? "")
+      .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim() || "your website";
+  const subject = `We received your answers for ${subjectName}`;
 
   const cta = portalUrl
     ? `<div style="text-align:center;margin:0 0 16px;">

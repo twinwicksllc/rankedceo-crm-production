@@ -260,18 +260,24 @@ export async function markVariantsSentToReview(
     );
     revalidatePath(`/admin/dashboard/${tenantId}`);
     revalidatePath(`/review/${reviewToken}`);
-    void import("@/lib/waas/services/notifications")
-      .then(({ sendTenantNotification }) => {
-        void sendTenantNotification({
-          type: "site_ready_for_review",
-          tenantId,
-          data: {
-            reviewUrl: getPortalUrl(reviewToken) ?? undefined,
-          },
-          dedupKey: `site_ready_${tenantId}_${new Date().toISOString().slice(0, 10)}`,
-        });
-      })
-      .catch(() => {});
+    // Never email a dead link: a token that is not a portal token has no URL.
+    const portalUrl = getPortalUrl(reviewToken);
+    if (!portalUrl) {
+      console.warn(
+        `[WaaS] site_ready_for_review skipped for tenant ${tenantId}: review token is not a portal token`,
+      );
+    } else {
+      void import("@/lib/waas/services/notifications")
+        .then(({ sendTenantNotification }) => {
+          void sendTenantNotification({
+            type: "site_ready_for_review",
+            tenantId,
+            data: { reviewUrl: portalUrl },
+            dedupKey: `site_ready_${tenantId}_${new Date().toISOString().slice(0, 10)}`,
+          });
+        })
+        .catch(() => {});
+    }
     return { success: true, data: reviewToken };
   } catch (err) {
     return {
