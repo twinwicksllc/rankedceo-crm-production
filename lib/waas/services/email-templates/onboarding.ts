@@ -124,7 +124,7 @@ export function onboardingSubmitted(data: NotificationTemplateData): {
       Bookmark this link. It is your personal way back in, so please don't share it.
     </p>`
     : `<p style="margin:0 0 24px;font-size:13px;color:#64748b;">
-      We'll email your personal portal link as soon as it is ready.
+      Your personal portal link is shown on the confirmation page after you submit. Keep it handy.
     </p>`;
 
   const content = `
@@ -132,7 +132,7 @@ export function onboardingSubmitted(data: NotificationTemplateData): {
       Thanks, we have everything we need
     </h1>
     <p style="margin:0 0 24px;font-size:14px;color:#64748b;">
-      Your answers for <strong>${businessName}</strong>${planLabel ? ` (${planLabel} plan)` : ""} are in. We're building your website now.
+      Your answers for <strong>${businessName}</strong>${planLabel ? ` (${planLabel} plan)` : ""} are in. We're building your free starter website.
     </p>
 
     ${cta}
@@ -140,15 +140,13 @@ export function onboardingSubmitted(data: NotificationTemplateData): {
     <div style="background:#f0f9ff;border:1px solid #bfdbfe;border-radius:12px;padding:16px;margin:0 0 8px;">
       <p style="margin:0 0 8px;font-size:13px;color:#0c4a6e;"><strong>What happens next</strong></p>
       <p style="margin:0;font-size:13px;color:#0c4a6e;line-height:1.7;">
-        Within 1 hour: your first draft is generated.<br/>
-        Within 24 hours: our team reviews it.<br/>
-        Within 48 hours: your site is ready for you to look at in the portal.
+        This is your free starter build. You can preview it in your portal, and our team polishes and launches it when you're ready.
       </p>
     </div>
   `;
 
   return {
     subject,
-    html: wrapLayout(content, "We received your answers and are building your website"),
+    html: wrapLayout(content, "We received your answers and are building your free starter website"),
   };
 }

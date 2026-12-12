@@ -18,6 +18,13 @@ import {
   signOnboardingProof,
   verifyOnboardingProof,
 } from "@/lib/waas/onboarding-proof";
+import { randomUUID } from "node:crypto";
+import {
+  ONBOARDING_META_KEY,
+  ONBOARDING_RATE_ERROR,
+  checkOnboardingStart,
+} from "@/lib/waas/services/onboarding-guard";
+import { countTenants, currentIpHash } from "./_guard";
 
 // ---------------------------------------------------------------------------
 // Step 1: Save Business Identity
@@ -30,6 +37,8 @@ export async function saveOnboardingStep1(
   email?: string | null,
   /** Required when `tenantId` is given: the proof step 1 issued for it. */
   onboardingProof?: string | null,
+  /** Abuse-guard signals from the form (honeypot value, time the form was shown). */
+  guardSignals?: { website?: string | null; shownAt?: number | null } | null,
 ): Promise<ActionResult<{ tenantId: string; onboardingProof: string }>> {
   try {
     // Updating an existing tenant needs the proof issued when it was created,
@@ -38,6 +47,46 @@ export async function saveOnboardingStep1(
       return { success: false, error: ONBOARDING_SESSION_ERROR };
     }
     const supabase = getRawClient();
+
+    // Abuse guard (F8): only when a NEW tenant would be created. Updating an
+    // existing tenant already needs its proof.
+    let creatorIpHash: string | null = null;
+    if (!tenantId) {
+      const signals = {
+        website: guardSignals?.website,
+        shownAt: guardSignals?.shownAt,
+        now: Date.now(),
+      };
+      // Bot signals first: no database work for a request that is already out.
+      let verdict = checkOnboardingStart({
+        ...signals,
+        counts: { ip: 0, email: 0, audit: 0 },
+      });
+      if (verdict === "ok") {
+        creatorIpHash = await currentIpHash();
+        verdict = checkOnboardingStart({
+          ...signals,
+          counts: {
+            ip: await countTenants(supabase, "ip", { ipHash: creatorIpHash }),
+            email: await countTenants(supabase, "email", {
+              email: email?.trim() || null,
+            }),
+            audit: await countTenants(supabase, "audit", { auditId }),
+          },
+        });
+      }
+      if (verdict === "bot") {
+        // Fake success: nothing is created and the bot learns nothing. The
+        // proof is not valid, so every later step refuses it.
+        return {
+          success: true,
+          data: { tenantId: randomUUID(), onboardingProof: "invalid" },
+        };
+      }
+      if (verdict === "rate_limited") {
+        return { success: false, error: ONBOARDING_RATE_ERROR };
+      }
+    }
 
     // Generate a slug from the legal name
     const slug =
@@ -112,9 +161,16 @@ export async function saveOnboardingStep1(
       if (!proof) return { success: false, error: ONBOARDING_SESSION_ERROR };
       return { success: true, data: { tenantId, onboardingProof: proof } };
     } else {
-      // Create new tenant
+      // Create new tenant. The creator's IP hash is kept in brand_config so the
+      // per-IP caps can count tenants without a schema change.
       const { id, error } = await insertTenantWithFallback(supabase, {
         ...payload,
+        brand_config: {
+          ...payload.brand_config,
+          ...(creatorIpHash
+            ? { [ONBOARDING_META_KEY]: { ip_hash: creatorIpHash } }
+            : {}),
+        },
         slug,
         package_tier: "standard",
       });

@@ -193,6 +193,9 @@ export function OnboardingFlow({
   const [tenantId, setTenantId] = useState<string | null>(null);
   // Issued by step 1 with the new tenant; the server requires it from step 4 on.
   const [onboardingProof, setOnboardingProof] = useState<string | null>(null);
+  // Abuse guard (F8): honeypot value and when the form was first shown.
+  const [honeypot, setHoneypot] = useState("");
+  const [shownAt] = useState(() => Date.now());
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The answers of a failed final submit; the banner then offers "Try again".
@@ -348,6 +351,7 @@ export function OnboardingFlow({
       auditId,
       data.email,
       onboardingProof,
+      { website: honeypot, shownAt },
     );
 
     if (!result.success || !result.data) {
@@ -584,6 +588,23 @@ export function OnboardingFlow({
         <span className="text-slate-600 dark:text-white/60 text-sm font-medium">
           Step {currentStep}: {stepLabels[currentStep - 1]}
         </span>
+      </div>
+
+      {/* Honeypot: invisible to people, tempting to bots. */}
+      <div
+        aria-hidden="true"
+        style={{ position: "absolute", left: "-10000px", width: 1, height: 1, overflow: "hidden" }}
+      >
+        <label htmlFor="onboarding-fax">Leave this field empty</label>
+        <input
+          id="onboarding-fax"
+          name="fax_number"
+          type="text"
+          tabIndex={-1}
+          autoComplete="off"
+          value={honeypot}
+          onChange={(e) => setHoneypot(e.target.value)}
+        />
       </div>
 
       {/* Main content area */}

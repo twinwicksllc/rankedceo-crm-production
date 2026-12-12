@@ -10,6 +10,8 @@ import { buildProfile } from "./profile";
 import { getAdminClient } from "./_shared";
 import { sendTenantNotification } from "@/lib/waas/services/notifications";
 import { getPortalUrl } from "@/lib/waas/portal-url";
+import { getTenantAiAccess } from "@/lib/waas/ai-access";
+import { advanceFunnelStage } from "@/lib/waas/funnel";
 
 export type { InitialSiteBuildResult } from "./types";
 
@@ -30,7 +32,25 @@ export async function generateInitialSiteFromTemplate(
 
     // FIX #2 & #5: Record Tier 1 completion and set Tier 2 status before dispatching
     const supabase = getAdminClient();
-    const tier2Dispatched = Boolean(process.env.GEMINI_API_KEY);
+    // Funnel stage: the free starter build is ready to view. Forward-only, so a
+    // re-run for a tenant that has already paid or gone live changes nothing.
+    const funnelResult = await advanceFunnelStage(
+      supabase,
+      tenantId,
+      "free_build_ready",
+    );
+    if (!funnelResult.ok) {
+      console.warn(
+        `[WaaS] funnel stage free_build_ready not recorded for tenant ${tenantId}: ${funnelResult.reason}`,
+      );
+    }
+
+    // Funnel (F7): the free build is deterministic Tier 1 only. Tier 2 (Gemini)
+    // runs only once the tenant has paid (or is live), so a re-run of the build
+    // after payment enhances it and a fresh free build never spends AI.
+    const aiAccess = await getTenantAiAccess(supabase, tenantId);
+    const tier2Dispatched =
+      Boolean(process.env.GEMINI_API_KEY) && aiAccess.unlocked;
     await supabase.from("tenant_site_config").upsert(
       {
         tenant_id: tenantId,
