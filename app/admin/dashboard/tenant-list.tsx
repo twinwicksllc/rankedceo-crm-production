@@ -23,7 +23,11 @@ import {
   type TenantSearchFilters,
   type BulkTenantAction,
 } from "@/lib/waas/actions/admin";
-import type { WaasTenantStatus } from "@/lib/waas/types";
+import type { WaasFunnelStage, WaasTenantStatus } from "@/lib/waas/types";
+import {
+  WAAS_FUNNEL_STAGE_LABELS,
+  parseFunnelStage,
+} from "@/lib/waas/funnel";
 import { BulkActionBar } from "./bulk-action-bar";
 import {
   ReadinessChips,
@@ -73,6 +77,25 @@ function StatusBadge({ status }: { status: string }) {
     >
       <span className="w-1.5 h-1.5 rounded-full bg-current" />
       {c.label}
+    </span>
+  );
+}
+
+const FUNNEL_CLASS: Record<WaasFunnelStage, string> = {
+  onboarded: "bg-white/5 text-white/60 border-white/10",
+  free_build_ready: "bg-sky-500/10 text-sky-300 border-sky-500/20",
+  paid_in_polish_queue: "bg-violet-500/10 text-violet-300 border-violet-500/20",
+  live: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
+};
+
+function FunnelBadge({ stage }: { stage: unknown }) {
+  const s = parseFunnelStage(stage);
+  if (!s) return <span className="text-white/30 text-xs">—</span>;
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border whitespace-nowrap ${FUNNEL_CLASS[s]}`}
+    >
+      {WAAS_FUNNEL_STAGE_LABELS[s]}
     </span>
   );
 }
@@ -363,6 +386,9 @@ export function TenantList({ initialTenants }: TenantListProps) {
                 </th>
                 <th className="px-4 py-3 text-left font-medium">Business</th>
                 <th className="px-4 py-3 text-left font-medium">Status</th>
+                <th className="px-4 py-3 text-left font-medium hidden sm:table-cell">
+                  Funnel
+                </th>
                 <th className="px-4 py-3 text-left font-medium hidden md:table-cell">
                   Domain
                 </th>
@@ -379,7 +405,7 @@ export function TenantList({ initialTenants }: TenantListProps) {
               {tenants.length === 0 && (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="py-12 text-center text-white/30 text-sm"
                   >
                     No tenants found.
@@ -419,6 +445,9 @@ export function TenantList({ initialTenants }: TenantListProps) {
                     </td>
                     <td className="px-4 py-3">
                       <StatusBadge status={tenant.status} />
+                    </td>
+                    <td className="px-4 py-3 hidden sm:table-cell">
+                      <FunnelBadge stage={tenant.funnel_stage} />
                     </td>
                     <td className="px-4 py-3 hidden md:table-cell">
                       <span className="text-white/50 text-xs truncate max-w-[160px] block">
