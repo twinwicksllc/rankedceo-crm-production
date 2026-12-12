@@ -13,7 +13,9 @@ import { generateInitialSiteFromTemplate } from "@/lib/waas/services/generate-in
 import { generateSeoDefaults } from "@/lib/waas/services/seo-defaults";
 import { sendTenantNotification } from "@/lib/waas/services/notifications";
 import { getPortalUrl } from "@/lib/waas/portal-url";
+import { verifyOnboardingProof } from "@/lib/waas/onboarding-proof";
 import {
+  ONBOARDING_SESSION_ERROR,
   getRawClient,
   updateTenantWithFallback,
   ensureLogosBucket,
@@ -30,8 +32,14 @@ import type { ActionResult } from "./_shared";
 export async function saveOnboardingStepTemplate(
   tenantId: string,
   data: OnboardingStepTemplateData,
+  /** The proof step 1 issued for this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult> {
   try {
+    // A tenant ID alone is not enough: needs the proof issued at step 1.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const supabase = getRawClient();
 
     let selectedTemplateSlug: string | null = data.selected_template_slug;
@@ -135,8 +143,15 @@ export async function saveOnboardingStep4(
   tenantId: string,
   data: OnboardingStep4Data,
   packageTier: WaasPackageTier = "standard",
+  /** The proof step 1 issued when it created this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult<OnboardingSubmitResult>> {
   try {
+    // A tenant ID alone is not enough: without the proof issued to this
+    // browser session at step 1, nothing is read, written or returned.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const supabase = getRawClient();
 
     const { data: tenant } = await supabase
@@ -196,7 +211,7 @@ export async function saveOnboardingStep4(
       return {
         success: false,
         error:
-          "We couldn't finish setting up your portal link. Your answers are saved, so please try again.",
+          "Your submission did not go through and your answers were not saved. Please try submitting again.",
       };
     }
     const reviewToken = tokenResult.data;
@@ -350,12 +365,19 @@ export async function saveOnboardingStep4(
         },
         dedupKey: `onboarding_submitted:${tenantId}`,
         dedupWindowHours: 24,
+        // SendGrid only, even if a Resend key is ever added.
+        onlyProvider: "sendgrid",
+        // Atomic claim: two submits in flight can never both send.
+        claimDedup: true,
       });
-      // "log_only" means no provider key is configured: nothing was sent.
-      // A dedup skip means this tenant already got the email in the last 24h.
+      // Delivered only when a real provider took it. A log-only "send" does
+      // not count. A dedup skip counts only because dedup now ignores log-only
+      // rows, so a skip means a real email already went out in the window. A
+      // lost claim means another submit is sending it right now: not confirmed
+      // here, so the page says it is on its way rather than "sent".
       const delivered =
         (result.sent && result.provider !== "log_only") ||
-        (result.skipped && !result.error);
+        (result.skipped && !result.claimLost && !result.error);
       emailSent = delivered;
       emailRecipient = delivered ? recipient : null;
       if (!delivered) {
@@ -386,8 +408,14 @@ export async function saveOnboardingStep4(
 export async function getLogoUploadPath(
   tenantId: string,
   fileName: string,
+  /** The proof step 1 issued for this tenant. */
+  onboardingProof?: string | null,
 ): Promise<ActionResult<{ uploadPath: string; publicUrl: string }>> {
   try {
+    // A tenant ID alone is not enough: needs the proof issued at step 1.
+    if (!verifyOnboardingProof(tenantId, onboardingProof)) {
+      return { success: false, error: ONBOARDING_SESSION_ERROR };
+    }
     const url = process.env.NEXT_PUBLIC_WAAS_SUPABASE_URL;
     if (!url) throw new Error("NEXT_PUBLIC_WAAS_SUPABASE_URL not set");
 

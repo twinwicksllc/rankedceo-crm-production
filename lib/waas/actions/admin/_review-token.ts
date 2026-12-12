@@ -80,7 +80,8 @@ export async function ensureClientReviewToken(
     }
 
     if (before.exists) {
-      // Only fill an empty token, so a concurrent writer is never overwritten.
+      // Only fill an empty token (NULL or ''), so a concurrent writer that
+      // stored a real token in the meantime is never overwritten.
       const { error } = await supabase
         .from(TABLE)
         .update({
@@ -88,7 +89,7 @@ export async function ensureClientReviewToken(
           updated_at: new Date().toISOString(),
         })
         .eq("tenant_id", tenantId)
-        .is("client_review_token", null);
+        .or("client_review_token.is.null,client_review_token.eq.");
       if (error) {
         console.error("[ensureClientReviewToken] update failed:", {
           tenantId,
