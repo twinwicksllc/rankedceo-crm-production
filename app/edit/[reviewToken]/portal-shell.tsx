@@ -218,15 +218,18 @@ export function PortalShell({
                 </span>
               )}
           </div>
-          {/* Logout button */}
-          <a
-            href="/api/auth/logout"
-            data-testid="logout"
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded transition-colors whitespace-nowrap"
-            title="Exit the portal"
-          >
-            Exit
-          </a>
+          {/* Logout: the route only accepts POST, so this is a form submit
+              (same pattern as the dashboard and audit logout buttons). */}
+          <form action="/api/auth/logout" method="post">
+            <button
+              type="submit"
+              data-testid="logout"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded transition-colors whitespace-nowrap"
+              title="Exit the portal"
+            >
+              Exit
+            </button>
+          </form>
         </div>
 
         {/* Tab nav row */}
