@@ -36,7 +36,7 @@ interface JourneyStep {
 // Derive journey steps from siteStatus
 // ---------------------------------------------------------------------------
 
-function buildJourneySteps(s: TenantPortalSiteStatus): JourneyStep[] {
+export function buildJourneySteps(s: TenantPortalSiteStatus): JourneyStep[] {
   const isLive = s.tenantStatus === "active" && s.approvalLocked;
   // A site approved before F3 counts as launched.
   const launched = Boolean(s.approvalAt) || isLive;
@@ -59,9 +59,16 @@ function buildJourneySteps(s: TenantPortalSiteStatus): JourneyStep[] {
     {
       key: "launch",
       label: "Launch",
-      state: launched ? "complete" : s.initialBuildCompletedAt ? "active" : "pending",
+      // While held the launch path is paused: neutral, never "ready".
+      state: launched
+        ? "complete"
+        : s.launchHeld
+          ? "pending"
+          : s.initialBuildCompletedAt
+            ? "active"
+            : "pending",
       date: s.approvalAt,
-      sla: "When you\u2019re ready",
+      sla: s.launchHeld ? "" : "When you\u2019re ready",
     },
     {
       key: "live",

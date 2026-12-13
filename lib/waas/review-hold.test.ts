@@ -1,11 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { buildJourneySteps } from "../../app/edit/[reviewToken]/status-strip";
+import type { TenantPortalSiteStatus } from "./actions/client-edit";
 import {
   clearReviewHold,
   getReviewHold,
   holdTenantForReview,
+  isLaunchBlocked,
   isLaunchPaused,
+  isMissingColumn,
   parseReviewHold,
   setReviewHold,
   HOLD_REASON_MAX,
@@ -37,15 +41,49 @@ describe("parseReviewHold / isLaunchPaused", () => {
   });
   it("reads a held row", () => {
     const h = parseReviewHold({ review_hold: true, review_hold_reason: "abuse?", review_hold_at: "2026-12-13T00:00:00Z", review_hold_by: "system" });
-    assert.deepEqual(h, { held: true, reason: "abuse?", heldAt: "2026-12-13T00:00:00Z", heldBy: "system" });
+    assert.deepEqual(h, { held: true, unknown: false, reason: "abuse?", heldAt: "2026-12-13T00:00:00Z", heldBy: "system" });
     assert.equal(isLaunchPaused(h), true);
   });
 });
 
+describe("isLaunchBlocked / isMissingColumn", () => {
+  it("blocks when held or unknown, passes only when clearly not held", () => {
+    assert.equal(isLaunchBlocked({ held: true, unknown: false }), true);
+    assert.equal(isLaunchBlocked({ held: false, unknown: true }), true);
+    assert.equal(isLaunchBlocked({ held: false, unknown: false }), false);
+    assert.equal(isLaunchBlocked(null), true);
+    // the portal display stays lenient on unknown
+    assert.equal(isLaunchPaused({ held: false }), false);
+  });
+  it("matches only the missing review_hold column", () => {
+    assert.equal(isMissingColumn("column tenants.review_hold does not exist"), true);
+    assert.equal(isMissingColumn("permission denied for table tenants"), false);
+    assert.equal(isMissingColumn("schema cache stale"), false);
+    assert.equal(isMissingColumn(undefined), false);
+  });
+});
+
 describe("getReviewHold", () => {
-  it("fails open when the column is missing or the query errors", async () => {
-    const { client } = fake({ error: { message: "column tenants.review_hold does not exist" } });
-    assert.equal((await getReviewHold(client, "t1")).held, false);
+  it("reads not held (and not unknown) when the column is missing", async () => {
+    for (const message of [
+      "column tenants.review_hold does not exist",
+      "Could not find the 'review_hold' column of 'tenants' in the schema cache",
+    ]) {
+      const { client } = fake({ error: { message } });
+      const h = await getReviewHold(client, "t1");
+      assert.equal(h.held, false);
+      assert.equal(h.unknown, false);
+    }
+  });
+  it("returns unknown for any other read error, and for a throw", async () => {
+    for (const message of ["connection reset", "permission denied for table tenants", "schema cache stale"]) {
+      const { client } = fake({ error: { message } });
+      const h = await getReviewHold(client, "t1");
+      assert.equal(h.held, false);
+      assert.equal(h.unknown, true);
+    }
+    const throwing = { from: () => { throw new Error("boom"); } } as never;
+    assert.equal((await getReviewHold(throwing, "t1")).unknown, true);
   });
   it("returns the stored hold", async () => {
     const { client } = fake({ data: { review_hold: true }, error: null });
@@ -99,6 +137,26 @@ describe("F3 wiring (source checks)", () => {
     const panel = read("app/edit/[reviewToken]/approval-panel.tsx");
     assert.doesNotMatch(panel, /PaymentGate|submitClientApproval/);
   });
+  it("deploySite refuses a held tenant, after the admin guard and before readiness", () => {
+    const src = read("lib/waas/actions/admin/deploy.ts");
+    const fn = src.slice(src.indexOf("export async function deploySite"));
+    const guard = fn.indexOf("adminGuard()");
+    const hold = fn.indexOf("getReviewHold(");
+    const ready = fn.indexOf("getDeployReadiness(");
+    assert.ok(guard >= 0 && guard < hold && hold < ready);
+    assert.match(fn, /isLaunchBlocked\(hold\)/);
+    assert.match(fn, /Release the hold before deploying/);
+  });
+  it("the admin Deploy button is disabled for held tenants", () => {
+    assert.match(read("app/admin/dashboard/[tenantId]/deploy-site-button.tsx"), /disabled=\{checking \|\| held\}/);
+    assert.match(read("app/admin/dashboard/[tenantId]/page.tsx"), /held=\{parseReviewHold\(tenant\)\.held\}/);
+  });
+  it("submitClientApproval fails closed through isLaunchBlocked", () => {
+    assert.match(read("lib/waas/actions/client-edit/approval.ts"), /isLaunchBlocked\(hold\)/);
+  });
+  it("the portal CTA no longer tells prospects to approve", () => {
+    assert.doesNotMatch(read("app/edit/[reviewToken]/portal-home.tsx"), /approve when/i);
+  });
   it("a held tenant sees the neutral card and cannot approve server-side", () => {
     const home = read("app/edit/[reviewToken]/portal-home.tsx");
     assert.match(home, /siteStatus\.launchHeld && <HeldLaunchCard/);
@@ -106,5 +164,34 @@ describe("F3 wiring (source checks)", () => {
     assert.match(approval, /getReviewHold/);
     // the prospect-facing card never exposes the admin reason
     assert.doesNotMatch(home, /review_hold_reason/);
+  });
+});
+
+const baseStatus: TenantPortalSiteStatus = {
+  tenantStatus: "pending_review",
+  variantLabel: "Design A",
+  templateSlug: "default",
+  liveSubdomain: null,
+  liveDomain: null,
+  approvalAt: null,
+  approvalLocked: false,
+  lastClientEdit: null,
+  initialBuildCompletedAt: "2026-12-12T00:00:00Z",
+  aiEnhancementStatus: null,
+  templateSlugDisplay: "default",
+  tenantCreatedAt: "2026-12-11T00:00:00Z",
+  launchHeld: false,
+};
+
+describe("status strip Launch step", () => {
+  const launch = (s: TenantPortalSiteStatus) => buildJourneySteps(s).find((x) => x.key === "launch")!;
+  it("is active with a prompt when the build is ready and not held", () => {
+    assert.equal(launch(baseStatus).state, "active");
+    assert.ok(launch(baseStatus).sla);
+  });
+  it("goes neutral with no prompt while held", () => {
+    const l = launch({ ...baseStatus, launchHeld: true });
+    assert.equal(l.state, "pending");
+    assert.equal(l.sla, "");
   });
 });

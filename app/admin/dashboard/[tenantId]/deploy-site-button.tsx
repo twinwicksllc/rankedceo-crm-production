@@ -15,9 +15,11 @@ import {
 interface Props {
   tenantId: string;
   businessName: string;
+  /** Internal review hold: deploy is disabled until the hold is released. */
+  held?: boolean;
 }
 
-export function DeploySiteButton({ tenantId, businessName }: Props) {
+export function DeploySiteButton({ tenantId, businessName, held = false }: Props) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -146,7 +148,9 @@ export function DeploySiteButton({ tenantId, businessName }: Props) {
   return (
     <button
       onClick={openConfirm}
-      disabled={checking}
+      disabled={checking || held}
+      title={held ? "On hold: release the hold before deploying" : undefined}
+      data-testid="deploy-site-button"
       className="flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white font-semibold text-sm transition-all shadow-lg shadow-emerald-500/25 hover:shadow-emerald-500/40 disabled:opacity-70 disabled:cursor-not-allowed"
     >
       {checking ? (

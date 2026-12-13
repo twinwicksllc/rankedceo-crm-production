@@ -1,4 +1,9 @@
 "use server";
+import {
+  getReviewHold,
+  HOLD_UNKNOWN_MESSAGE,
+  isLaunchBlocked,
+} from "@/lib/waas/review-hold";
 import { revalidatePath } from "next/cache";
 import { assignMissingIds } from "@/lib/waas/sections/section-ids";
 import type { SectionConfig } from "@/lib/waas/templates/types";
@@ -79,6 +84,17 @@ export async function deploySite(
   if (denied) return denied;
   try {
     const supabase = getAdminClient();
+    // A held tenant's launch path is paused, deploy included: release the hold
+    // first. Fails closed when the hold can't be read.
+    const hold = await getReviewHold(supabase, tenantId);
+    if (isLaunchBlocked(hold)) {
+      return {
+        success: false,
+        error: hold.held
+          ? "This tenant is on hold. Release the hold before deploying."
+          : HOLD_UNKNOWN_MESSAGE,
+      };
+    }
     const readiness = await getDeployReadiness(tenantId);
     if (!readiness.success || !readiness.data)
       return {

@@ -386,8 +386,8 @@ function SiteReadyCTA({
         </p>
       )}
       <p className="text-xs text-slate-400 mt-3 mb-5 max-w-xs">
-        Start editing your content, or review your site as-is and approve when
-        you&apos;re happy.
+        Start editing your content, or preview your free starter build as-is.
+        When you&apos;re ready, we&apos;ll polish and launch it.
       </p>
       <button
         type="button"

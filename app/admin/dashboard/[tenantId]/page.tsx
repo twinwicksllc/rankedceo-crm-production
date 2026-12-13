@@ -128,6 +128,7 @@ export default async function TenantDetailPage({
             businessName={
               brand?.business_name ?? tenant.legal_name ?? "this business"
             }
+            held={parseReviewHold(tenant).held}
           />
         )}
         {tenant.status === "active" && (

@@ -21,6 +21,13 @@ export const HOLD_REASON_MAX = 500;
 
 export interface ReviewHoldState {
   held: boolean;
+  /**
+   * True when the hold could not be read for a reason other than the
+   * pre-migration missing column (outage, permissions, ...). Display code may
+   * treat this as not held; launch-time callers must fail closed (see
+   * isLaunchBlocked).
+   */
+  unknown: boolean;
   reason: string | null;
   heldAt: string | null;
   heldBy: string | null;
@@ -28,6 +35,7 @@ export interface ReviewHoldState {
 
 export const NOT_HELD: ReviewHoldState = {
   held: false,
+  unknown: false,
   reason: null,
   heldAt: null,
   heldBy: null,
@@ -44,25 +52,43 @@ export function parseReviewHold(row: unknown): ReviewHoldState {
   if (r.review_hold !== true) return NOT_HELD;
   return {
     held: true,
+    unknown: false,
     reason: typeof r.review_hold_reason === "string" ? r.review_hold_reason : null,
     heldAt: typeof r.review_hold_at === "string" ? r.review_hold_at : null,
     heldBy: typeof r.review_hold_by === "string" ? r.review_hold_by : null,
   };
 }
 
-/** True when the launch path (checkout / launch button) must be paused. */
+/** True when the hold is set: what the portal shows. Lenient on unknown. */
 export function isLaunchPaused(s: Pick<ReviewHoldState, "held"> | null | undefined): boolean {
   return Boolean(s?.held);
 }
 
-function isMissingColumn(message: string | undefined): boolean {
-  return /review_hold|column .* does not exist|schema cache/i.test(message ?? "");
+/**
+ * Launch-time decision (checkout, approval, deploy): blocked when held OR when
+ * the hold could not be read. Fail closed on unknown, never open.
+ */
+export function isLaunchBlocked(
+  s: Pick<ReviewHoldState, "held" | "unknown"> | null | undefined,
+): boolean {
+  return !s || s.held || s.unknown;
+}
+
+export const HOLD_UNKNOWN_MESSAGE =
+  "We couldn't confirm the review hold just now. Please try again in a moment.";
+
+/** Only the pre-migration "column is not there yet" case; not any other error. */
+export function isMissingColumn(message: string | undefined): boolean {
+  const m = message ?? "";
+  return /review_hold/i.test(m) && /does not exist|could not find|schema cache/i.test(m);
 }
 
 /**
- * Read a tenant's hold state. Fails open on a missing column (pre-migration)
- * or any error: a read problem must never lock out a real customer. F4 should
- * additionally call this server-side before creating a checkout session.
+ * Read a tenant's hold state. A missing column (pre-migration) reads as not
+ * held. Any other read error returns { held: false, unknown: true }: display
+ * stays lenient, but launch-time callers must use isLaunchBlocked so an outage
+ * can never let a held tenant through. F4 must call this server-side before
+ * creating a checkout session.
  */
 export async function getReviewHold(
   client: SupabaseClient,
@@ -75,15 +101,14 @@ export async function getReviewHold(
       .eq("id", tenantId)
       .maybeSingle();
     if (error) {
-      if (!isMissingColumn(error.message)) {
-        console.warn(`[WaaS] review hold read failed: ${error.message}`);
-      }
-      return NOT_HELD;
+      if (isMissingColumn(error.message)) return NOT_HELD;
+      console.warn(`[WaaS] review hold read failed: ${error.message}`);
+      return { ...NOT_HELD, unknown: true };
     }
     return parseReviewHold(data);
   } catch (e) {
     console.warn("[WaaS] review hold read threw:", e);
-    return NOT_HELD;
+    return { ...NOT_HELD, unknown: true };
   }
 }
 
