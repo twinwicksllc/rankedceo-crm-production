@@ -2,15 +2,15 @@
 // app/edit/[reviewToken]/status-strip.tsx
 //
 // Client portal status strip + SLA timeline.
-// Shows the 5 stages of the Audit → WaaS → Live journey as a horizontal
-// progress stepper with completion dates and SLA estimates for pending steps.
+// Shows the stages of the Audit → free starter build → launch journey as a
+// horizontal progress stepper. F3: there is no review or approval step in front
+// of the prospect (review is an internal queue).
 //
 // Stages:
-//   1. Signed Up        — always complete
-//   2. Site Built       — initialBuildCompletedAt not null
-//   3. Sent for Review  — tenantStatus = 'pending_review' | 'active'
-//   4. Approved         — approvalAt not null
-//   5. Live             — tenantStatus = 'active' && approvalLocked
+//   1. Signed Up           — always complete
+//   2. Free Starter Build  — initialBuildCompletedAt not null
+//   3. Launch              — active once the build is ready; complete once launched
+//   4. Live                — tenantStatus = 'active' && approvalLocked
 //
 // Usage: <StatusStrip siteStatus={siteStatus} />
 // (Server component safe — no client state)
@@ -36,10 +36,10 @@ interface JourneyStep {
 // Derive journey steps from siteStatus
 // ---------------------------------------------------------------------------
 
-function buildJourneySteps(s: TenantPortalSiteStatus): JourneyStep[] {
-  const isReview =
-    s.tenantStatus === "pending_review" || s.tenantStatus === "active";
+export function buildJourneySteps(s: TenantPortalSiteStatus): JourneyStep[] {
   const isLive = s.tenantStatus === "active" && s.approvalLocked;
+  // A site approved before F3 counts as launched.
+  const launched = Boolean(s.approvalAt) || isLive;
 
   return [
     {
@@ -51,35 +51,31 @@ function buildJourneySteps(s: TenantPortalSiteStatus): JourneyStep[] {
     },
     {
       key: "built",
-      label: "Site Built",
+      label: "Free Starter Build",
       state: s.initialBuildCompletedAt ? "complete" : "active",
       date: s.initialBuildCompletedAt,
       sla: "~2 min",
     },
     {
-      key: "review",
-      label: "Team Check",
-      state: isReview
+      key: "launch",
+      label: "Launch",
+      // While held the launch path is paused: neutral, never "ready".
+      state: launched
         ? "complete"
-        : s.initialBuildCompletedAt
-          ? "active"
-          : "pending",
-      date: null, // no dedicated column — infer from context
-      sla: "",
-    },
-    {
-      key: "approved",
-      label: "Approved",
-      state: s.approvalAt ? "complete" : isReview ? "active" : "pending",
+        : s.launchHeld
+          ? "pending"
+          : s.initialBuildCompletedAt
+            ? "active"
+            : "pending",
       date: s.approvalAt,
-      sla: "When you\u2019re ready",
+      sla: s.launchHeld ? "" : "When you\u2019re ready",
     },
     {
       key: "live",
       label: "Live",
-      state: isLive ? "complete" : s.approvalAt ? "active" : "pending",
-      date: null, // no dedicated column; infer from approvalAt + offset
-      sla: "~15 min",
+      state: isLive ? "complete" : launched ? "active" : "pending",
+      date: null, // no dedicated column
+      sla: "",
     },
   ];
 }
@@ -288,8 +284,8 @@ export function StatusStrip({ siteStatus }: StatusStripProps) {
               Next step: {steps[activeIndex + 1]?.label}
             </span>
             {" — "}
-            {steps[activeIndex + 1]?.key === "approved"
-              ? "Ready when you are. Review your site and click Approve when happy."
+            {steps[activeIndex + 1]?.key === "launch"
+              ? "Ready when you are. Preview your free starter build any time."
               : `Estimated ${steps[activeIndex + 1]?.sla} after previous step completes.`}
           </p>
         </div>

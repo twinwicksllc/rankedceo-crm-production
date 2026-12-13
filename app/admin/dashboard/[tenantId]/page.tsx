@@ -14,6 +14,8 @@ import {
 } from "@/lib/waas/actions/admin";
 import { ensureClientReviewToken } from "@/lib/waas/actions/admin/_review-token";
 import { DeploySiteButton } from "./deploy-site-button";
+import { ReviewHoldControl } from "./review-hold-control";
+import { parseReviewHold } from "@/lib/waas/review-hold";
 import { DomainStatusManager } from "./domain-status-manager";
 import { PreviewTab } from "./preview-tab";
 import { SiteSettingsForm } from "./site-settings-form";
@@ -126,6 +128,7 @@ export default async function TenantDetailPage({
             businessName={
               brand?.business_name ?? tenant.legal_name ?? "this business"
             }
+            held={parseReviewHold(tenant).held}
           />
         )}
         {tenant.status === "active" && (
@@ -135,6 +138,20 @@ export default async function TenantDetailPage({
           </div>
         )}
       </div>
+
+      {/* Internal review hold (F3). Shows as not held until migration 038 is applied. */}
+      {(() => {
+        const hold = parseReviewHold(tenant);
+        return (
+          <ReviewHoldControl
+            tenantId={tenant.id}
+            held={hold.held}
+            reason={hold.reason}
+            heldAt={hold.heldAt}
+            heldBy={hold.heldBy}
+          />
+        );
+      })()}
 
       {/* Launch Readiness Health Bar */}
       <div className="mb-8 rounded-xl bg-white/5 border border-white/10 px-5 py-4">

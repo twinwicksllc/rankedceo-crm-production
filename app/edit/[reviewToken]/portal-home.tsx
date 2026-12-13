@@ -20,6 +20,7 @@
 // PR #96 (GitHub #97) — site-build lifecycle states + AI enhancement banner
 // =============================================================================
 
+import { HOLD_NEUTRAL_MESSAGE } from "@/lib/waas/review-hold";
 import { useState } from "react";
 import { copyTextToClipboard } from "@/lib/waas/clipboard";
 import { formatEditPath } from "@/lib/waas/client-edit/format-path";
@@ -385,8 +386,8 @@ function SiteReadyCTA({
         </p>
       )}
       <p className="text-xs text-slate-400 mt-3 mb-5 max-w-xs">
-        Start editing your content, or review your site as-is and approve when
-        you&apos;re happy.
+        Start editing your content, or preview your free starter build as-is.
+        When you&apos;re ready, we&apos;ll polish and launch it.
       </p>
       <button
         type="button"
@@ -520,6 +521,25 @@ export function PendingReviewCard({ businessName }: { businessName: string }) {
 }
 
 // ---------------------------------------------------------------------------
+// Launch paused (internal review hold, F3). Neutral on purpose: no reason, no
+// mention of review. It takes the place of the launch offer while a tenant is held.
+// ---------------------------------------------------------------------------
+
+export function HeldLaunchCard() {
+  return (
+    <div
+      data-testid="portal-launch-held"
+      className="mb-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+    >
+      <h2 className="text-base font-semibold text-slate-900">
+        We&apos;ll be in touch
+      </h2>
+      <p className="mt-1 text-sm text-slate-500">{HOLD_NEUTRAL_MESSAGE}</p>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Main component
 // ---------------------------------------------------------------------------
 
@@ -579,6 +599,7 @@ export function PortalHome({
     return (
       <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50">
         <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+          {siteStatus.launchHeld && <HeldLaunchCard />}
           <PendingReviewCard businessName={businessName} />
         </div>
       </div>
@@ -597,6 +618,8 @@ export function PortalHome({
             website.
           </p>
         </div>
+
+        {siteStatus.launchHeld && <HeldLaunchCard />}
 
         {/* ── Status strip / SLA timeline ── always shown */}
         <StatusStrip siteStatus={siteStatus} />

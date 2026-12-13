@@ -15,3 +15,4 @@ export * from "./client-review";
 export * from "./domains";
 export * from "./stats";
 export * from "./leads";
+export * from "./review-hold";

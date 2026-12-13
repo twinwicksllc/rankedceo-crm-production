@@ -60,7 +60,6 @@ interface PortalShellProps {
   layoutSections?: LayoutTabSection[] | null;
   billingStatus?: TenantBillingStatus | null;
   checkoutSuccess?: boolean;
-  autoOpenApproval?: boolean; // Task 8: auto-open approval panel after Stripe checkout
   auditHistory?: TenantAuditHistoryItem[];
   leads?: TenantLeadItem[];
   leadsError?: string | null;
@@ -95,7 +94,6 @@ export function PortalShell({
   activeTab,
   billingStatus,
   checkoutSuccess,
-  autoOpenApproval,
   auditHistory,
   leads,
   leadsError,
@@ -313,8 +311,6 @@ export function PortalShell({
               session={session}
               initialFields={editorProps.initialFields}
               initialHistoryOpen={historyOpenOnMount}
-              isPaid={billingStatus?.hasActiveSubscription ?? true}
-              autoOpenApproval={autoOpenApproval}
             />
           </div>
         )}
