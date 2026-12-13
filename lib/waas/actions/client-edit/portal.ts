@@ -1,6 +1,7 @@
 "use server";
 
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
+import { getReviewHold } from "@/lib/waas/review-hold";
 import { getAdminClient } from "./_shared";
 import type { ActionResult, EditType } from "./_shared";
 import {
@@ -37,6 +38,9 @@ export interface TenantPortalSiteStatus {
   aiEnhancementStatus: "in_progress" | "completed" | "failed" | null; // Tier 2 state
   templateSlugDisplay: string | null; // slug for human display
   tenantCreatedAt: string | null; // when tenant record was created
+  // Internal review hold (migration 038): true pauses the launch path. The
+  // reason is admin-only and is never sent to the client.
+  launchHeld: boolean;
 }
 
 export interface TenantPortalRecentEdit {
@@ -267,6 +271,7 @@ export async function getTenantPortalData(
           aiEnhancementStatus,
           templateSlugDisplay: clientSelectedSlug ?? selectedTemplateSlug,
           tenantCreatedAt: tenant?.created_at ?? null,
+          launchHeld: (await getReviewHold(supabase, tenantId)).held,
         },
         recentEdits,
         aiRewriteCount,

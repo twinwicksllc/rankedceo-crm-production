@@ -52,8 +52,6 @@ interface EditorShellProps {
   session: EditorSessionProps;
   initialFields: EditableField[];
   initialHistoryOpen?: boolean; // Phase 6.1: set true when navigating from History tab
-  isPaid?: boolean; // Task 8: gate Approve & Publish behind payment (default true)
-  autoOpenApproval?: boolean; // Task 8: auto-open approval panel after Stripe checkout
 }
 
 // ---------------------------------------------------------------------------
@@ -64,8 +62,6 @@ export function EditorShell({
   session,
   initialFields,
   initialHistoryOpen = false,
-  isPaid = true,
-  autoOpenApproval = false,
 }: EditorShellProps) {
   const [fields, setFields] = useState<EditableField[]>(initialFields);
   const [activeField, setActiveF] = useState<EditableField | null>(null);
@@ -74,7 +70,7 @@ export function EditorShell({
     text: string;
   } | null>(null);
   const [previewVersion, setPV] = useState(0);
-  const [showApproval, setSA] = useState(autoOpenApproval);
+  const [showApproval, setSA] = useState(false);
   const [showHistory, setShowHistory] = useState(initialHistoryOpen);
   const [isSaving, startSave] = useTransition();
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -411,15 +407,9 @@ export function EditorShell({
             </svg>
           </button>
 
-          {session.permissions.canApprove && (
-            <button
-              type="button"
-              onClick={() => setSA(true)}
-              className="inline-flex h-9 items-center rounded-md bg-emerald-600 px-4 text-sm font-medium text-white hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-1"
-            >
-              Approve &amp; Publish
-            </button>
-          )}
+          {/* F3: no "Approve & Publish" for the prospect. Review is an internal
+              queue; launch is offered from the portal home. Undo stays for
+              sites that were approved before this change. */}
           {session.permissions.canUnaprove && (
             <button
               type="button"
@@ -488,18 +478,10 @@ export function EditorShell({
       {showApproval && (
         <ApprovalPanel
           session={session}
-          isPaid={isPaid}
           onClose={() => setSA(false)}
-          onCompleted={(kind) => {
+          onCompleted={() => {
             setSA(false);
-            showToast(
-              "success",
-              kind === "approved"
-                ? "Approved! Our team will deploy shortly."
-                : kind === "revoked"
-                  ? "Approval revoked — keep editing."
-                  : "Done.",
-            );
+            showToast("success", "Approval revoked — keep editing.");
             setTimeout(() => window.location.reload(), 1200);
           }}
         />

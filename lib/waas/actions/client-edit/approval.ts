@@ -5,6 +5,7 @@ import {
   resolveClientEditSession,
   hashReviewToken,
 } from "@/lib/waas/client-edit/edit-session";
+import { getReviewHold, HOLD_NEUTRAL_MESSAGE } from "@/lib/waas/review-hold";
 import { getAdminClient } from "./_shared";
 import type { ActionResult } from "./_shared";
 
@@ -53,6 +54,11 @@ export async function submitClientApproval(
       };
     }
     return { success: false, error: "Approval is not available at this time." };
+  }
+
+  // F3: a held tenant's launch path is paused. Neutral message, no reason.
+  if ((await getReviewHold(getAdminClient(), session.tenantId)).held) {
+    return { success: false, error: HOLD_NEUTRAL_MESSAGE };
   }
 
   const tokenHash = hashReviewToken(reviewToken);

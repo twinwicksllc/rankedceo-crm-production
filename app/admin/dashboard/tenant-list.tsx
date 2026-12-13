@@ -445,6 +445,14 @@ export function TenantList({ initialTenants }: TenantListProps) {
                     </td>
                     <td className="px-4 py-3">
                       <StatusBadge status={tenant.status} />
+                      {tenant.review_hold === true && (
+                        <span
+                          data-testid="hold-badge"
+                          className="ml-1.5 rounded-full bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                        >
+                          Held
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 hidden sm:table-cell">
                       <FunnelBadge stage={tenant.funnel_stage} />

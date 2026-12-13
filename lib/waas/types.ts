@@ -115,6 +115,11 @@ export interface WaasTenant {
   // Funnel fields (migration 037); absent until the migration is applied
   funnel_stage?: WaasFunnelStage | null;
   funnel_stage_updated_at?: string | null;
+  // Internal review hold (migration 038). Absent until the migration is applied.
+  review_hold?: boolean | null;
+  review_hold_reason?: string | null;
+  review_hold_at?: string | null;
+  review_hold_by?: string | null;
   launch_paid_at?: string | null;
   launch_checkout_session_id?: string | null;
   created_at: string;

@@ -59,3 +59,15 @@ export async function adminGuard(
   if (await isCurrentUserPlatformAdmin(deps)) return null;
   return { success: false, error: ADMIN_REQUIRED_ERROR };
 }
+
+/** Signed-in user's id for audit fields (e.g. who placed a hold); "admin" if unknown. */
+export async function currentAdminUserId(
+  deps: Pick<AdminGuardDeps, "getSession"> = { getSession: defaultSession },
+): Promise<string> {
+  try {
+    const { user } = await deps.getSession();
+    return (user as { id?: string } | null)?.id ?? "admin";
+  } catch {
+    return "admin";
+  }
+}

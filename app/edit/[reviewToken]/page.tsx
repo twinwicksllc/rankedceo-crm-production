@@ -127,7 +127,6 @@ export default async function ClientEditorPage({
   const resolvedSearchParams = await searchParams;
   const requestedTab = resolvedSearchParams?.tab ?? "overview";
   const checkoutSuccess = resolvedSearchParams?.checkout === "success";
-  const autoOpenApproval = resolvedSearchParams?.approve === "1";
 
   const result = await resolveClientEditSession(reviewToken);
   if (!result.ok) {
@@ -264,7 +263,6 @@ export default async function ClientEditorPage({
       billingStatus={
         billingResult.success ? (billingResult.data ?? null) : null
       }
-      autoOpenApproval={autoOpenApproval}
       editorProps={{ initialFields: editableFields }}
     />
   );
