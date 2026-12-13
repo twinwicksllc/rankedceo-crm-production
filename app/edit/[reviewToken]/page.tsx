@@ -17,6 +17,7 @@
 
 import { notFound } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
+import { loadLaunchState, type LaunchState } from "@/lib/waas/launch-state";
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
 import type { ClientEditSession } from "@/lib/waas/client-edit/edit-session";
 import { buildEditableFields } from "@/lib/waas/client-edit/editable-fields";
@@ -73,6 +74,17 @@ async function loadSelectedVariantSections(
  * not be read (missing env, failed query, no variant), so the Layout tab never
  * edits against an empty snapshot.
  */
+// Funnel stage + hold for the Billing tab's launch card. Null on any problem.
+async function loadBillingLaunchState(tenantId: string): Promise<LaunchState | null> {
+  const url = process.env.NEXT_PUBLIC_WAAS_SUPABASE_URL;
+  const key = process.env.WAAS_SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return null;
+  const supabase = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  return loadLaunchState(supabase, tenantId);
+}
+
 async function loadLayoutSections(
   tenantId: string,
   variantIndex: number | null,
@@ -150,12 +162,16 @@ export default async function ClientEditorPage({
   // Tab: billing — load billing status and render BillingTab
   // ------------------------------------------------------------------
   if (tab === "billing") {
-    const billingResult = await getTenantBillingStatus(session.tenantId);
+    const [billingResult, launchState] = await Promise.all([
+      getTenantBillingStatus(session.tenantId),
+      loadBillingLaunchState(session.tenantId),
+    ]);
 
     return (
       <PortalShell
         session={sessionShape}
         portalData={null}
+        launchState={launchState}
         activeTab="billing"
         billingStatus={
           billingResult.success ? (billingResult.data ?? null) : null

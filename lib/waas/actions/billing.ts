@@ -12,6 +12,8 @@
 //   createCheckoutSession        — creates a Stripe Checkout session to subscribe
 //   getTenantBillingStatus       — reads plan tier + Stripe IDs for a tenant
 //   adminUpdateTenantPlan        — admin override: set plan_interval + tier
+//   createLaunchCheckoutSession  — one-time "Launch my site" payment (F4)
+//   getLaunchOffer               — launch amount, read from Stripe (F4)
 // =============================================================================
 
 import { createClient } from "@supabase/supabase-js";
@@ -22,6 +24,15 @@ import {
   WAAS_PLAN_DISPLAY,
   type WaasPlanDisplay,
 } from "@/lib/waas/billing-config";
+import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
+import { getPortalUrl } from "@/lib/waas/portal-url";
+import { LAUNCH_PRICE_ENV } from "@/lib/waas/launch";
+import {
+  readLaunchOffer,
+  startLaunchCheckout,
+  type LaunchOffer,
+  type LaunchStripe,
+} from "@/lib/waas/launch-checkout";
 
 // ---------------------------------------------------------------------------
 // Stripe client (shared STRIPE_SECRET_KEY, same account as CRM billing)
@@ -380,4 +391,51 @@ export async function adminUpdateTenantPlan(
         err instanceof Error ? err.message : "Failed to update tenant plan",
     };
   }
+}
+
+// ---------------------------------------------------------------------------
+// F4: one-time "Launch my site" payment
+//
+// Authorized by the portal review token (the same proof the rest of the portal
+// uses), never by a client-supplied tenant id. The amount is never in code: it
+// is the Stripe Price named by WAAS_STRIPE_PRICE_LAUNCH. A held tenant, or one
+// whose hold can't be read, cannot start checkout.
+// ---------------------------------------------------------------------------
+
+// Not exported: "use server" files may only export async functions.
+const launchStripe = () => getStripe() as unknown as LaunchStripe;
+
+export async function createLaunchCheckoutSession(args: {
+  reviewToken: string;
+}): Promise<ActionResult<{ url: string }>> {
+  const sessionResult = await resolveClientEditSession(args.reviewToken);
+  if (!sessionResult.ok) return { success: false, error: sessionResult.message };
+
+  const portal = getPortalUrl(args.reviewToken, "overview");
+  const res = await startLaunchCheckout(
+    {
+      client: getAdminClient(),
+      stripe: launchStripe,
+      priceId: process.env[LAUNCH_PRICE_ENV],
+      returnUrls: portal
+        ? { success: `${portal}&launch=success`, cancel: `${portal}&launch=cancelled` }
+        : null,
+    },
+    sessionResult.session.tenantId,
+  );
+  return res.ok
+    ? { success: true, data: { url: res.url } }
+    : { success: false, error: res.error };
+}
+
+export async function getLaunchOffer(args: {
+  reviewToken: string;
+}): Promise<ActionResult<LaunchOffer>> {
+  const sessionResult = await resolveClientEditSession(args.reviewToken);
+  if (!sessionResult.ok) return { success: false, error: sessionResult.message };
+  const offer = await readLaunchOffer({
+    priceId: process.env[LAUNCH_PRICE_ENV],
+    stripe: launchStripe,
+  });
+  return { success: true, data: offer };
 }

@@ -19,7 +19,8 @@ import {
   type TenantBillingStatus,
 } from "@/lib/waas/actions/billing";
 import { WAAS_PLAN_DISPLAY } from "@/lib/waas/billing-config";
-import type { WaasPackageTier } from "@/lib/waas/types";
+import { LaunchCard } from "./launch-card";
+import type { WaasFunnelStage, WaasPackageTier } from "@/lib/waas/types";
 
 // ---------------------------------------------------------------------------
 // Props
@@ -31,6 +32,9 @@ interface BillingTabProps {
   billingStatus: TenantBillingStatus | null;
   /** Present when returning from Stripe Checkout (?checkout=success) */
   checkoutSuccess?: boolean;
+  /** F4: launch card state, from the portal data. */
+  funnelStage?: WaasFunnelStage | null;
+  launchHeld?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -513,6 +517,8 @@ export function BillingTab({
   reviewToken,
   billingStatus,
   checkoutSuccess,
+  funnelStage = null,
+  launchHeld = false,
 }: BillingTabProps) {
   const showPaymentFailure =
     billingStatus?.stripeSubscriptionId &&
@@ -531,6 +537,13 @@ export function BillingTab({
             Manage your subscription, view invoices, or upgrade your plan.
           </p>
         </div>
+
+        {/* F4: one-time launch payment */}
+        <LaunchCard
+          reviewToken={reviewToken}
+          funnelStage={funnelStage}
+          held={launchHeld}
+        />
 
         {/* Post-checkout success banner */}
         {checkoutSuccess && billingStatus && (

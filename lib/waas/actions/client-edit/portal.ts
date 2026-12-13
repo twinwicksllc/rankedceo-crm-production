@@ -2,6 +2,8 @@
 
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
 import { getReviewHold } from "@/lib/waas/review-hold";
+import { getFunnelStage } from "@/lib/waas/funnel";
+import type { WaasFunnelStage } from "@/lib/waas/types";
 import { getAdminClient } from "./_shared";
 import type { ActionResult, EditType } from "./_shared";
 import {
@@ -41,6 +43,10 @@ export interface TenantPortalSiteStatus {
   // Internal review hold (migration 038): true pauses the launch path. The
   // reason is admin-only and is never sent to the client.
   launchHeld: boolean;
+  // Funnel stage (migration 037): what the launch card shows. 'paid_in_polish_queue'
+  // is set only by the payment webhook, so "payment received" is never shown on
+  // the browser return alone. Null before the stage exists.
+  funnelStage: WaasFunnelStage | null;
 }
 
 export interface TenantPortalRecentEdit {
@@ -272,6 +278,7 @@ export async function getTenantPortalData(
           templateSlugDisplay: clientSelectedSlug ?? selectedTemplateSlug,
           tenantCreatedAt: tenant?.created_at ?? null,
           launchHeld: (await getReviewHold(supabase, tenantId)).held,
+          funnelStage: await getFunnelStage(supabase, tenantId),
         },
         recentEdits,
         aiRewriteCount,

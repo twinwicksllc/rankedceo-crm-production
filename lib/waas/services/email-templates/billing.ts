@@ -1,6 +1,7 @@
 // lib/waas/services/email-templates/billing.ts
 
 import { wrapLayout } from "./layout";
+import { escapeHtml } from "./leads";
 import type { NotificationTemplateData } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -60,6 +61,59 @@ export function subscriptionActivated(data: NotificationTemplateData): {
       content,
       `Your ${planLabel} plan is active — all features are now unlocked.`,
     ),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Template: launch_payment_received  (F4)
+// Honest copy: payment is confirmed and the site is queued for our team. No
+// delivery date, no promise of a follow-up email, no amount (Stripe's receipt
+// carries the amount).
+// ---------------------------------------------------------------------------
+
+export function launchPaymentReceived(data: NotificationTemplateData): {
+  subject: string;
+  html: string;
+} {
+  // businessName is customer-typed: escape it for the HTML, and collapse CR/LF and
+  // other control characters in the subject (a mail header), as the onboarding
+  // template does.
+  const name = escapeHtml(data.businessName ?? "your business");
+  const portalUrl = escapeHtml(data.portalUrl ?? "#");
+  const subjectName =
+    (data.businessName ?? "")
+      .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim() || "your website";
+
+  const subject = `We received your payment for ${subjectName}`;
+
+  const content = `
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0f172a;">
+      Payment received ✅
+    </h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#475569;line-height:1.6;">
+      Thank you. We received your payment to launch <strong>${name}</strong>.
+      Your free starter build is now in our team's polish queue. Stripe sends
+      your receipt separately.
+    </p>
+
+    <p style="margin:0 0 8px;font-size:13px;color:#475569;line-height:1.6;">
+      You can check on your site and preview it any time from your portal.
+    </p>
+
+    <div style="margin-top:16px;text-align:center;">
+      <a href="${portalUrl}"
+         style="display:inline-block;background:#2563eb;color:#ffffff;font-size:14px;font-weight:600;
+                text-decoration:none;padding:12px 28px;border-radius:8px;">
+        Open your portal →
+      </a>
+    </div>
+  `;
+
+  return {
+    subject,
+    html: wrapLayout(content, `We received your payment for ${name}.`),
   };
 }
 

@@ -42,6 +42,7 @@ export type NotificationType =
   // Phase 8.3 — billing lifecycle
   | "subscription_activated" // Tenant: payment confirmed, plan is active
   | "payment_failed" // Tenant: payment failed, action required
+  | "launch_payment_received" // Tenant: one-time launch payment confirmed (F4)
   | "plan_changed" // Tenant: plan upgraded or downgraded
   // Task 4 — abandonment emails
   | "audit_abandoned_stage_1" // 1h: gentle reminder, show top opportunity

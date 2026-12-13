@@ -133,3 +133,24 @@ export async function advanceFunnelStage(
   }
   return { ok: true, changed: (data?.length ?? 0) > 0, stage: to };
 }
+
+/**
+ * Read a tenant's funnel stage. Null when the tenant has no stage yet, the column
+ * is missing (before migration 037), or the read fails: a display read must never throw.
+ */
+export async function getFunnelStage(
+  client: SupabaseClient,
+  tenantId: string,
+): Promise<WaasFunnelStage | null> {
+  try {
+    const { data, error } = await client
+      .from("tenants")
+      .select("funnel_stage")
+      .eq("id", tenantId)
+      .maybeSingle();
+    if (error) return null;
+    return parseFunnelStage((data as { funnel_stage?: unknown } | null)?.funnel_stage);
+  } catch {
+    return null;
+  }
+}
