@@ -9,7 +9,8 @@ import {
   LAUNCH_PRICE_ENV,
   parseLaunchSession,
 } from "./launch";
-import { applyLaunchPayment } from "./launch-payment";
+import { applyLaunchPayment, launchOutcomeNeedsRetry } from "./launch-payment";
+import { loadLaunchState } from "./launch-state";
 import { readLaunchOffer, startLaunchCheckout, type LaunchStripe } from "./launch-checkout";
 import { renderEmailTemplate } from "./services/email-templates";
 
@@ -404,5 +405,93 @@ describe("F4 wiring", () => {
     const text = `${subject} ${html}`;
     assert.match(text, /payment/i);
     assert.doesNotMatch(text, /\$\s?\d|within|hours|days|business day|we'll email|we will email/i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review fixes: retry on error, escaped email, Billing-tab launch state
+// ---------------------------------------------------------------------------
+
+describe("webhook retry policy", () => {
+  it("only an unrecorded payment (error) asks Stripe to retry", () => {
+    assert.equal(launchOutcomeNeedsRetry({ outcome: "error", tenantId: "t", error: "db" }), true);
+    for (const o of [
+      { outcome: "applied", tenantId: "t" },
+      { outcome: "replay", tenantId: "t" },
+      { outcome: "duplicate_payment", tenantId: "t", existingSessionId: "cs" },
+      { outcome: "ignored", reason: "unpaid" },
+    ] as const) {
+      assert.equal(launchOutcomeNeedsRetry(o), false, o.outcome);
+    }
+  });
+  it("a database failure while recording yields the error outcome (so a 5xx)", async () => {
+    const client = {
+      from: () => ({
+        update: () => ({
+          eq() { return this; },
+          or() { return this; },
+          select: () => Promise.resolve({ data: null, error: { message: "connection reset" } }),
+        }),
+      }),
+    } as never;
+    const r = await applyLaunchPayment(client, paid("cs_1", "t1"));
+    assert.equal(launchOutcomeNeedsRetry(r), true);
+  });
+  it("the route answers 5xx for the retry outcome on both launch events, and a throw on a paid launch retries", () => {
+    const src = read("app/api/waas/webhooks/stripe/route.ts");
+    assert.match(src, /launch === "retry"\) return LAUNCH_RETRY_RESPONSE\(\)/);
+    assert.match(src, /async_payment_succeeded[\s\S]*?=== "retry"[\s\S]*?LAUNCH_RETRY_RESPONSE\(\)/);
+    assert.match(src, /status: 500/);
+    assert.match(src, /\? "retry"/);
+  });
+});
+
+describe("launch payment email escaping", () => {
+  const hostile = 'Evil <script>alert(1)</script> & "Co"\r\nBcc: x@y.z';
+  const out = renderEmailTemplate("launch_payment_received", { businessName: hostile, portalUrl: 'https://x.example/"><img src=x>' });
+  it("escapes the business name and portal link in the HTML", () => {
+    assert.doesNotMatch(out.html, /<script>|<img src=x>/);
+    assert.match(out.html, /&lt;script&gt;/);
+    assert.match(out.html, /&amp; &quot;Co&quot;/);
+  });
+  it("strips control characters from the subject so it cannot inject a header", () => {
+    assert.doesNotMatch(out.subject, /[\r\n\u0000-\u001f]/);
+    assert.match(out.subject, /^We received your payment for Evil/);
+  });
+  it("falls back to a neutral name when the business name is empty or only control characters", () => {
+    assert.equal(renderEmailTemplate("launch_payment_received", { businessName: "\r\n\t" }).subject, "We received your payment for your website");
+    assert.equal(renderEmailTemplate("launch_payment_received", {}).subject, "We received your payment for your website");
+  });
+});
+
+describe("Billing tab launch state", () => {
+  it("loadLaunchState returns the stage and hold from the database", async () => {
+    const client = {
+      from: () => ({
+        select: (cols: string) => ({
+          eq: () => ({
+            maybeSingle: () =>
+              Promise.resolve({
+                data: cols.includes("review_hold") ? { review_hold: true } : { funnel_stage: "free_build_ready" },
+                error: null,
+              }),
+          }),
+        }),
+      }),
+    } as never;
+    assert.deepEqual(await loadLaunchState(client, "t1"), { funnelStage: "free_build_ready", held: true });
+  });
+  it("never throws: problems read as no stage and not held", async () => {
+    const throwing = { from: () => { throw new Error("boom"); } } as never;
+    assert.deepEqual(await loadLaunchState(throwing, "t1"), { funnelStage: null, held: false });
+  });
+  it("the billing branch of the page loads it and the shell prefers it over null portal data", () => {
+    const page = read("app/edit/[reviewToken]/page.tsx");
+    const billing = page.slice(page.indexOf('if (tab === "billing")'), page.indexOf("Tab: audits"));
+    assert.match(billing, /loadBillingLaunchState\(session\.tenantId\)/);
+    assert.match(billing, /launchState=\{launchState\}/);
+    const shell = read("app/edit/[reviewToken]/portal-shell.tsx");
+    assert.match(shell, /funnelStage=\{launchState\?\.funnelStage \?\? portalData\?\.siteStatus\.funnelStage \?\? null\}/);
+    assert.match(shell, /launchHeld=\{launchState\?\.held \?\? portalData\?\.siteStatus\.launchHeld \?\? false\}/);
   });
 });

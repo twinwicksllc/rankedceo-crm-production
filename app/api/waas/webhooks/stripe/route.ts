@@ -38,7 +38,7 @@ import { createClient } from "@supabase/supabase-js";
 import { sendTenantNotification } from "@/lib/waas/services/notifications";
 import { WAAS_PLAN_DISPLAY } from "@/lib/waas/billing-config";
 import type { WaasPackageTier } from "@/lib/waas/types";
-import { applyLaunchPayment } from "@/lib/waas/launch-payment";
+import { applyLaunchPayment, launchOutcomeNeedsRetry } from "@/lib/waas/launch-payment";
 import { parseLaunchSession, type LaunchSessionLike } from "@/lib/waas/launch";
 
 export const dynamic = "force-dynamic";
@@ -197,23 +197,44 @@ function notifyAsync(fn: () => Promise<void>): void {
 // ---------------------------------------------------------------------------
 // F4: one-time launch payment (mode=payment, metadata funnel=launch)
 //
-// Returns true when the session is a launch session (handled or deliberately
-// ignored), false when it is not one so the subscription branch can run.
+// Returns "not_launch" when the session is not one so the subscription branch can
+// run, "done" when it is a launch session that was handled or deliberately
+// ignored, and "retry" when the payment could not be recorded: the caller must
+// answer 5xx so Stripe redelivers the event.
 // The stage flip is idempotent (see lib/waas/launch-payment.ts), so a replayed
 // event changes nothing. The confirmation email is deduped per Checkout Session.
 // ---------------------------------------------------------------------------
 
+type LaunchHandling = "not_launch" | "done" | "retry";
+
 async function handleLaunchSession(
   session: Stripe.Checkout.Session,
-): Promise<boolean> {
+): Promise<LaunchHandling> {
+  try {
+    return await handleLaunchSessionInner(session);
+  } catch (err) {
+    // A throw while recording a paid launch (missing env, network) must be retried too.
+    console.error(
+      `[WaaS Webhook] launch session ${session.id} threw:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return parseLaunchSession(session as unknown as LaunchSessionLike).kind === "paid"
+      ? "retry"
+      : "done";
+  }
+}
+
+async function handleLaunchSessionInner(
+  session: Stripe.Checkout.Session,
+): Promise<LaunchHandling> {
   const like = session as unknown as LaunchSessionLike;
   const parsed = parseLaunchSession(like);
-  if (parsed.kind === "not_launch") return false;
+  if (parsed.kind === "not_launch") return "not_launch";
   if (parsed.kind !== "paid") {
     console.warn(
       `[WaaS Webhook] launch session ${session.id} not applied (${parsed.kind}); waiting for a paid event`,
     );
-    return true;
+    return "done";
   }
 
   const supabase = getAdminClient();
@@ -231,14 +252,14 @@ async function handleLaunchSession(
       console.error(
         `[WaaS Webhook] DUPLICATE launch payment for tenant ${result.tenantId}: session ${session.id} (already recorded: ${result.existingSessionId ?? "none"}). Manual review needed.`,
       );
-      return true;
+      return "done";
     case "error":
       console.error(
-        `[WaaS Webhook] launch payment NOT recorded for tenant ${result.tenantId} (session ${session.id}): ${result.error}`,
+        `[WaaS Webhook] launch payment NOT recorded for tenant ${result.tenantId} (session ${session.id}): ${result.error}. Asking Stripe to retry.`,
       );
-      return true;
+      return launchOutcomeNeedsRetry(result) ? "retry" : "done";
     default:
-      return true;
+      return "done";
   }
 
   const tenantId = result.tenantId;
@@ -275,8 +296,14 @@ async function handleLaunchSession(
       claimDedup: true,
     });
   });
-  return true;
+  return "done";
 }
+
+const LAUNCH_RETRY_RESPONSE = () =>
+  NextResponse.json(
+    { received: false, error: "launch payment not recorded; retry" },
+    { status: 500 },
+  );
 
 // ---------------------------------------------------------------------------
 // POST handler
@@ -325,7 +352,9 @@ export async function POST(request: NextRequest) {
       case "checkout.session.completed": {
         const session = event.data.object as Stripe.Checkout.Session;
         // F4: the one-time launch payment is not a subscription.
-        if (await handleLaunchSession(session)) break;
+        const launch = await handleLaunchSession(session);
+        if (launch === "retry") return LAUNCH_RETRY_RESPONSE();
+        if (launch === "done") break;
         if (session.mode !== "subscription") break;
 
         const customerId =
@@ -412,7 +441,11 @@ export async function POST(request: NextRequest) {
       // Launch payment that settled after checkout (delayed payment methods)
       // -----------------------------------------------------------------------
       case "checkout.session.async_payment_succeeded": {
-        await handleLaunchSession(event.data.object as Stripe.Checkout.Session);
+        if (
+          (await handleLaunchSession(event.data.object as Stripe.Checkout.Session)) === "retry"
+        ) {
+          return LAUNCH_RETRY_RESPONSE();
+        }
         break;
       }
 

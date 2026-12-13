@@ -24,6 +24,16 @@ export type LaunchPaymentOutcome =
   | { outcome: "duplicate_payment"; tenantId: string; existingSessionId: string | null }
   | { outcome: "error"; tenantId: string; error: string };
 
+/**
+ * True when Stripe must retry the event: the payment could not be recorded.
+ * Replays, duplicate payments and ignored events are final (200), and so is a
+ * success. Only "error" asks for a retry, so a transient database failure or an
+ * unapplied migration never leaves a paid tenant unrecorded.
+ */
+export function launchOutcomeNeedsRetry(o: LaunchPaymentOutcome): boolean {
+  return o.outcome === "error";
+}
+
 export async function applyLaunchPayment(
   client: SupabaseClient,
   session: LaunchSessionLike,

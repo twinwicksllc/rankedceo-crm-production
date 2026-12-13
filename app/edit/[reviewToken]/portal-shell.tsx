@@ -19,6 +19,7 @@ import { useRouter } from "next/navigation";
 import type { ClientEditPermissions } from "@/lib/waas/client-edit/edit-session";
 import type { TenantPortalData } from "@/lib/waas/actions/client-edit";
 import type { EditableField } from "@/lib/waas/client-edit/editable-fields";
+import type { WaasFunnelStage } from "@/lib/waas/types";
 import type { TenantBillingStatus } from "@/lib/waas/actions/billing";
 import type { TenantAuditHistoryItem } from "@/lib/waas/actions/client-edit";
 import { PortalHome, PendingReviewCard } from "./portal-home";
@@ -59,6 +60,8 @@ interface PortalShellProps {
     | "leads";
   layoutSections?: LayoutTabSection[] | null;
   billingStatus?: TenantBillingStatus | null;
+  /** F4: funnel stage + hold for routes without full portal data (the Billing tab). */
+  launchState?: { funnelStage: WaasFunnelStage | null; held: boolean } | null;
   checkoutSuccess?: boolean;
   auditHistory?: TenantAuditHistoryItem[];
   leads?: TenantLeadItem[];
@@ -93,6 +96,7 @@ export function PortalShell({
   portalData,
   activeTab,
   billingStatus,
+  launchState,
   checkoutSuccess,
   auditHistory,
   leads,
@@ -345,8 +349,8 @@ export function PortalShell({
               reviewToken={session.reviewToken}
               billingStatus={billingStatus ?? null}
               checkoutSuccess={checkoutSuccess}
-              funnelStage={portalData?.siteStatus.funnelStage ?? null}
-              launchHeld={portalData?.siteStatus.launchHeld ?? false}
+              funnelStage={launchState?.funnelStage ?? portalData?.siteStatus.funnelStage ?? null}
+              launchHeld={launchState?.held ?? portalData?.siteStatus.launchHeld ?? false}
             />
           </div>
         )}

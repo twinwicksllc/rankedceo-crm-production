@@ -1,6 +1,7 @@
 // lib/waas/services/email-templates/billing.ts
 
 import { wrapLayout } from "./layout";
+import { escapeHtml } from "./leads";
 import type { NotificationTemplateData } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -74,10 +75,18 @@ export function launchPaymentReceived(data: NotificationTemplateData): {
   subject: string;
   html: string;
 } {
-  const name = data.businessName ?? "your business";
-  const portalUrl = data.portalUrl ?? "#";
+  // businessName is customer-typed: escape it for the HTML, and collapse CR/LF and
+  // other control characters in the subject (a mail header), as the onboarding
+  // template does.
+  const name = escapeHtml(data.businessName ?? "your business");
+  const portalUrl = escapeHtml(data.portalUrl ?? "#");
+  const subjectName =
+    (data.businessName ?? "")
+      .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim() || "your website";
 
-  const subject = `We received your payment for ${name}`;
+  const subject = `We received your payment for ${subjectName}`;
 
   const content = `
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0f172a;">
