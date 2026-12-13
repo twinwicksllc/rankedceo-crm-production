@@ -9,7 +9,12 @@ import {
   aiEnhancementReady,
 } from "./lifecycle";
 import { approvalReceived, clientFirstEdit } from "./admin";
-import { subscriptionActivated, paymentFailed, planChanged } from "./billing";
+import {
+  subscriptionActivated,
+  paymentFailed,
+  planChanged,
+  launchPaymentReceived,
+} from "./billing";
 import {
   auditAbandonedStage1,
   auditAbandonedStage2,
@@ -48,6 +53,8 @@ export function renderEmailTemplate(
       return subscriptionActivated(data);
     case "payment_failed":
       return paymentFailed(data);
+    case "launch_payment_received":
+      return launchPaymentReceived(data);
     case "plan_changed":
       return planChanged(data);
     // Task 4 — abandonment

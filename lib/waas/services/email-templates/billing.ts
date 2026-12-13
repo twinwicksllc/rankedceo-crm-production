@@ -64,6 +64,51 @@ export function subscriptionActivated(data: NotificationTemplateData): {
 }
 
 // ---------------------------------------------------------------------------
+// Template: launch_payment_received  (F4)
+// Honest copy: payment is confirmed and the site is queued for our team. No
+// delivery date, no promise of a follow-up email, no amount (Stripe's receipt
+// carries the amount).
+// ---------------------------------------------------------------------------
+
+export function launchPaymentReceived(data: NotificationTemplateData): {
+  subject: string;
+  html: string;
+} {
+  const name = data.businessName ?? "your business";
+  const portalUrl = data.portalUrl ?? "#";
+
+  const subject = `We received your payment for ${name}`;
+
+  const content = `
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0f172a;">
+      Payment received ✅
+    </h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#475569;line-height:1.6;">
+      Thank you. We received your payment to launch <strong>${name}</strong>.
+      Your free starter build is now in our team's polish queue. Stripe sends
+      your receipt separately.
+    </p>
+
+    <p style="margin:0 0 8px;font-size:13px;color:#475569;line-height:1.6;">
+      You can check on your site and preview it any time from your portal.
+    </p>
+
+    <div style="margin-top:16px;text-align:center;">
+      <a href="${portalUrl}"
+         style="display:inline-block;background:#2563eb;color:#ffffff;font-size:14px;font-weight:600;
+                text-decoration:none;padding:12px 28px;border-radius:8px;">
+        Open your portal →
+      </a>
+    </div>
+  `;
+
+  return {
+    subject,
+    html: wrapLayout(content, `We received your payment for ${name}.`),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Template: payment_failed  (Phase 8.3)
 // ---------------------------------------------------------------------------
 

@@ -11,13 +11,17 @@
 // Stripe Dashboard with a dedicated signing secret (WAAS_STRIPE_WEBHOOK_SECRET).
 //
 // Events handled:
-//   checkout.session.completed      — new subscription created via Checkout
+//   checkout.session.completed      — new subscription created via Checkout, OR
+//                                     the one-time launch payment (F4: mode=payment,
+//                                     metadata funnel=launch)
+//   checkout.session.async_payment_succeeded — launch payment that settled later
 //   customer.subscription.updated   — plan changed, interval changed, status change
 //   customer.subscription.deleted   — subscription cancelled / expired
 //   invoice.payment_failed          — subscription payment failed
 //
 // Email notifications sent (Phase 8.3):
 //   checkout.session.completed      → subscription_activated to tenant
+//                                     (launch payment: launch_payment_received)
 //   customer.subscription.updated   → plan_changed to tenant (when tier changes)
 //   invoice.payment_failed          → payment_failed to tenant
 //
@@ -34,6 +38,8 @@ import { createClient } from "@supabase/supabase-js";
 import { sendTenantNotification } from "@/lib/waas/services/notifications";
 import { WAAS_PLAN_DISPLAY } from "@/lib/waas/billing-config";
 import type { WaasPackageTier } from "@/lib/waas/types";
+import { applyLaunchPayment } from "@/lib/waas/launch-payment";
+import { parseLaunchSession, type LaunchSessionLike } from "@/lib/waas/launch";
 
 export const dynamic = "force-dynamic";
 
@@ -189,6 +195,90 @@ function notifyAsync(fn: () => Promise<void>): void {
 }
 
 // ---------------------------------------------------------------------------
+// F4: one-time launch payment (mode=payment, metadata funnel=launch)
+//
+// Returns true when the session is a launch session (handled or deliberately
+// ignored), false when it is not one so the subscription branch can run.
+// The stage flip is idempotent (see lib/waas/launch-payment.ts), so a replayed
+// event changes nothing. The confirmation email is deduped per Checkout Session.
+// ---------------------------------------------------------------------------
+
+async function handleLaunchSession(
+  session: Stripe.Checkout.Session,
+): Promise<boolean> {
+  const like = session as unknown as LaunchSessionLike;
+  const parsed = parseLaunchSession(like);
+  if (parsed.kind === "not_launch") return false;
+  if (parsed.kind !== "paid") {
+    console.warn(
+      `[WaaS Webhook] launch session ${session.id} not applied (${parsed.kind}); waiting for a paid event`,
+    );
+    return true;
+  }
+
+  const supabase = getAdminClient();
+  const result = await applyLaunchPayment(supabase, like);
+  switch (result.outcome) {
+    case "applied":
+      console.log(`[WaaS Webhook] Tenant ${result.tenantId} launch paid → paid_in_polish_queue`);
+      break;
+    case "replay":
+      console.log(`[WaaS Webhook] Launch payment replay for tenant ${result.tenantId} (no change)`);
+      break;
+    case "duplicate_payment":
+      // A second, different payment for a tenant already paid/live. Needs a
+      // human to review a refund: never refunded or rejected automatically.
+      console.error(
+        `[WaaS Webhook] DUPLICATE launch payment for tenant ${result.tenantId}: session ${session.id} (already recorded: ${result.existingSessionId ?? "none"}). Manual review needed.`,
+      );
+      return true;
+    case "error":
+      console.error(
+        `[WaaS Webhook] launch payment NOT recorded for tenant ${result.tenantId} (session ${session.id}): ${result.error}`,
+      );
+      return true;
+    default:
+      return true;
+  }
+
+  const tenantId = result.tenantId;
+  notifyAsync(async () => {
+    const { data } = await supabase
+      .from("tenants")
+      .select("brand_config, submitted_by_email")
+      .eq("id", tenantId)
+      .maybeSingle();
+    const t = data as {
+      brand_config: {
+        business_name?: string;
+        contact?: { email?: string | null };
+      } | null;
+      submitted_by_email: string | null;
+    } | null;
+    const email =
+      t?.submitted_by_email?.trim() ||
+      t?.brand_config?.contact?.email?.trim() ||
+      session.customer_details?.email ||
+      undefined;
+    await sendTenantNotification({
+      type: "launch_payment_received",
+      tenantId,
+      data: {
+        businessName: t?.brand_config?.business_name ?? undefined,
+        portalUrl: await getTenantPortalUrl(tenantId, supabase),
+      },
+      recipientEmail: email,
+      dedupKey: `launch_payment_received:${session.id}`,
+      dedupWindowHours: 24 * 30,
+      onlyProvider: "sendgrid",
+      // Atomic claim: concurrent deliveries of the same event can't both send.
+      claimDedup: true,
+    });
+  });
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // POST handler
 // ---------------------------------------------------------------------------
 
@@ -234,6 +324,8 @@ export async function POST(request: NextRequest) {
       // -----------------------------------------------------------------------
       case "checkout.session.completed": {
         const session = event.data.object as Stripe.Checkout.Session;
+        // F4: the one-time launch payment is not a subscription.
+        if (await handleLaunchSession(session)) break;
         if (session.mode !== "subscription") break;
 
         const customerId =
@@ -313,6 +405,14 @@ export async function POST(request: NextRequest) {
             dedupKey: `subscription_activated:${subscriptionId}`,
           });
         });
+        break;
+      }
+
+      // -----------------------------------------------------------------------
+      // Launch payment that settled after checkout (delayed payment methods)
+      // -----------------------------------------------------------------------
+      case "checkout.session.async_payment_succeeded": {
+        await handleLaunchSession(event.data.object as Stripe.Checkout.Session);
         break;
       }
 

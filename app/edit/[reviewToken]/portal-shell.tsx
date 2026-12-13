@@ -345,6 +345,8 @@ export function PortalShell({
               reviewToken={session.reviewToken}
               billingStatus={billingStatus ?? null}
               checkoutSuccess={checkoutSuccess}
+              funnelStage={portalData?.siteStatus.funnelStage ?? null}
+              launchHeld={portalData?.siteStatus.launchHeld ?? false}
             />
           </div>
         )}

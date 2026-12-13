@@ -159,7 +159,8 @@ describe("F3 wiring (source checks)", () => {
   });
   it("a held tenant sees the neutral card and cannot approve server-side", () => {
     const home = read("app/edit/[reviewToken]/portal-home.tsx");
-    assert.match(home, /siteStatus\.launchHeld && <HeldLaunchCard/);
+    assert.match(home, /held=\{siteStatus\.launchHeld\}/);
+    assert.match(read("app/edit/[reviewToken]/launch-card.tsx"), /HOLD_NEUTRAL_MESSAGE/);
     const approval = read("lib/waas/actions/client-edit/approval.ts");
     assert.match(approval, /getReviewHold/);
     // the prospect-facing card never exposes the admin reason
@@ -181,6 +182,7 @@ const baseStatus: TenantPortalSiteStatus = {
   templateSlugDisplay: "default",
   tenantCreatedAt: "2026-12-11T00:00:00Z",
   launchHeld: false,
+  funnelStage: "free_build_ready",
 };
 
 describe("status strip Launch step", () => {
