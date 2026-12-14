@@ -61,6 +61,8 @@ jobs:
           QA_ADMIN_EMAIL: ${{ secrets.QA_ADMIN_EMAIL }}
           QA_ADMIN_PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
           QA_CLIENT_REVIEW_TOKEN: ${{ secrets.QA_CLIENT_REVIEW_TOKEN }}
+          # Upgrade-path tenant (standard tier, built variant) used by full_lifecycle
+          QA_UPGRADE_REVIEW_TOKEN: ${{ secrets.QA_UPGRADE_REVIEW_TOKEN }}
           # Task 9: known audit ID for PDF/results page assertions (info severity — skipped if unset)
           QA_AUDIT_ID: ${{ secrets.QA_AUDIT_ID }}
           # IMPORTANT: QA workflows must use QA-dedicated Supabase secrets only.
@@ -81,6 +83,26 @@ jobs:
           # Full run uses real Stripe test mode + Resend test mode
           QA_BILLING_MOCK: "false"
         run: npm run full
+
+      - name: Run premium tenant scenario
+        if: always()
+        working-directory: qa-agent
+        env:
+          QA_BASE_URL: https://qa.rankedceo.com
+          QA_ADMIN_EMAIL: ${{ secrets.QA_ADMIN_EMAIL }}
+          QA_ADMIN_PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
+          QA_CLIENT_REVIEW_TOKEN: ${{ secrets.QA_CLIENT_REVIEW_TOKEN }}
+          QA_PREMIUM_REVIEW_TOKEN: ${{ secrets.QA_PREMIUM_REVIEW_TOKEN }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.QA_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_WAAS_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          WAAS_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          QA_BILLING_MOCK: "true"
+        run: npm run premium
 
       - name: Upload evidence
         if: always()

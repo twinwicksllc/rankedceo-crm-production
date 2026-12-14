@@ -6,6 +6,9 @@ description: >
   → profile review → billing upgrade (Stripe test mode) → email verification
   → admin verifies state → client site published.
 
+  The client persona uses the QA upgrade-path tenant (QA_UPGRADE_REVIEW_TOKEN):
+  standard tier, built free starter variant, funnel_stage free_build_ready.
+
   Requires: Stripe test mode, Resend test mode.
   Target: qa.rankedceo.com (weekly run only).
   Runtime: ~15-25 minutes.
@@ -208,7 +211,7 @@ steps:
     persona: client
     severity: critical
     description: Navigate client persona back to edit portal after onboarding checks
-    url: /edit/${QA_CLIENT_REVIEW_TOKEN}
+    url: /edit/${QA_UPGRADE_REVIEW_TOKEN}
     intent: >-
       Scene 0 intentionally moves the client persona to /get-started. Before
       portal assertions, navigate back to /edit/[token] so this scene validates
@@ -270,6 +273,20 @@ steps:
       The StatusStrip heading must read \"Your Launch Journey\". This guards
       against copy regressions that would confuse clients about the workflow.
 
+  - id: s5c_client_assert_launch_card
+    type: wait_for
+    persona: client
+    severity: warning
+    description: F4 — LaunchCard is visible on Overview for a free_build_ready tenant
+    selector: '[data-testid="launch-card"]'
+    timeout_ms: 10000
+    intent: >
+      The upgrade-path QA tenant has a built free starter variant
+      (funnel_stage free_build_ready), so Overview must show the one-time
+      "Launch my site" card. The card only renders when WAAS_STRIPE_PRICE_LAUNCH
+      is set on the QA deployment; if this warns while the tenant is correct,
+      check that env var first. This step only looks at the card, it never clicks it.
+
   # ═══════════════════════════════════════════════════════════════════════════
   # SCENE 6: Client — Navigate tabs
   # ═══════════════════════════════════════════════════════════════════════════
@@ -292,25 +309,24 @@ steps:
     intent: The editor content area should render
 
   # ────────────────────────────────────────────────────────────────────────────────
-  # SCENE 6b: Task 8 — Approve & Publish button present in editor toolbar
+  # SCENE 6b: F3 — no Approve & Publish for the prospect
   # ────────────────────────────────────────────────────────────────────────────────
 
-  - id: s6b_client_assert_approve_button
+  - id: s6b_client_assert_approve_button_hidden
     type: wait_for
     persona: client
     severity: warning
-    description: "Task 8 — Approve & Publish (or Undo Approval) button visible in editor toolbar"
-    # Rendered only when session.permissions.canApprove (or canUnaprove).
-    # Button text: "Approve & Publish" or "Undo Approval".
-    # No data-testid — match by button text.
-    selector: 'button:has-text("Approve"), button:has-text("Undo Approval")'
+    description: "F3 — the editor has no Approve & Publish button"
+    # F3 (#365) removed the client approve flow; review is an internal hold.
+    # An absent element counts as hidden for waitForSelector.
+    # "Undo Approval" does not match ("Approval" does not contain "Approve").
+    selector: 'button:has-text("Approve")'
+    state: hidden
     timeout_ms: 8000
     intent: >
-      Task 8 moved the payment commit step to variant approval. The editor toolbar
-      renders an \"Approve & Publish\" button (or \"Undo Approval\" if already approved).
-      Clicking it when isPaid=false opens a PaymentGate that drives Stripe Checkout;
-      on return with ?tab=edit&approve=1 the approval panel auto-opens.
-      We assert the button is present — its label must be human-readable.
+      F3 removed the Approve & Publish button and its payment gate. The editor
+      toolbar must not offer an Approve action. "Undo Approval" only appears
+      for sites approved before F3, and no QA tenant is in that state.
 
   - id: s6_client_click_audits_tab
     type: click
@@ -503,7 +519,7 @@ steps:
     persona: client
     severity: warning
     description: Client navigates back to billing tab
-    url: /edit/${QA_CLIENT_REVIEW_TOKEN}?tab=billing
+    url: /edit/${QA_UPGRADE_REVIEW_TOKEN}?tab=billing
     intent: Client navigates directly to billing tab to verify upgrade reflected
 
   - id: s14_client_assert_billing_reloads
@@ -516,67 +532,39 @@ steps:
     intent: Billing tab should load and show updated plan information
 
   # ────────────────────────────────────────────────────────────────────────────────
-  # SCENE 14b: Task 8 — Post-payment approval panel auto-opens (?approve=1)
+  # SCENE 14b: F3 — the old ?approve=1 return URL no longer opens a dialog
   # ────────────────────────────────────────────────────────────────────────────────
 
-  - id: s14b_client_navigate_edit_approve
+  - id: s14b_client_navigate_edit
     type: navigate
     persona: client
     severity: warning
-    description: "Task 8 — Navigate to ?tab=edit&approve=1 (simulates Stripe return URL)"
-    url: /edit/${QA_CLIENT_REVIEW_TOKEN}?tab=edit&approve=1
+    description: "F3 — open the editor with the legacy ?approve=1 parameter"
+    url: /edit/${QA_UPGRADE_REVIEW_TOKEN}?tab=edit&approve=1
     intent: >
-      Task 8’s success flow: after Stripe checkout, the client is redirected back
-      to /edit/[token]?tab=edit&approve=1.  The portal-shell reads the approve=1
-      query param and passes autoOpenApproval=true to EditorShell, which sets
-      showApproval=true, immediately opening the ApprovalPanel modal.
-      Simulating this redirect verifies the post-payment UX works end-to-end.
+      Before F3, returning from Stripe with ?tab=edit&approve=1 auto-opened the
+      approval panel. That flow is gone. Old links may still carry the parameter,
+      so it must load the editor normally and do nothing else.
 
-  - id: s14b_client_assert_approval_panel
+  - id: s14b_client_assert_editor_loads
     type: wait_for
     persona: client
     severity: warning
-    description: "Task 8 — ApprovalPanel modal auto-opens after Stripe return"
-    # ApprovalPanel renders as a fixed overlay; heading text is "Approve & Publish"
-    # or "Subscribe to Publish" (PaymentGate) for still-unpaid tenants.
-    # After successful checkout the tenant IS paid so the normal form shows.
-    selector: 'dialog, [role="dialog"], .fixed.inset-0, button:has-text("Yes, Approve")'
-    timeout_ms: 12000
-    intent: >
-      After being redirected from Stripe with ?approve=1, the ApprovalPanel modal
-      should have opened automatically via the autoOpenApproval prop.
-      We assert the overlay or confirm button is visible.
+    description: Editor loads on the legacy approve URL
+    selector: '[data-testid="editor-tab-content"]'
+    timeout_ms: 15000
+    intent: The editor content area should render
 
-  # Task 8 cleanup — Scene 14b intentionally triggered ApprovalPanel's auto-open
-  # to verify the Stripe-return UX (see s14b_client_assert_approval_panel above).
-  # That modal is a `fixed inset-0` overlay and was never dismissed, so it kept
-  # intercepting pointer events on every subsequent client step. This is what
-  # caused run #72's s15_client_click_overview failure ("intercepts pointer
-  # events") and the resulting s15_client_assert_overview_loads timeout
-  # (the tab click never landed, so overview-tab-content never mounted — not a
-  # slow backend or a component bug). Closing it here fixes both at the root.
-  - id: s14c_client_dismiss_approval_panel
-    type: click
-    persona: client
-    severity: warning
-    description: "Task 8 cleanup — dismiss ApprovalPanel modal before Scene 15"
-    selector: 'button:has-text("Cancel")'
-    intent: >
-      Scene 14b's job was just to verify the modal auto-opens; it has served
-      its purpose. Dismiss it via the panel's own Cancel button so Scene 15
-      isn't fighting a leftover overlay.
-
-  - id: s14d_client_assert_approval_panel_closed
+  - id: s14c_client_assert_no_approval_dialog
     type: wait_for
     persona: client
     severity: warning
-    description: "Task 8 cleanup — confirm the overlay actually detached"
-    selector: '.fixed.inset-0'
+    description: "F3 — no approval dialog is open"
+    selector: 'dialog, [role="dialog"], button:has-text("Yes, Approve")'
     state: hidden
     timeout_ms: 5000
     intent: >
-      Web-first assertion that the dismiss click actually closed the overlay,
-      rather than assuming it worked and immediately clicking through to it.
+      No modal should be open, so the Scene 15 tab click is not blocked by an overlay.
 
   # ═══════════════════════════════════════════════════════════════════════════
   # SCENE 15: Client — Overview Tab Post-Upgrade

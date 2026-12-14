@@ -1,0 +1,164 @@
+id: premium_tenant
+name: Premium Tenant — Built-Site Portal State
+description: >
+  Client portal checks for the QA premium tenant (QA_PREMIUM_REVIEW_TOKEN):
+  premium tier, built free starter variant, funnel_stage free_build_ready, no
+  subscription. Confirms the built-site portal renders (status strip, editor),
+  Billing shows the Premium plan with no upgrade options, and the one-time
+  launch card is offered. Never clicks Launch and never touches Stripe.
+
+  Target: qa.rankedceo.com (weekly run, after the full lifecycle).
+
+modes:
+  - full
+requires_stripe: false
+requires_email: false
+
+steps:
+  - id: p1_client_navigate_portal
+    type: navigate
+    persona: client
+    severity: critical
+    description: Open the premium tenant portal
+    url: /edit/${QA_PREMIUM_REVIEW_TOKEN}
+    intent: The premium QA tenant portal should load from its review token.
+
+  - id: p1_client_assert_portal_url
+    type: assert_url
+    persona: client
+    severity: critical
+    description: Client is on the portal URL
+    pattern: /edit/
+    intent: A bad or stale token would redirect or 404.
+
+  - id: p1_client_portal_root_loads
+    type: wait_for
+    persona: client
+    severity: critical
+    description: Portal root renders
+    selector: '[data-testid="client-portal-root"]'
+    timeout_ms: 15000
+    intent: The portal shell should render.
+
+  # ── Built-site state: not the pending card ───────────────────────────────
+
+  - id: p2_client_assert_not_pending
+    type: wait_for
+    persona: client
+    severity: error
+    description: A tenant with a built site does not show the pending card
+    selector: '[data-testid="portal-pending-review"]'
+    state: hidden
+    timeout_ms: 8000
+    intent: >
+      If the pending card shows, the premium tenant has lost its variant
+      (fixture drift), not a portal bug. Fix the fixture before anything else.
+
+  - id: p2_client_assert_status_strip
+    type: wait_for
+    persona: client
+    severity: warning
+    description: Launch status strip renders on Overview
+    selector: '[aria-label="Website launch progress"]'
+    timeout_ms: 10000
+    intent: The strip (Signed Up, Free Starter Build, Launch, Live) renders once a site is built.
+
+  # ── Launch card (offered, never clicked) ─────────────────────────────────
+
+  - id: p3_client_assert_launch_card
+    type: wait_for
+    persona: client
+    severity: warning
+    description: LaunchCard is visible for a free_build_ready tenant
+    selector: '[data-testid="launch-card"]'
+    timeout_ms: 10000
+    intent: >
+      The card renders only when WAAS_STRIPE_PRICE_LAUNCH is set on the QA
+      deployment and the tenant is at free_build_ready. If this warns while the
+      tenant is correct, check that env var first.
+
+  - id: p3_client_assert_launch_button
+    type: wait_for
+    persona: client
+    severity: warning
+    description: Launch button is visible (not clicked)
+    selector: '[data-testid="launch-button"]'
+    timeout_ms: 5000
+    intent: This scenario never clicks Launch, so it never opens Stripe.
+
+  # ── Editor ───────────────────────────────────────────────────────────────
+
+  - id: p4_client_click_edit_tab
+    type: click
+    persona: client
+    severity: warning
+    description: Open the Edit tab
+    selector: '[data-testid="portal-tab-edit"]'
+    intent: The Edit tab is offered once a variant exists.
+
+  - id: p4_client_assert_editor_loads
+    type: wait_for
+    persona: client
+    severity: warning
+    description: Editor content loads
+    selector: '[data-testid="editor-tab-content"]'
+    timeout_ms: 15000
+    intent: The editor should mount for a built site.
+
+  - id: p4_client_assert_no_approve_button
+    type: wait_for
+    persona: client
+    severity: warning
+    description: "F3 — no Approve & Publish button"
+    selector: 'button:has-text("Approve")'
+    state: hidden
+    timeout_ms: 5000
+    intent: F3 removed the client approve action.
+
+  # ── Billing: Premium, nothing to upgrade to ──────────────────────────────
+
+  - id: p5_client_click_billing_tab
+    type: click
+    persona: client
+    severity: error
+    description: Open the Billing tab
+    selector: '[data-testid="portal-tab-billing"]'
+    intent: Billing is available in every portal state.
+
+  - id: p5_client_assert_billing_loads
+    type: wait_for
+    persona: client
+    severity: error
+    description: Billing content loads
+    selector: '[data-testid="billing-tab-content"]'
+    timeout_ms: 10000
+    intent: The billing tab should render.
+
+  - id: p5_client_assert_plan_premium
+    type: assert_text
+    persona: client
+    severity: error
+    description: Billing shows the Premium plan
+    selector: '[data-testid="billing-tab-content"]'
+    contains: Premium
+    timeout_ms: 8000
+    intent: The tenant is on the premium tier.
+
+  - id: p5_client_assert_no_upgrade_cards
+    type: wait_for
+    persona: client
+    severity: error
+    description: No upgrade plan cards are offered on the top tier
+    selector: '[data-testid^="upgrade-plan-card-"]'
+    state: hidden
+    timeout_ms: 5000
+    intent: Premium is the highest tier, so there is nothing to upgrade to.
+
+  - id: p5_client_assert_launch_card_billing
+    type: wait_for
+    persona: client
+    severity: warning
+    description: LaunchCard also shows on the Billing tab
+    selector: '[data-testid="launch-card"]'
+    timeout_ms: 8000
+    intent: F4 shows the launch card on both Overview and Billing. Still not clicked.
