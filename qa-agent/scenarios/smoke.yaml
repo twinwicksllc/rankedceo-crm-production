@@ -249,41 +249,45 @@ steps:
       The first tab is data-testid="portal-tab-overview". We assert it is visible to confirm
       the portal shell has fully hydrated. Requires a valid QA_CLIENT_REVIEW_TOKEN secret.
 
-  # ── Task 7: Status strip / SLA timeline ──────────────────────────────────
+  # ── Pending state: qa-test-tenant has no built site variant ─────────────
+  # QA_CLIENT_REVIEW_TOKEN points at qa-test-tenant on purpose: it is the
+  # pending-state fixture (selected template, 0 variants, no approval). It
+  # shows the "being prepared" card and hides the editor tabs. Deep coverage
+  # of the built-site portal runs in full_lifecycle (upgrade tenant) and
+  # premium_tenant (premium tenant).
 
-  - id: client_assert_status_strip
+  - id: client_assert_pending_card
     type: wait_for
     persona: client
     severity: warning
-    description: 'Task 7 — Status strip ("Your Launch Journey") renders on overview tab'
-    # StatusStrip renders inside overview-tab-content with role=list aria-label="Website launch progress"
-    # The heading h2 reads "Your Launch Journey"
-    selector: '[aria-label="Website launch progress"], [data-testid="overview-tab-content"] h2'
-    timeout_ms: 10000
+    description: Pending-review card shows for a tenant with no built site
+    selector: '[data-testid="portal-pending-review"]'
+    timeout_ms: 15000
     intent: >
-      Task 7 added the StatusStrip SLA timeline to the overview tab.
-      We assert the component renders by checking its accessible aria-label.
-      A warning (not critical) because it depends on valid QA_CLIENT_REVIEW_TOKEN
-      and the portal having site-status data.
+      A tenant with no site variant and no approval is in the pre-build state
+      (isAwaitingBuild), so Overview shows only the pending card. If this
+      fails, either the portal gating changed or qa-test-tenant was given a
+      variant and is no longer the pending fixture.
 
-  - id: client_click_history_tab
-    type: click
-    persona: client
-    severity: warning
-    description: Client navigates to history tab
-    # Tab IDs are: overview, edit, history, audits, billing
-    # button has aria-label text "🕐 History" (with emoji prefix)
-    selector: '[data-testid="portal-tab-history"], nav[aria-label="Portal tabs"] button:has-text("History"), header nav button:has-text("History")'
-    intent: The client clicks on the History tab (formerly called "reviews")
-
-  - id: client_assert_history_tab_active
+  - id: client_assert_edit_tab_hidden
     type: wait_for
     persona: client
     severity: warning
-    description: History tab content loads
-    selector: '[data-testid="portal-tab-history"][aria-current="page"], [data-testid="client-portal-root"] main, main'
-    timeout_ms: 8000
-    intent: The history tab content should render after navigation
+    description: Edit tab is not offered while the site is being prepared
+    selector: '[data-testid="portal-tab-edit"]'
+    state: hidden
+    timeout_ms: 5000
+    intent: Editor tabs (Edit, Layout, History) are hidden until a variant exists.
+
+  - id: client_assert_history_tab_hidden
+    type: wait_for
+    persona: client
+    severity: warning
+    description: History tab is not offered while the site is being prepared
+    selector: '[data-testid="portal-tab-history"]'
+    state: hidden
+    timeout_ms: 5000
+    intent: Editor tabs (Edit, Layout, History) are hidden until a variant exists.
 
   - id: client_click_billing_tab
     type: click
@@ -302,38 +306,36 @@ steps:
     timeout_ms: 8000
     intent: The billing tab content should render after navigation
 
-  # ── Task 8: Approve & Publish button in Edit tab ──────────────────────────
+  # ── Editor deep link is redirected while the site is being prepared ─────
 
-  - id: client_click_edit_tab_task8
-    type: click
+  - id: client_navigate_edit_deeplink
+    type: navigate
     persona: client
     severity: warning
-    description: "Task 8 — Navigate to Edit tab to verify Approve & Publish button"
-    selector: '[data-testid="portal-tab-edit"], nav[aria-label="Portal tabs"] button:has-text("Edit"), header nav button:has-text("Edit")'
-    intent: Click the Edit tab — Task 8 wires the Approve & Publish action to trigger a payment gate when unpaid
-
-  - id: client_assert_editor_loads_task8
-    type: wait_for
-    persona: client
-    severity: warning
-    description: Editor tab content loads
-    selector: '[data-testid="editor-tab-content"]'
-    timeout_ms: 10000
-    intent: The editor tab content wrapper should render after clicking the Edit tab
-
-  - id: client_assert_approve_button
-    type: wait_for
-    persona: client
-    severity: warning
-    description: "Task 8 — Approve & Publish (or Undo Approval) button is visible in editor toolbar"
-    # Button renders when session.permissions.canApprove OR session.permissions.canUnaprove is true
-    # Text is either "Approve & Publish" or "Undo Approval"
-    selector: 'button:has-text("Approve"), button:has-text("Undo Approval"), [data-testid="editor-tab-content"] button'
-    timeout_ms: 8000
+    description: Opening ?tab=edit on a pending tenant falls back to Overview
+    url: /edit/${QA_CLIENT_REVIEW_TOKEN}?tab=edit
     intent: >
-      Task 8 gates the Approve & Publish button behind Stripe checkout when the
-      tenant has no active subscription.  We assert the button (or Undo Approval
-      for already-approved tenants) is visible in the editor toolbar.
+      resolvePortalTab sends editor tabs to Overview while the site is awaiting
+      its build, so a stale bookmark to the editor must not show an empty editor.
+
+  - id: client_assert_edit_deeplink_pending
+    type: wait_for
+    persona: client
+    severity: warning
+    description: Pending card shows after the editor deep link
+    selector: '[data-testid="portal-pending-review"]'
+    timeout_ms: 15000
+    intent: The deep link should land on the pending card.
+
+  - id: client_assert_editor_not_rendered
+    type: wait_for
+    persona: client
+    severity: warning
+    description: The editor did not mount
+    selector: '[data-testid="editor-tab-content"]'
+    state: hidden
+    timeout_ms: 5000
+    intent: There is nothing to edit before a variant exists.
 
   # ── Handoff: Client → Admin ───────────────────────────────────────────────
 

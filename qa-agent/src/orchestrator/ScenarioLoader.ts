@@ -43,6 +43,8 @@ const NavigateStepSchema = BaseStepSchema.extend({
 const ClickStepSchema = BaseStepSchema.extend({
   type: z.literal("click"),
   selector: z.string(),
+  /** Best-effort wait for this overlay to close before clicking. */
+  dismissOverlaySelector: z.string().optional(),
 });
 const FillStepSchema = BaseStepSchema.extend({
   type: z.literal("fill"),
@@ -53,6 +55,8 @@ const WaitForStepSchema = BaseStepSchema.extend({
   type: z.literal("wait_for"),
   selector: z.string(),
   timeout_ms: z.number().optional(),
+  /** Playwright waitForSelector state; defaults to "visible" in the executor. */
+  state: z.enum(["attached", "detached", "visible", "hidden"]).optional(),
 });
 const WaitForUrlStepSchema = BaseStepSchema.extend({
   type: z.literal("wait_for_url"),

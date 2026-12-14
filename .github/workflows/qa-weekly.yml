@@ -61,6 +61,8 @@ jobs:
           QA_ADMIN_EMAIL: ${{ secrets.QA_ADMIN_EMAIL }}
           QA_ADMIN_PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
           QA_CLIENT_REVIEW_TOKEN: ${{ secrets.QA_CLIENT_REVIEW_TOKEN }}
+          # Upgrade-path tenant (standard tier, built variant) used by full_lifecycle
+          QA_UPGRADE_REVIEW_TOKEN: ${{ secrets.QA_UPGRADE_REVIEW_TOKEN }}
           # Task 9: known audit ID for PDF/results page assertions (info severity — skipped if unset)
           QA_AUDIT_ID: ${{ secrets.QA_AUDIT_ID }}
           # IMPORTANT: QA workflows must use QA-dedicated Supabase secrets only.
@@ -82,6 +84,26 @@ jobs:
           QA_BILLING_MOCK: "false"
         run: npm run full
 
+      - name: Run premium tenant scenario
+        if: always()
+        working-directory: qa-agent
+        env:
+          QA_BASE_URL: https://qa.rankedceo.com
+          QA_ADMIN_EMAIL: ${{ secrets.QA_ADMIN_EMAIL }}
+          QA_ADMIN_PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
+          QA_CLIENT_REVIEW_TOKEN: ${{ secrets.QA_CLIENT_REVIEW_TOKEN }}
+          QA_PREMIUM_REVIEW_TOKEN: ${{ secrets.QA_PREMIUM_REVIEW_TOKEN }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.QA_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_WAAS_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          WAAS_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          QA_BILLING_MOCK: "true"
+        run: npm run premium
+
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v7.0.1
@@ -97,15 +119,16 @@ jobs:
           script: |
             const fs = require('fs')
             const path = require('path')
-            // Find most recent report.json
+            // One report.json per scenario run (full lifecycle, premium tenant).
+            // Render every report, oldest first by start time, so one run can
+            // never displace another and the order does not depend on readdir.
             const evidenceDir = 'qa-agent/evidence'
             const reports = []
             if (fs.existsSync(evidenceDir)) {
-              const subdirs = fs.readdirSync(evidenceDir)
-              for (const subdir of subdirs) {
+              for (const subdir of fs.readdirSync(evidenceDir)) {
                 const reportPath = path.join(evidenceDir, subdir, 'report.json')
                 if (fs.existsSync(reportPath)) {
-                  reports.push(reportPath)
+                  reports.push(JSON.parse(fs.readFileSync(reportPath, 'utf-8')))
                 }
               }
             }
@@ -113,25 +136,28 @@ jobs:
               core.summary.addRaw('No report generated.').write()
               return
             }
-            const report = JSON.parse(fs.readFileSync(reports[reports.length - 1], 'utf-8'))
+            reports.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))
             const statusEmoji = {
               pass: '✅',
               pass_with_findings: '⚠️',
               error: '❌',
               critical_halt: '🚨',
               running: '🔄'
-            }[report.status] ?? '❓'
-
-            await core.summary
-              .addHeading('QA Agent — Weekly Full Lifecycle Run')
-              .addTable([
-                [{data: 'Field', header: true}, {data: 'Value', header: true}],
-                ['Run ID', report.runId],
-                ['Status', `${statusEmoji} ${report.status}`],
-                ['Scenario', report.scenario],
-                ['Steps', `${report.passedSteps}/${report.totalSteps} passed`],
-                ['Findings', `${report.findings.length} (${report.findings.filter(f => f.severity === 'critical').length} critical, ${report.findings.filter(f => f.severity === 'error').length} error, ${report.findings.filter(f => f.severity === 'warning').length} warning)`],
-                ['Started', report.startedAt],
-                ['Completed', report.completedAt],
-              ])
-              .write()
+            }
+            core.summary.addHeading('QA Agent — Weekly Runs')
+            for (const report of reports) {
+              const emoji = statusEmoji[report.status] ?? '❓'
+              const count = (sev) => report.findings.filter(f => f.severity === sev).length
+              core.summary
+                .addHeading(`Scenario: ${report.scenario}`, 2)
+                .addTable([
+                  [{data: 'Field', header: true}, {data: 'Value', header: true}],
+                  ['Run ID', report.runId],
+                  ['Status', `${emoji} ${report.status}`],
+                  ['Steps', `${report.passedSteps}/${report.totalSteps} passed`],
+                  ['Findings', `${report.findings.length} (${count('critical')} critical, ${count('error')} error, ${count('warning')} warning)`],
+                  ['Started', report.startedAt],
+                  ['Completed', report.completedAt],
+                ])
+            }
+            await core.summary.write()
