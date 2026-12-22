@@ -104,6 +104,6 @@
     "postcss-selector-parser": "7.1.6"
   },
   "engines": {
-    "node": ">=22.15.0"
+    "node": ">=22.15.0 <23"
   }
 }

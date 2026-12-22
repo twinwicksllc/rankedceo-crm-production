@@ -66,9 +66,19 @@ jobs:
             const fs = require("node:fs");
             const rootFloor = JSON.parse(fs.readFileSync("package.json", "utf8")).engines?.node;
             const qaFloor = JSON.parse(fs.readFileSync("qa-agent/package.json", "utf8")).engines?.node;
-            const expected = ">=" + process.versions.node;
-            if (rootFloor !== expected || qaFloor !== expected) {
-              console.error(`Floor drift: CI=${expected}, root=${rootFloor}, qa-agent=${qaFloor}`);
+            const parse = (v) => {
+              const [maj, min = 0, pat = 0] = v.split(".").map(Number);
+              return [maj, min, pat];
+            };
+            const cmp = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
+            const match = typeof rootFloor === "string" && rootFloor.match(/^>=(\d+\.\d+\.\d+)\s+<(\d+(?:\.\d+){0,2})$/);
+            const current = parse(process.versions.node);
+            const inRange = Boolean(match) &&
+              !current.some(Number.isNaN) &&
+              cmp(current, parse(match[1])) >= 0 &&
+              cmp(current, parse(match[2])) < 0;
+            if (!rootFloor || rootFloor !== qaFloor || !inRange) {
+              console.error(`Floor drift: CI=${process.versions.node}, root=${rootFloor}, qa-agent=${qaFloor}`);
               process.exit(1);
             }
           '
