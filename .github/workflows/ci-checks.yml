@@ -45,3 +45,36 @@ jobs:
 
       - name: Unit tests
         run: npm test
+
+  floor-check:
+    name: Floor check (Node 22.15.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node 22.15.0 (declared engines.node floor)
+        uses: actions/setup-node@v7.0.0
+        with:
+          node-version: "22.15.0"
+          cache: "npm"
+
+      - name: Verify CI floor matches package.json engines.node
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const rootFloor = JSON.parse(fs.readFileSync("package.json", "utf8")).engines?.node;
+            const qaFloor = JSON.parse(fs.readFileSync("qa-agent/package.json", "utf8")).engines?.node;
+            const expected = ">=" + process.versions.node;
+            if (rootFloor !== expected || qaFloor !== expected) {
+              console.error(`Floor drift: CI=${expected}, root=${rootFloor}, qa-agent=${qaFloor}`);
+              process.exit(1);
+            }
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests at declared floor
+        run: npm test
