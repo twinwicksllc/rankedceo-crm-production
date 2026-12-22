@@ -1,0 +1,181 @@
+id: reset_upgrade_tenant
+name: Pre-run reset — QA upgrade tenant back to Standard
+description: >
+  Runs before the weekly Full Lifecycle. A completed Premium checkout leaves the
+  QA upgrade tenant (QA_UPGRADE_REVIEW_TOKEN) on the premium tier, where no
+  upgrade card renders. This puts it back on Standard through the existing admin
+  "Change Plan" panel, then proves from the client portal that the Premium upgrade
+  card renders, which is the state Scene 8 needs.
+
+  Scope and safety:
+  - Only the tenant whose admin-dashboard row links to /review/<QA_UPGRADE_REVIEW_TOKEN>
+    is touched, and the detail page is checked for that same link before anything is saved.
+  - Uses the existing admin login and the existing Change Plan action. No database
+    credential, endpoint or Stripe call is added.
+  - Changes the tier only. It does not clear the tenant's Stripe customer or
+    subscription ids and does not cancel earlier test subscriptions.
+  - Fail-closed: it runs in smoke mode, where any error finding makes the process
+    exit non-zero, and the workflow does not start the Full Lifecycle after a failure.
+    Every proof step is severity error. It does not use critical, which would open a
+    qa-critical-halt issue and block later runs.
+
+modes:
+  - smoke
+requires_stripe: false
+requires_email: false
+
+steps:
+  - id: r1_admin_navigate_login
+    type: navigate
+    persona: admin
+    severity: error
+    description: Admin navigates to login page
+    url: /login?next=/admin/dashboard&adminOnly=1
+    intent: Land on the admin login page
+
+  - id: r1_admin_fill_email
+    type: fill
+    persona: admin
+    severity: error
+    description: Fill admin email
+    selector: '[data-testid="admin-email"]'
+    value: "${QA_ADMIN_EMAIL}"
+    intent: Enter admin email into login form
+
+  - id: r1_admin_fill_password
+    type: fill
+    persona: admin
+    severity: error
+    description: Fill admin password
+    selector: '[data-testid="admin-password"]'
+    value: "${QA_ADMIN_PASSWORD}"
+    intent: Enter admin password into login form
+
+  - id: r1_admin_submit_login
+    type: click
+    persona: admin
+    severity: error
+    description: Submit admin login
+    selector: '[data-testid="admin-login-submit"]'
+    intent: Click the login submit button
+
+  - id: r1_admin_wait_for_redirect
+    type: wait_for_url
+    persona: admin
+    severity: error
+    description: Wait for the admin dashboard after login
+    pattern: /admin/dashboard
+    timeout_ms: 45000
+    retries: 1
+    intent: Login must succeed before anything else runs.
+
+  - id: r2_admin_navigate_dashboard
+    type: navigate
+    persona: admin
+    severity: error
+    description: Open the admin dashboard tenant list
+    url: /admin/dashboard
+    retries: 1
+    intent: The tenant list links each tenant to its review token and its admin page.
+
+  - id: r2_admin_find_upgrade_tenant_row
+    type: wait_for
+    persona: admin
+    severity: error
+    description: The upgrade tenant's row is on the dashboard
+    selector: 'table tr:has(a[href="/review/${QA_UPGRADE_REVIEW_TOKEN}"])'
+    timeout_ms: 15000
+    intent: >
+      The row is found by the review token only. If no row matches, the fixture is
+      missing or the token is wrong, and nothing is changed.
+
+  - id: r3_admin_open_upgrade_tenant
+    type: click
+    persona: admin
+    severity: error
+    description: Open that tenant's admin page
+    selector: 'table tr:has(a[href="/review/${QA_UPGRADE_REVIEW_TOKEN}"]) a:has-text("Review")'
+    intent: Follow the Review link of that one row.
+
+  - id: r3_admin_confirm_same_tenant
+    type: wait_for
+    persona: admin
+    severity: error
+    description: The admin page links to the same review token
+    selector: 'a[href="/review/${QA_UPGRADE_REVIEW_TOKEN}"]'
+    timeout_ms: 15000
+    intent: >
+      Proof that this admin page belongs to the upgrade tenant before the plan is
+      changed. The page links to the tenant's own review token.
+
+  - id: r4_admin_select_standard
+    type: click
+    persona: admin
+    severity: error
+    description: Select the Standard tier in Change Plan
+    selector: 'div:has(> p:has-text("Package Tier")) button:has-text("Standard")'
+    intent: Choose Standard. The billing interval is left as it is.
+
+  - id: r4_admin_save_plan
+    type: click
+    persona: admin
+    severity: warning
+    description: Save the plan override
+    selector: 'button:has-text("Save Plan Override")'
+    intent: >
+      The Save button is disabled when the tenant is already on Standard, so this
+      click can time out on a healthy fixture. That is why it is a warning. The
+      reload and the client check below are what prove the state.
+
+  - id: r5_admin_reload_tenant_page
+    type: navigate
+    persona: admin
+    severity: error
+    description: Reload the tenant admin page from the server
+    url: /admin/dashboard
+    intent: Return to the list, then open the same row again so the plan badge is server-rendered.
+
+  - id: r5_admin_open_upgrade_tenant_again
+    type: click
+    persona: admin
+    severity: error
+    description: Open the same tenant again
+    selector: 'table tr:has(a[href="/review/${QA_UPGRADE_REVIEW_TOKEN}"]) a:has-text("Review")'
+    intent: Same row, found by the same review token.
+
+  - id: r5_admin_assert_tier_standard
+    type: assert_text
+    persona: admin
+    severity: error
+    description: The plan badge reads standard
+    selector: 'div:has(> h2:has-text("Billing & Plan")) > span'
+    contains: standard
+    timeout_ms: 15000
+    intent: The server-rendered Billing & Plan badge shows the standard tier.
+
+  - id: r6_client_navigate_billing
+    type: navigate
+    persona: client
+    severity: error
+    description: Open the upgrade tenant's Billing tab as the client
+    url: /edit/${QA_UPGRADE_REVIEW_TOKEN}?tab=billing
+    intent: Check what Scene 8 will see.
+
+  - id: r6_client_assert_premium_upgrade
+    type: wait_for
+    persona: client
+    severity: error
+    description: The Premium upgrade button renders
+    selector: '[data-testid="upgrade-btn-premium"]'
+    timeout_ms: 15000
+    intent: Scene 8 clicks this button. A Standard tenant is offered Premium.
+
+  - id: r6_client_assert_no_standard_card
+    type: wait_for
+    persona: client
+    severity: error
+    description: No Standard upgrade card (the tenant is already on Standard)
+    selector: '[data-testid="upgrade-plan-card-standard"]'
+    state: hidden
+    timeout_ms: 5000
+    intent: Confirms the tenant is on Standard, not below it.

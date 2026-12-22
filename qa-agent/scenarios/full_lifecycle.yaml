@@ -8,6 +8,8 @@ description: >
 
   The client persona uses the QA upgrade-path tenant (QA_UPGRADE_REVIEW_TOKEN):
   standard tier, built free starter variant, funnel_stage free_build_ready.
+  Scene 8 upgrades it to Premium, so the workflow resets it to Standard first
+  (scenarios/reset_upgrade_tenant.yaml).
 
   Requires: Stripe test mode, Resend test mode.
   Target: qa.rankedceo.com (weekly run only).
@@ -370,25 +372,29 @@ steps:
     type: wait_for
     persona: client
     severity: warning
-    description: Upgrade plan cards are visible
-    selector: '[data-testid^="upgrade-plan-card-"]'
+    description: Premium upgrade plan card is visible
+    selector: '[data-testid="upgrade-plan-card-premium"]'
     timeout_ms: 8000
-    intent: At least one upgrade plan card should be visible on the billing tab
+    intent: A Standard tenant is offered the Premium card on the billing tab
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # SCENE 8: Client — Initiate Stripe Checkout (standard plan)
+  # SCENE 8: Client — Initiate Stripe Checkout (premium plan, from a Standard tenant)
   # NOTE: StripeAdapter.fillCheckoutForm() is called by the step executor
   # when it encounters the stripe_checkout step type in the scenario runner.
   # For the YAML, we assert the redirect happened after the click.
   # ═══════════════════════════════════════════════════════════════════════════
 
-  - id: s8_client_click_upgrade_standard
+  - id: s8_client_click_upgrade_premium
     type: click
     persona: client
     severity: error
-    description: Client clicks Upgrade on standard plan
-    selector: '[data-testid="upgrade-btn-standard"]'
-    intent: Client initiates upgrade to standard plan — should redirect to Stripe checkout
+    description: Client clicks Upgrade on the premium plan
+    selector: '[data-testid="upgrade-btn-premium"]'
+    intent: >
+      The upgrade tenant is on the Standard tier, and the Billing tab only offers
+      tiers above the current one, so Premium is the only upgrade card that
+      renders. Clicking it should redirect to Stripe checkout. The weekly workflow
+      resets the tenant to Standard before this run.
 
   - id: s8_client_assert_stripe_redirect
     type: wait_for

@@ -9,6 +9,7 @@
     "smoke": "tsx src/cli.ts --scenario scenarios/smoke.yaml",
     "full": "tsx src/cli.ts --scenario scenarios/full_lifecycle.yaml --mode full",
     "premium": "tsx src/cli.ts --scenario scenarios/premium_tenant.yaml --mode full",
+    "reset-upgrade": "tsx src/cli.ts --scenario scenarios/reset_upgrade_tenant.yaml --mode smoke",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

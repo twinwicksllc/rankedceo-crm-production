@@ -15,9 +15,13 @@ import WebSocket from "ws";
 type AnyClient = ReturnType<typeof createClient<any, any>>;
 
 export class SupabaseAdapter {
-  private client: AnyClient;
+  // Built on first use, not in the constructor. A scenario that never touches the
+  // database (for example the UI-only upgrade-tenant reset) can then run without
+  // any Supabase service-role credential in its environment.
+  private clientInstance?: AnyClient;
 
-  constructor() {
+  private get client(): AnyClient {
+    if (this.clientInstance) return this.clientInstance;
     // The project uses WaaS-prefixed variable names because this Vercel project
     // serves both the WaaS product and the CRM product from the same deployment.
     // Accept both the short form (SUPABASE_URL) and the WaaS-prefixed form so
@@ -34,7 +38,7 @@ export class SupabaseAdapter {
           "  or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY  (fallback)",
       );
     }
-    this.client = createClient(url, key, {
+    this.clientInstance = createClient(url, key, {
       db: { schema: "qa" },
       auth: { persistSession: false },
       // Node.js 20 doesn't have native WebSocket — provide ws package as transport
@@ -43,6 +47,7 @@ export class SupabaseAdapter {
         transport: WebSocket as unknown as typeof globalThis.WebSocket,
       },
     });
+    return this.clientInstance;
   }
 
   /**
