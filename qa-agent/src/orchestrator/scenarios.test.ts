@@ -183,5 +183,5 @@ test("weekly workflow resets the upgrade tenant before the full lifecycle, fail-
   assert.equal((steps[full] as { if?: string }).if, undefined, "full lifecycle runs only if the reset passed");
   assert.ok("QA_UPGRADE_REVIEW_TOKEN" in r.env);
   // No payment, mail or self-heal credentials for the reset.
-  for (const k of Object.keys(r.env)) assert.ok(!/STRIPE|RESEND|OPENAI|SELF_HEAL/.test(k), k);
+  for (const k of Object.keys(r.env)) assert.ok(!/STRIPE|RESEND|OPENAI|SELF_HEAL|SERVICE_ROLE/.test(k), k);
 });

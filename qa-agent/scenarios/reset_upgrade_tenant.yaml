@@ -148,7 +148,7 @@ steps:
     persona: admin
     severity: error
     description: The plan badge reads standard
-    selector: 'div:has(> h2:has-text("Billing")) > span'
+    selector: 'div:has(> h2:has-text("Billing & Plan")) > span'
     contains: standard
     timeout_ms: 15000
     intent: The server-rendered Billing & Plan badge shows the standard tier.
