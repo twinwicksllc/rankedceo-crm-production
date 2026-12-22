@@ -78,3 +78,9 @@ jobs:
 
       - name: Unit tests at declared floor
         run: npm test
+
+      - name: Install QA agent dependencies (floor)
+        run: npm ci --prefix qa-agent
+
+      - name: Typecheck QA agent at declared floor
+        run: npm run typecheck:qa
