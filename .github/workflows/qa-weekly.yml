@@ -53,6 +53,29 @@ jobs:
         working-directory: qa-agent
         run: npx playwright install-deps chromium
 
+      # Scene 8 upgrades the QA upgrade tenant to Premium, after which no upgrade card
+      # renders. Put it back on Standard through the admin Change Plan panel first.
+      # Fail-closed: if the reset cannot prove the tenant is back on Standard (or the
+      # secrets are missing), this step fails and the full lifecycle below is skipped.
+      # No self-heal key is passed here, so a failed selector is never "healed".
+      - name: Reset upgrade tenant to Standard (pre-run)
+        working-directory: qa-agent
+        env:
+          QA_BASE_URL: https://qa.rankedceo.com
+          QA_ADMIN_EMAIL: ${{ secrets.QA_ADMIN_EMAIL }}
+          QA_ADMIN_PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
+          QA_CLIENT_REVIEW_TOKEN: ${{ secrets.QA_CLIENT_REVIEW_TOKEN }}
+          QA_UPGRADE_REVIEW_TOKEN: ${{ secrets.QA_UPGRADE_REVIEW_TOKEN }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.QA_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_WAAS_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          WAAS_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: npm run reset-upgrade
+
       - name: Run full lifecycle suite
         working-directory: qa-agent
         env:
