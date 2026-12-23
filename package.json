@@ -50,7 +50,7 @@
     "@supabase/ssr": "^0.10.2",
     "@supabase/supabase-js": "^2.39.0",
     "@tanstack/react-table": "^8.11.2",
-    "@types/node": "^20.10.6",
+    "@types/node": "^22.15.0",
     "@types/papaparse": "^5.3.14",
     "@types/react": "^18.2.46",
     "@types/react-dom": "^18.2.18",
@@ -104,6 +104,6 @@
     "postcss-selector-parser": "7.1.6"
   },
   "engines": {
-    "node": ">=20.9.0"
+    "node": ">=22.15.0 <23"
   }
 }
