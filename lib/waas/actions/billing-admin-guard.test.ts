@@ -159,6 +159,17 @@ before(async () => {
     "node:module registerHooks (Node >= 22.15 / 24) is required to mock billing/guard module boundaries",
   );
 
+  const stripTypeScriptTypes = (
+    nodeModule as unknown as {
+      stripTypeScriptTypes?: (code: string) => string;
+    }
+  ).stripTypeScriptTypes;
+  assert.equal(
+    typeof stripTypeScriptTypes,
+    "function",
+    "node:module stripTypeScriptTypes (Node >= 22.13) is required to load .ts/.mts modules synchronously in the load hook",
+  );
+
   hookHandle = registerHooks!({
     resolve(specifier, context, nextResolve) {
       if (Object.prototype.hasOwnProperty.call(VIRTUAL_MODULES, specifier)) {
@@ -181,6 +192,18 @@ before(async () => {
           source: VIRTUAL_MODULES[key],
           shortCircuit: true,
         };
+      }
+      if (url.startsWith("file:")) {
+        const filePath = fileURLToPath(url);
+        if (filePath.endsWith(".ts") || filePath.endsWith(".mts")) {
+          const source = readFileSync(filePath, "utf8");
+          const stripped = stripTypeScriptTypes!(source);
+          return {
+            format: "module",
+            source: stripped,
+            shortCircuit: true,
+          };
+        }
       }
       return nextLoad(url, context);
     },
