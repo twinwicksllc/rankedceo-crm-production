@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildLeaderboard, computeKeywordPerformance } from "./leaderboard";
+import {
+  buildLeaderboard,
+  computeKeywordPerformance,
+  hasCompetitorComparison,
+} from "./leaderboard";
 import type { RankResult, SearchRankReport } from "../serper/types";
 
 function rank(url: string, domain: string, position: number | null): RankResult {
@@ -172,4 +176,35 @@ test("leaderboard: the target is always present and marked, locality unset", () 
   assert.equal(entries[0].rank, 1);
   assert.equal(entries[0].bestPosition, null);
   assert.equal(entries[0].isLocal, undefined);
+});
+
+// ---------------------------------------------------------------------------
+// hasCompetitorComparison
+// ---------------------------------------------------------------------------
+
+test("hasCompetitorComparison: false for empty, null, undefined, or target-only leaderboard", () => {
+  assert.equal(hasCompetitorComparison(null), false);
+  assert.equal(hasCompetitorComparison(undefined), false);
+  assert.equal(hasCompetitorComparison([]), false);
+
+  const targetOnly = buildLeaderboard("https://acme.com/", [], [report("k", 4)]);
+  assert.equal(targetOnly.length, 1);
+  assert.equal(hasCompetitorComparison(targetOnly), false);
+});
+
+test("hasCompetitorComparison: true whenever at least one competitor entry exists", () => {
+  const withRankedCompetitor = buildLeaderboard(
+    "https://acme.com/",
+    ["https://rival.com/"],
+    [report("k", 4, [rank("https://rival.com/", "rival.com", 2)])],
+  );
+  assert.equal(hasCompetitorComparison(withRankedCompetitor), true);
+
+  // Even when the compared competitor is unranked, a comparison was performed.
+  const withUnrankedCompetitor = buildLeaderboard(
+    "https://acme.com/",
+    ["https://rival.com/"],
+    [report("k", null, [])],
+  );
+  assert.equal(hasCompetitorComparison(withUnrankedCompetitor), true);
 });
