@@ -329,11 +329,13 @@ function SiteReadyCTA({
   templateSlug,
   aiStatus,
   previewUrl,
+  canEdit,
   onGoToEdit,
 }: {
   templateSlug: string | null;
   aiStatus: "in_progress" | "completed" | "failed" | null;
   previewUrl: string;
+  canEdit: boolean;
   onGoToEdit: () => void;
 }) {
   const templateDisplay = templateSlug
@@ -400,13 +402,15 @@ function SiteReadyCTA({
         >
           👁️ Preview your site
         </a>
-        <button
-          type="button"
-          onClick={onGoToEdit}
-          className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 transition-colors shadow-sm"
-        >
-          ✏️ Start editing
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={onGoToEdit}
+            className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 transition-colors shadow-sm"
+          >
+            ✏️ Start editing
+          </button>
+        )}
       </div>
     </div>
   );
@@ -543,6 +547,8 @@ interface PortalHomeProps {
   data: TenantPortalData;
   /** No site variant yet: show the pending-review page instead of the dashboard. */
   awaitingBuild?: boolean;
+  /** Whether a selectable variant exists so Edit/History tabs are available. */
+  canEdit?: boolean;
   onGoToEdit: () => void;
   onGoToHistory: () => void;
 }
@@ -553,6 +559,7 @@ export function PortalHome({
   reviewToken,
   data,
   awaitingBuild = false,
+  canEdit = true,
   onGoToEdit,
   onGoToHistory,
 }: PortalHomeProps) {
@@ -573,6 +580,7 @@ export function PortalHome({
 
   // Determine if the site build has completed (Tier 1 done or funnel stage >= free_build_ready)
   const buildDone = isStarterBuildReady(siteStatus);
+  const editorReady = buildDone && canEdit;
   // Still in initial build: Tier 1 not done yet
   const buildInProgress =
     !buildDone && siteStatus.tenantStatus === "onboarding";
@@ -804,8 +812,8 @@ export function PortalHome({
 
         {/* ── Quick actions ── disabled / greyed when build is in progress */}
         <div className="mb-5 grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {/* Edit Content — active as soon as buildDone; disabled while building */}
-          {buildDone ? (
+          {/* Edit Content — active only when build is done and a selectable variant exists */}
+          {editorReady ? (
             <button
               type="button"
               onClick={onGoToEdit}
@@ -829,7 +837,9 @@ export function PortalHome({
                   Edit Content
                 </p>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Available once site is built
+                  {buildDone
+                    ? "Available once editor variant is ready"
+                    : "Available once site is built"}
                 </p>
               </div>
             </div>
@@ -886,9 +896,10 @@ export function PortalHome({
 
           <button
             type="button"
-            onClick={onGoToHistory}
+            disabled={!editorReady}
+            onClick={editorReady ? onGoToHistory : undefined}
             className={`flex flex-col items-start gap-2 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-all group ${
-              buildDone
+              editorReady
                 ? "hover:border-slate-300 hover:shadow-md"
                 : "opacity-50 cursor-not-allowed pointer-events-none"
             }`}
@@ -896,7 +907,7 @@ export function PortalHome({
             <span className="text-2xl">🕐</span>
             <div>
               <p
-                className={`text-sm font-semibold mt-0 ${buildDone ? "text-slate-800 group-hover:text-slate-900" : "text-slate-400"}`}
+                className={`text-sm font-semibold mt-0 ${editorReady ? "text-slate-800 group-hover:text-slate-900" : "text-slate-400"}`}
               >
                 Edit History
               </p>
@@ -927,7 +938,7 @@ export function PortalHome({
             <h2 className="text-sm font-semibold text-slate-700">
               Recent Changes
             </h2>
-            {editCount > 5 && (
+            {editCount > 5 && editorReady && (
               <button
                 type="button"
                 onClick={onGoToHistory}
@@ -958,6 +969,7 @@ export function PortalHome({
                 templateSlug={siteStatus.templateSlugDisplay}
                 aiStatus={siteStatus.aiEnhancementStatus}
                 previewUrl={previewUrl}
+                canEdit={canEdit}
                 onGoToEdit={onGoToEdit}
               />
             )}
@@ -983,11 +995,11 @@ export function PortalHome({
                 stripeCustomerId: null,
                 stripeSubscriptionId: null,
                 hasActiveSubscription: billingStatus.hasActiveSubscription,
+                launchPayment: null,
                 planDisplay:
                   WAAS_PLAN_DISPLAY[
                     billingStatus.packageTier as WaasPackageTier
                   ],
-                launchPayment: null,
               }}
             />
           </div>
