@@ -59,29 +59,36 @@ export async function saveOnboardingStepTemplate(
     const now = new Date().toISOString();
 
     const matchedTemplate = findTemplateBySlug(data.selected_template_slug);
-    const requestedSlug =
-      matchedTemplate?.slug ??
-      (typeof data.selected_template_slug === "string" &&
-      data.selected_template_slug.trim()
-        ? data.selected_template_slug.trim()
-        : null);
-
-    if (!requestedSlug) {
+    if (!matchedTemplate) {
       return { success: false, error: "Please select a valid template." };
     }
+    const requestedSlug = matchedTemplate.slug;
 
     // 1. Always persist the chosen template slug onto `tenants.brand_config`
     //    so it survives even if `site_templates` or `tenant_site_config` has
     //    schema/FK gaps in an environment.
-    const { data: tenantSnapshot } = await supabase
+    const { data: tenantSnapshot, error: snapshotError } = await supabase
       .from("tenants")
       .select("brand_config")
       .eq("id", tenantId)
       .single();
 
+    if (snapshotError || !tenantSnapshot) {
+      return {
+        success: false,
+        error: snapshotError?.message ?? "Tenant not found.",
+      };
+    }
+
+    const rawBrandConfig = (
+      tenantSnapshot as { brand_config?: unknown }
+    ).brand_config;
     const existingBrandConfig =
-      (tenantSnapshot as { brand_config?: Record<string, unknown> } | null)
-        ?.brand_config ?? {};
+      rawBrandConfig &&
+      typeof rawBrandConfig === "object" &&
+      !Array.isArray(rawBrandConfig)
+        ? (rawBrandConfig as Record<string, unknown>)
+        : {};
 
     const { error: tenantUpdateError } = await updateTenantWithFallback(
       supabase,
