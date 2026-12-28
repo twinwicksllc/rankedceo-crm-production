@@ -201,28 +201,77 @@ test("getDisplayScore: v2 flag without components falls back to legacy", () => {
   assert.equal(d.score, 50);
 });
 
-test("reconcileCompetitiveScore: never claims perfection when search visibility is 0", () => {
+test("reconcileCompetitiveScore: prefers actual ranked-keyword count over visibility === 0", () => {
   assert.equal(reconcileCompetitiveScore(0, 100), 0);
   assert.equal(reconcileCompetitiveScore(0, 75), 0);
   assert.equal(reconcileCompetitiveScore(0, null), null);
   assert.equal(reconcileCompetitiveScore(45, 100), 100);
   assert.equal(reconcileCompetitiveScore(null, 80), 80);
+  // Position 100 scores 0 points and near-bottom ranks round to 0 visibility,
+  // but if at least one keyword actually ranks, preserve the competitive score.
+  assert.equal(reconcileCompetitiveScore(0, 75, 1), 75);
+  assert.equal(reconcileCompetitiveScore(0, 60, 2), 60);
+  // Confirmed 0 ranked keywords still clears competitive score.
+  assert.equal(reconcileCompetitiveScore(0, 100, 0), 0);
+  assert.equal(reconcileCompetitiveScore(null, 80, 0), 0);
 });
 
-test("v3: competitive position cannot be 100 when search visibility is 0", () => {
-  const r = computeOverallScoreV2({
+test("v3: competitive position cannot be 100 when 0 keywords rank, but is preserved when keywords rank at near-bottom positions (visibility rounds to 0)", () => {
+  const zeroRanked = computeOverallScoreV2({
     ...full,
     visibility: 0,
+    rankedKeywords: 0,
     competitive: 100,
     localPack: null,
     gbp: null,
   });
-  const comp = r.components.find((c) => c.key === "competitive");
-  assert.equal(comp?.measured, true);
-  assert.equal(comp?.score, 0);
-  assert.equal(comp?.contribution, 0);
-  // With visibility=0 (37.5%) and competitive=0 (18.75%), overall cannot exceed ~44
-  assert.ok(r.score <= 45, `expected <= 45, got ${r.score}`);
+  const zeroComp = zeroRanked.components.find((c) => c.key === "competitive");
+  assert.equal(zeroComp?.measured, true);
+  assert.equal(zeroComp?.score, 0);
+  assert.equal(zeroComp?.contribution, 0);
+  assert.ok(zeroRanked.score <= 45, `expected <= 45, got ${zeroRanked.score}`);
+
+  // Example: 1 keyword at position 100 (or 99 across 5 terms) -> visibility rounds to 0
+  const nearBottomVisibility = searchVisibilityScore([100, null, null, null, null], 5);
+  assert.equal(nearBottomVisibility, 0);
+  const nearBottom = computeOverallScoreV2({
+    ...full,
+    visibility: nearBottomVisibility,
+    rankedKeywords: 1,
+    competitive: 70,
+    localPack: null,
+    gbp: null,
+  });
+  const nearBottomComp = nearBottom.components.find((c) => c.key === "competitive");
+  assert.equal(nearBottomComp?.score, 70);
+  assert.ok(nearBottom.score > zeroRanked.score);
+});
+
+test("getDisplayScore: preserves competitive score on stored report when measured_keywords > 0 even if visibility rounded to 0", () => {
+  const d = getDisplayScore({
+    performance_score: 90,
+    seo_score: 100,
+    mobile_score: 90,
+    accessibility_score: 100,
+    measured_keywords: 1,
+    evaluated_keywords: 5,
+    overall_score: 52,
+    score_version: 3,
+    overall_score_components: [
+      { label: "Google search visibility", weight: 0.375, score: 0, contribution: 0, measured: true },
+      { label: "Competitive position", weight: 0.1875, score: 70, contribution: 13.1, measured: true },
+      { label: "On-page SEO", weight: 0.125, score: 80, contribution: 10, measured: true },
+      { label: "Site speed (mobile)", weight: 0.1875, score: 90, contribution: 16.9, measured: true },
+      { label: "Lighthouse SEO", weight: 0.05, score: 100, contribution: 5, measured: true },
+      { label: "Accessibility", weight: 0.0375, score: 100, contribution: 3.8, measured: true },
+      { label: "Best practices", weight: 0.0375, score: 100, contribution: 3.8, measured: true },
+    ],
+    overall_score_formula: "38% Google search visibility + 19% Competitive position",
+  });
+  const comp = d.components.find((c) => c.label === "Competitive position");
+  assert.equal(comp?.score, 70);
+  assert.equal(d.score, 52);
+  assert.equal(d.grade, "C");
 });
 
 test("getDisplayScore: reconciles stored report claiming Competitive position 100 with 0/5 keywords ranking", () => {
