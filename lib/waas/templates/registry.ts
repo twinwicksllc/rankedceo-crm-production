@@ -1862,7 +1862,7 @@ function gateSectionContent(
     return section.content;
   }
   if (allow247 && allowSameDay) {
-    return section.content;
+    return section.content as unknown as Record<string, unknown>;
   }
 
   const content = { ...(section.content as Record<string, unknown>) };
