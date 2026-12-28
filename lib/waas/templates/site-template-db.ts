@@ -80,16 +80,19 @@ export function resolveEffectiveSelectedTemplateSlug(input: {
     input.brandConfig,
   );
 
-  // Prefer the client's explicit registered selection if linked is missing or legacy "default".
-  const validLinked = findTemplateBySlug(linked)?.slug ?? null;
+  // Prefer the client's explicit registered selection over a potentially stale
+  // linked `site_templates` row (e.g. when client selection updates
+  // `client_selected_template_slug` without updating `template_id`), matching
+  // Tier 1's `resolveTemplate` precedence.
   const validClientSelected = findTemplateBySlug(clientSelected)?.slug ?? null;
+  const validLinked = findTemplateBySlug(linked)?.slug ?? null;
 
-  if (validLinked) return validLinked;
   if (validClientSelected) return validClientSelected;
+  if (validLinked) return validLinked;
   if (brandSelected) return brandSelected;
 
   if (input.fallbackToRaw) {
-    return linked || clientSelected || null;
+    return clientSelected || linked || null;
   }
   return null;
 }
@@ -192,17 +195,42 @@ export async function ensureSiteTemplateRecord(
   return null;
 }
 
+const REQUIRED_TENANT_SITE_CONFIG_COLUMNS = new Set([
+  "tenant_id",
+  "active_sections_json",
+  "template_id",
+]);
+
+function hasPersistableConfigFields(payload: Record<string, unknown>): boolean {
+  return Object.keys(payload).some(
+    (key) => key !== "tenant_id" && key !== "updated_at",
+  );
+}
+
 /**
  * Schema-resilient upsert into `tenant_site_config`.
- * Strips unknown columns reported by PostgREST schema cache (e.g. unmigrated
- * columns) or FK-rejected `client_selected_template_slug` on retry so core
- * fields like `active_sections_json` and `template_id` are never silently lost.
+ * Strips unknown optional columns reported by PostgREST schema cache (e.g.
+ * unmigrated lifecycle columns) or FK-rejected `client_selected_template_slug`
+ * on retry so core fields like `active_sections_json` and `template_id` are
+ * never silently lost.
+ *
+ * Returns an error (never fake success) if `tenant_site_config` itself is
+ * missing, if a required column (`active_sections_json`, `template_id`, or any
+ * caller-supplied `requiredColumns`) is missing, or if stripping optional
+ * columns leaves no persistable fields to write.
  */
 export async function upsertTenantSiteConfigWithFallback(
   supabase: SiteTemplateDbClient,
   payload: Record<string, unknown>,
+  options?: { requiredColumns?: string[] },
 ): Promise<{ error: { message: string } | null }> {
   const mutablePayload: Record<string, unknown> = { ...payload };
+  const requiredCols = new Set<string>(REQUIRED_TENANT_SITE_CONFIG_COLUMNS);
+  if (options?.requiredColumns) {
+    for (const col of options.requiredColumns) {
+      requiredCols.add(col);
+    }
+  }
 
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const { error } = await supabase
@@ -213,14 +241,17 @@ export async function upsertTenantSiteConfigWithFallback(
 
     const msg = error.message ?? "";
     if (isMissingTableError(msg, "tenant_site_config")) {
-      return { error: null };
+      return { error: { message: msg } };
     }
 
     const missingCol = parseMissingColumnForTable(msg, "tenant_site_config");
     if (missingCol && missingCol in mutablePayload) {
+      if (requiredCols.has(missingCol)) {
+        return { error: { message: msg } };
+      }
       delete mutablePayload[missingCol];
-      if (Object.keys(mutablePayload).length <= 1) {
-        return { error: null };
+      if (!hasPersistableConfigFields(mutablePayload)) {
+        return { error: { message: msg } };
       }
       continue;
     }
@@ -229,9 +260,12 @@ export async function upsertTenantSiteConfigWithFallback(
       isClientSelectedSlugFkError(msg) &&
       "client_selected_template_slug" in mutablePayload
     ) {
+      if (requiredCols.has("client_selected_template_slug")) {
+        return { error: { message: msg } };
+      }
       delete mutablePayload.client_selected_template_slug;
-      if (Object.keys(mutablePayload).length <= 1) {
-        return { error: null };
+      if (!hasPersistableConfigFields(mutablePayload)) {
+        return { error: { message: msg } };
       }
       continue;
     }
