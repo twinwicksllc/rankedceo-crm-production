@@ -24,6 +24,8 @@ import {
   reorderVariantSections,
 } from "@/lib/waas/actions/admin";
 import { SectionReorderPanel } from "./section-reorder-panel";
+import { LocalTime } from "../local-time";
+import { buildAdminPreviewUrl } from "@/lib/waas/templates/preview-url";
 
 type Viewport = "desktop" | "mobile";
 
@@ -244,9 +246,11 @@ function normalizeSectionOrders(sections: SectionConfig[]): SectionConfig[] {
 
 export function AIVariantsPanel({
   tenantId,
+  reviewToken,
   initialVariants,
 }: {
   tenantId: string;
+  reviewToken?: string | null;
   initialVariants: AdminSiteVariant[];
 }) {
   const [variants, setVariants] = useState<AdminSiteVariant[]>(initialVariants);
@@ -296,20 +300,17 @@ export function AIVariantsPanel({
     "all" | VariantLifecycleTelemetry["events"][number]["actorType"]
   >("all");
 
-  const isReviewLocked = useMemo(
-    () =>
-      variants.some(
-        (variant) =>
-          variant.status === "sent_to_review" || variant.status === "selected",
-      ),
-    [variants],
-  );
   const hasSelectedVariant = useMemo(
     () => variants.some((variant) => variant.status === "selected"),
     [variants],
   );
-
-  const previewBase = useMemo(() => `/_preview/${tenantId}`, [tenantId]);
+  const isReviewActive = useMemo(
+    () =>
+      !hasSelectedVariant &&
+      variants.some((variant) => variant.status === "sent_to_review"),
+    [variants, hasSelectedVariant],
+  );
+  const isReviewLocked = hasSelectedVariant || isReviewActive;
 
   const filteredLifecycleEvents = useMemo(() => {
     if (!lifecycleTelemetry) return [];
@@ -381,24 +382,34 @@ export function AIVariantsPanel({
 
   const loadReadinessReport = async () => {
     setIsReadinessLoading(true);
-    const result = await getVariantReviewReadiness(tenantId);
-    if (result.success && result.data) {
-      setReadinessReport(result.data);
-    } else {
+    try {
+      const result = await getVariantReviewReadiness(tenantId);
+      if (result?.success && result.data) {
+        setReadinessReport(result.data);
+      } else {
+        setReadinessReport(null);
+      }
+    } catch {
       setReadinessReport(null);
+    } finally {
+      setIsReadinessLoading(false);
     }
-    setIsReadinessLoading(false);
   };
 
   const loadLifecycleTelemetry = async () => {
     setIsLifecycleLoading(true);
-    const result = await getVariantLifecycleTelemetry(tenantId);
-    if (result.success && result.data) {
-      setLifecycleTelemetry(result.data);
-    } else {
+    try {
+      const result = await getVariantLifecycleTelemetry(tenantId);
+      if (result?.success && result.data) {
+        setLifecycleTelemetry(result.data);
+      } else {
+        setLifecycleTelemetry(null);
+      }
+    } catch {
       setLifecycleTelemetry(null);
+    } finally {
+      setIsLifecycleLoading(false);
     }
-    setIsLifecycleLoading(false);
   };
 
   const refreshVariants = async () => {
@@ -453,7 +464,9 @@ export function AIVariantsPanel({
     startTransition(async () => {
       if (isReviewLocked) {
         setMessage(
-          "Variants are locked during active client review. Unlock variants before regenerating.",
+          hasSelectedVariant
+            ? "Client has already selected a direction. Use Reopen Review Cycle before regenerating."
+            : "Variants are locked during active client review. Unlock variants before regenerating.",
         );
         return;
       }
@@ -476,7 +489,9 @@ export function AIVariantsPanel({
     startTransition(async () => {
       if (isReviewLocked) {
         setMessage(
-          "Client review is already active. Unlock variants before starting a new send cycle.",
+          hasSelectedVariant
+            ? "Client has already selected a direction. Use Reopen Review Cycle before starting a new send cycle."
+            : "Client review is already active. Unlock variants before starting a new send cycle.",
         );
         return;
       }
@@ -539,14 +554,21 @@ export function AIVariantsPanel({
 
   const loadVariantHistory = async (variantIndex: number) => {
     setLoadingHistoryIndex(variantIndex);
-    const result = await getVariantEditHistory(tenantId, variantIndex, 8);
-    if (result.success && result.data) {
-      setHistoryByVariant((prev) => ({
-        ...prev,
-        [variantIndex]: result.data ?? [],
-      }));
+    try {
+      const result = await getVariantEditHistory(tenantId, variantIndex, 8);
+      if (result?.success && result.data) {
+        setHistoryByVariant((prev) => ({
+          ...prev,
+          [variantIndex]: result.data ?? [],
+        }));
+      }
+    } catch {
+      // Preserve existing history on transient load errors while clearing spinner.
+    } finally {
+      setLoadingHistoryIndex((current) =>
+        current === variantIndex ? null : current,
+      );
     }
-    setLoadingHistoryIndex(null);
   };
 
   const handleSaveVariant = (variant: AdminSiteVariant) => {
@@ -556,7 +578,9 @@ export function AIVariantsPanel({
     startTransition(async () => {
       if (isReviewLocked) {
         setMessage(
-          "Variants are locked during active client review. Unlock variants before saving edits.",
+          hasSelectedVariant
+            ? "Client has already selected a direction. Use Reopen Review Cycle before saving edits."
+            : "Variants are locked during active client review. Unlock variants before saving edits.",
         );
         return;
       }
@@ -590,7 +614,9 @@ export function AIVariantsPanel({
     startTransition(async () => {
       if (isReviewLocked) {
         setMessage(
-          "Variants are locked during active client review. Unlock variants before saving edits.",
+          hasSelectedVariant
+            ? "Client has already selected a direction. Use Reopen Review Cycle before saving edits."
+            : "Variants are locked during active client review. Unlock variants before saving edits.",
         );
         return;
       }
@@ -691,16 +717,34 @@ export function AIVariantsPanel({
   // start true); the Refresh buttons use loadReadinessReport/loadLifecycleTelemetry.
   useEffect(() => {
     let cancelled = false;
-    void getVariantReviewReadiness(tenantId).then((result) => {
-      if (cancelled) return;
-      setReadinessReport(result.success && result.data ? result.data : null);
-      setIsReadinessLoading(false);
-    });
-    void getVariantLifecycleTelemetry(tenantId).then((result) => {
-      if (cancelled) return;
-      setLifecycleTelemetry(result.success && result.data ? result.data : null);
-      setIsLifecycleLoading(false);
-    });
+    void getVariantReviewReadiness(tenantId)
+      .then((result) => {
+        if (cancelled) return;
+        setReadinessReport(result?.success && result.data ? result.data : null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setReadinessReport(null);
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setIsReadinessLoading(false);
+      });
+    void getVariantLifecycleTelemetry(tenantId)
+      .then((result) => {
+        if (cancelled) return;
+        setLifecycleTelemetry(
+          result?.success && result.data ? result.data : null,
+        );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLifecycleTelemetry(null);
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setIsLifecycleLoading(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -908,7 +952,9 @@ export function AIVariantsPanel({
 
       {isReviewLocked && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
-          Variant editing is locked while client review is active.
+          {hasSelectedVariant
+            ? "Client has selected a direction — variant editing is locked. To edit or regenerate variants, use Reopen Review Cycle below (reason required)."
+            : "Variant editing is locked while client review is active. Use Unlock For Editing to resume edits."}
         </div>
       )}
 
@@ -1041,11 +1087,11 @@ export function AIVariantsPanel({
                   Last Sent
                 </p>
                 <p className="mt-1 text-sm text-white font-semibold">
-                  {lifecycleTelemetry.lastReviewSentAt
-                    ? new Date(
-                        lifecycleTelemetry.lastReviewSentAt,
-                      ).toLocaleString()
-                    : "Never"}
+                  <LocalTime
+                    iso={lifecycleTelemetry.lastReviewSentAt}
+                    mode="datetime"
+                    fallback="Never"
+                  />
                 </p>
               </div>
               <div className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2">
@@ -1053,11 +1099,11 @@ export function AIVariantsPanel({
                   Last Unlock
                 </p>
                 <p className="mt-1 text-sm text-white font-semibold">
-                  {lifecycleTelemetry.lastUnlockedAt
-                    ? new Date(
-                        lifecycleTelemetry.lastUnlockedAt,
-                      ).toLocaleString()
-                    : "Never"}
+                  <LocalTime
+                    iso={lifecycleTelemetry.lastUnlockedAt}
+                    mode="datetime"
+                    fallback="Never"
+                  />
                 </p>
               </div>
             </div>
@@ -1076,9 +1122,14 @@ export function AIVariantsPanel({
                       Status: {variant.status.replace(/_/g, " ")}
                     </p>
                     <p className="text-[11px] text-white/45 mt-1">
-                      {variant.updatedAt
-                        ? `Updated ${new Date(variant.updatedAt).toLocaleString()}`
-                        : "No update timestamp"}
+                      {variant.updatedAt ? (
+                        <>
+                          Updated{" "}
+                          <LocalTime iso={variant.updatedAt} mode="datetime" />
+                        </>
+                      ) : (
+                        "No update timestamp"
+                      )}
                     </p>
                   </div>
                 ))}
@@ -1227,7 +1278,7 @@ export function AIVariantsPanel({
                           : ""}
                       </p>
                       <p className="text-[11px] text-white/45 mt-1">
-                        {new Date(event.createdAt).toLocaleString()}
+                        <LocalTime iso={event.createdAt} mode="datetime" />
                       </p>
                     </div>
                   ))}
@@ -1448,13 +1499,25 @@ export function AIVariantsPanel({
                   className="mx-auto overflow-hidden rounded-lg border border-white/10 bg-white"
                   style={{ width: VIEWPORT_WIDTH[viewport], maxWidth: "100%" }}
                 >
-                  <iframe
-                    title={`Variant ${variant.variant_index} preview`}
-                    src={`${previewBase}?variant=${variant.variant_index}`}
-                    className="h-[560px] w-full border-0"
-                    loading="lazy"
-                    sandbox="allow-same-origin allow-scripts allow-forms"
-                  />
+                  {(() => {
+                    const variantPreviewUrl = buildAdminPreviewUrl({
+                      reviewToken,
+                      variant: variant.variant_index,
+                    });
+                    return variantPreviewUrl ? (
+                      <iframe
+                        title={`Variant ${variant.variant_index} preview`}
+                        src={variantPreviewUrl}
+                        className="h-[560px] w-full border-0"
+                        loading="lazy"
+                        sandbox="allow-same-origin allow-scripts allow-forms"
+                      />
+                    ) : (
+                      <div className="flex h-[560px] items-center justify-center bg-slate-950/60 px-4 text-center text-xs text-white/50">
+                        Preview unavailable — review token not yet provisioned.
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1956,7 +2019,10 @@ export function AIVariantsPanel({
                                     {entry.summary ?? "Variant snapshot"}
                                   </p>
                                   <p className="text-[10px] text-white/45 mt-0.5">
-                                    {new Date(entry.createdAt).toLocaleString()}
+                                    <LocalTime
+                                      iso={entry.createdAt}
+                                      mode="datetime"
+                                    />
                                   </p>
                                   <button
                                     type="button"
