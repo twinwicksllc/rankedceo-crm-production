@@ -77,6 +77,36 @@ describe("parseLocationString & resolveLocationFromAudit", () => {
     );
   });
 
+  it("handles standalone trailing ZIP after a recognized state (NAP format)", () => {
+    assert.deepEqual(
+      parseLocationString("123 Main St, Lake Villa, IL, 60046"),
+      { city: "Lake Villa", state: "IL" },
+    );
+    assert.deepEqual(
+      parseLocationString("123 Main St, Lake Villa, IL, 60046, USA"),
+      { city: "Lake Villa", state: "IL" },
+    );
+    assert.deepEqual(
+      parseLocationString("123 Main St, Lake Villa, Illinois, 60046-1234"),
+      { city: "Lake Villa", state: "IL" },
+    );
+    assert.deepEqual(
+      resolveLocationFromAudit({
+        locationDetected: "Lake County, IL",
+        report: {
+          gbp: {
+            found: true,
+            nap: {
+              site: { address: "123 Main St, Lake Villa, IL, 60046" },
+            },
+            place: { address: "123 Main St, Lake Villa, IL 60046" },
+          },
+        } as never,
+      }),
+      { city: "Lake Villa", state: "IL" },
+    );
+  });
+
   it("prefers exact city from site/GBP or location_detected over county keyword_detected_location", () => {
     assert.deepEqual(
       resolveLocationFromAudit({
@@ -110,7 +140,7 @@ describe("parseLocationString & resolveLocationFromAudit", () => {
 });
 
 describe("isSameBusinessAsAudit", () => {
-  it("recognizes the same business across LLC suffix or domain matches", () => {
+  it("recognizes the same business across LLC suffix, shortened DBA, or domain matches", () => {
     assert.equal(
       isSameBusinessAsAudit("Twin Wicks Digital Solutions LLC", {
         auditedName: "Twin Wicks Digital Solutions",
@@ -124,6 +154,99 @@ describe("isSameBusinessAsAudit", () => {
         targetUrl: "https://twinwicks.com",
       }),
       true,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("TwinWicks", {
+        auditedName: "Twin Wicks Digital Solutions",
+        targetUrl: "https://twinwicks.com",
+      }),
+      true,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("Lake Villa Plumbing LLC", {
+        auditedName: "Lake Villa Plumbing Co.",
+        targetUrl: "https://lakevillaplumbing.com",
+      }),
+      true,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("Lake Villa Plumbing", {
+        auditedName: "Lake Villa Plumbing & Heating",
+        targetUrl: "https://lakevillaplumbing.com",
+      }),
+      true,
+    );
+  });
+
+  it("matches exact legal names even when token filtering would empty the token list", () => {
+    assert.equal(
+      isSameBusinessAsAudit("A & B LLC", {
+        auditedName: "A & B LLC",
+        targetUrl: "https://ab-example.com",
+      }),
+      true,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("a & b llc", {
+        auditedName: "A & B LLC",
+        targetUrl: "https://ab-example.com",
+      }),
+      true,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("A & B", {
+        auditedName: "A & B LLC",
+        targetUrl: "https://ab-example.com",
+      }),
+      true,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("C & D LLC", {
+        auditedName: "A & B LLC",
+        targetUrl: "https://ab-example.com",
+      }),
+      false,
+    );
+  });
+
+  it("does NOT match distinct businesses that only share a city/geographic prefix", () => {
+    assert.equal(
+      isSameBusinessAsAudit("Lake Villa Plumbing", {
+        auditedName: "Lake Villa HVAC",
+        targetUrl: "https://lakevillahvac.com",
+        location: "Lake Villa, IL",
+      }),
+      false,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("Lake Villa Plumbing", {
+        auditedName: "Lake Villa HVAC",
+        targetUrl: "https://lakevilla.com",
+      }),
+      false,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("North Lake Villa Plumbing", {
+        auditedName: "North Lake Villa HVAC",
+        targetUrl: "https://northlakevillahvac.com",
+      }),
+      false,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("Lake Villa Services", {
+        auditedName: "Lake Villa HVAC",
+        targetUrl: "https://lakevillahvac.com",
+        location: "Lake Villa, IL",
+      }),
+      false,
+    );
+    assert.equal(
+      isSameBusinessAsAudit("Chicago Electrical Services", {
+        auditedName: "Chicago Plumbing Services",
+        targetUrl: "https://chicagoplumbing.com",
+        location: "Chicago, IL",
+      }),
+      false,
     );
   });
 
