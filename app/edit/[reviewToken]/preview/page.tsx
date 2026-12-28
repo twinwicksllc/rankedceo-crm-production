@@ -7,6 +7,9 @@
 import { notFound } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
 import { SectionRenderer } from "@/components/waas/SectionRenderer";
+import { ThemeProvider } from "@/components/waas/ThemeProvider";
+import { SiteHeader } from "@/components/waas/SiteHeader";
+import { SiteFooter } from "@/components/waas/SiteFooter";
 import { getTemplate, resolveSections } from "@/lib/waas/templates/registry";
 import { resolveEffectiveSelectedTemplateSlug } from "@/lib/waas/templates/site-template-db";
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
@@ -22,6 +25,7 @@ export const revalidate = 0;
 
 interface PreviewProps {
   params: Promise<{ reviewToken: string }>;
+  searchParams?: Promise<{ source?: string }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -34,6 +38,7 @@ async function loadPreviewData(session: {
   tenantId: string;
   selectedVariantIndex: number | null;
   selectedTemplateSlug: string | null;
+  source?: "active" | "variant";
 }): Promise<{
   tenant: ResolvedTenant;
   sections: SectionConfig[];
@@ -96,18 +101,36 @@ async function loadPreviewData(session: {
     resolveEffectiveSelectedTemplateSlug({
       linkedSlug: configRow?.site_templates?.slug ?? null,
       clientSelectedSlug:
-        session.selectedTemplateSlug ??
-        configRow?.client_selected_template_slug ??
-        null,
+        session.source === "active"
+          ? (configRow?.client_selected_template_slug ??
+              session.selectedTemplateSlug ??
+              null)
+          : (session.selectedTemplateSlug ??
+              configRow?.client_selected_template_slug ??
+              null),
       brandConfig: tenant.brand_config,
     }) ?? "modern";
   const template = getTemplate(templateSlug);
 
-  // Prefer the selected variant's sections_json; fall back to tenant's
-  // active_sections_json → template default layout.
+  // Admin preview passes `?source=active` so it reads the effective active
+  // configuration (`tenant_site_config.active_sections_json`, matching the live
+  // renderer in `lib/waas/site-data.ts`). Client editor preview defaults to the
+  // selected variant's `sections_json` so in-progress variant edits render live.
   let sections: SectionConfig[] | null = null;
+  const activeOverrides: SectionConfig[] = Array.isArray(
+    configRow?.active_sections_json,
+  )
+    ? configRow.active_sections_json
+    : [];
 
-  if (session.selectedVariantIndex != null) {
+  if (
+    session.source === "active" &&
+    (activeOverrides.length > 0 || Boolean(configRow?.template_id))
+  ) {
+    sections = resolveSections(template.default_layout_json, activeOverrides);
+  }
+
+  if (!sections && session.selectedVariantIndex != null) {
     const { data: variantRow } = await supabase
       .from("tenant_site_variants")
       .select("sections_json")
@@ -120,7 +143,7 @@ async function loadPreviewData(session: {
     if (Array.isArray(variantSections) && variantSections.length > 0) {
       sections = variantSections as SectionConfig[];
     }
-  } else {
+  } else if (!sections) {
     const { data: selectedVariantRow } = await supabase
       .from("tenant_site_variants")
       .select("sections_json")
@@ -139,9 +162,7 @@ async function loadPreviewData(session: {
   }
 
   if (!sections) {
-    const tenantOverrides: SectionConfig[] =
-      configRow?.active_sections_json ?? [];
-    sections = resolveSections(template.default_layout_json, tenantOverrides);
+    sections = resolveSections(template.default_layout_json, activeOverrides);
   }
 
   return { tenant, sections, siteConfig: configRow };
@@ -153,8 +174,13 @@ async function loadPreviewData(session: {
 
 export default async function ClientEditorPreviewPage({
   params,
+  searchParams,
 }: PreviewProps) {
   const { reviewToken } = await params;
+  const resolvedSearchParams = searchParams ? await searchParams : undefined;
+  const source =
+    resolvedSearchParams?.source === "active" ? "active" : "variant";
+
   const sessionResult = await resolveClientEditSession(reviewToken);
   if (!sessionResult.ok) notFound();
 
@@ -162,15 +188,32 @@ export default async function ClientEditorPreviewPage({
     tenantId: sessionResult.session.tenantId,
     selectedVariantIndex: sessionResult.session.selectedVariantIndex,
     selectedTemplateSlug: sessionResult.session.selectedTemplateSlug,
+    source,
   });
   if (!data) notFound();
 
   return (
-    <SectionRenderer
-      tenant={data.tenant}
-      sections={data.sections}
-      siteConfig={data.siteConfig}
-      previewMode
-    />
+    <div
+      className="min-h-screen flex flex-col font-brand-body"
+      style={{
+        backgroundColor: "var(--brand-background)",
+        color: "var(--brand-text)",
+      }}
+    >
+      <ThemeProvider
+        brandConfig={data.tenant.brand_config}
+        customCss={data.siteConfig?.custom_css}
+      />
+      <SiteHeader tenant={data.tenant} />
+      <div className="flex-1">
+        <SectionRenderer
+          tenant={data.tenant}
+          sections={data.sections}
+          siteConfig={data.siteConfig}
+          previewMode
+        />
+      </div>
+      <SiteFooter tenant={data.tenant} />
+    </div>
   );
 }
