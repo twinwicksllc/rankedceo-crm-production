@@ -36,9 +36,10 @@ import {
   getMissingProfileFields,
 } from "./complete-profile-card";
 import { PlanCard } from "./plan-card";
-import { StatusStrip } from "./status-strip";
+import { StatusStrip, isStarterBuildReady } from "./status-strip";
 import { AuditScoreComparisonCard } from "./audit-score-card";
 import { WAAS_PLAN_DISPLAY } from "@/lib/waas/billing-config";
+import { buildClientPreviewUrl } from "@/lib/waas/templates/preview-url";
 
 /** The one wording for the free starter build, shared by the portal states. */
 export const STARTER_BUILD_LABEL =
@@ -141,27 +142,25 @@ function statusConfig(status: TenantPortalSiteStatus): {
   }
 
   // ── Site-build lifecycle ─────────────────────────────────────────
+  const buildReady = isStarterBuildReady(status);
   // Tier 1 completed + AI still enhancing in background
-  if (
-    status.initialBuildCompletedAt &&
-    status.aiEnhancementStatus === "in_progress"
-  ) {
+  if (buildReady && status.aiEnhancementStatus === "in_progress") {
     return {
       label: "Site Ready — AI Enhancing",
       color: "text-violet-500",
       dot: "bg-violet-400",
       description:
-        "Your site is ready to edit. AI is polishing the copy in the background.",
+        "Your site is ready to preview and edit. AI is polishing the copy in the background.",
       pulseDot: true,
     };
   }
   // Tier 1 completed (AI done, failed, or not configured)
-  if (status.initialBuildCompletedAt) {
+  if (buildReady) {
     return {
       label: "Site Ready",
       color: "text-sky-500",
       dot: "bg-sky-400",
-      description: "Your site has been built and is ready to review and edit.",
+      description: "Your site has been built and is ready to preview and edit.",
       pulseDot: false,
     };
   }
@@ -329,10 +328,12 @@ function BuildingCard() {
 function SiteReadyCTA({
   templateSlug,
   aiStatus,
+  previewUrl,
   onGoToEdit,
 }: {
   templateSlug: string | null;
   aiStatus: "in_progress" | "completed" | "failed" | null;
+  previewUrl: string;
   onGoToEdit: () => void;
 }) {
   const templateDisplay = templateSlug
@@ -389,13 +390,24 @@ function SiteReadyCTA({
         Start editing your content, or preview your free starter build as-is.
         When you&apos;re ready, we&apos;ll polish and launch it.
       </p>
-      <button
-        type="button"
-        onClick={onGoToEdit}
-        className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 transition-colors shadow-sm"
-      >
-        ✏️ Start editing
-      </button>
+      <div className="flex flex-wrap items-center justify-center gap-2.5">
+        <a
+          href={previewUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="site-ready-preview-link"
+          className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 transition-colors shadow-sm"
+        >
+          👁️ Preview your site
+        </a>
+        <button
+          type="button"
+          onClick={onGoToEdit}
+          className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 transition-colors shadow-sm"
+        >
+          ✏️ Start editing
+        </button>
+      </div>
     </div>
   );
 }
@@ -557,9 +569,10 @@ export function PortalHome({
 
   const sc = statusConfig(siteStatus);
   const liveUrl = buildLiveUrl(siteStatus);
+  const previewUrl = buildClientPreviewUrl(reviewToken);
 
-  // Determine if the site build has completed (Tier 1 done)
-  const buildDone = Boolean(siteStatus.initialBuildCompletedAt);
+  // Determine if the site build has completed (Tier 1 done or funnel stage >= free_build_ready)
+  const buildDone = isStarterBuildReady(siteStatus);
   // Still in initial build: Tier 1 not done yet
   const buildInProgress =
     !buildDone && siteStatus.tenantStatus === "onboarding";
@@ -660,7 +673,7 @@ export function PortalHome({
               {/* AI enhancement banner */}
               <AIEnhancementBanner status={siteStatus.aiEnhancementStatus} />
 
-              {/* Live URL */}
+              {/* Live URL or Starter Build Preview link */}
               {liveUrl ? (
                 <a
                   href={liveUrl}
@@ -685,6 +698,22 @@ export function PortalHome({
                     />
                   </svg>
                 </a>
+              ) : buildDone ? (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <a
+                    href={previewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="status-card-preview-link"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors"
+                  >
+                    Preview your starter build ↗
+                  </a>
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-400">
+                    <span className="h-1.5 w-1.5 rounded-full bg-slate-300" />
+                    Live URL will be confirmed after launch
+                  </span>
+                </div>
               ) : (
                 <span className="inline-flex items-center gap-1.5 mt-3 rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-400">
                   <span className="h-1.5 w-1.5 rounded-full bg-slate-300" />
@@ -698,6 +727,43 @@ export function PortalHome({
                   Approved {timeAgo(siteStatus.approvalAt)}
                 </p>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* ── Embedded starter build preview ── shown as soon as the build is ready */}
+        {buildDone && (
+          <div
+            data-testid="starter-build-preview-card"
+            className="mb-5 rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-800">
+                  Your Website Preview
+                </h2>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Live preview of your starter build — updates as you edit.
+                </p>
+              </div>
+              <a
+                href={previewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="open-full-preview-link"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-300 hover:bg-slate-100 transition-colors shrink-0"
+              >
+                Open Full Preview ↗
+              </a>
+            </div>
+            <div className="relative w-full bg-slate-100" style={{ height: "460px" }}>
+              <iframe
+                src={previewUrl}
+                title={`Preview of ${businessName || "your website"}`}
+                className="w-full h-full border-0"
+                sandbox="allow-scripts allow-same-origin allow-forms"
+                loading="lazy"
+              />
             </div>
           </div>
         )}
@@ -786,15 +852,33 @@ export function PortalHome({
                 </p>
               </div>
             </a>
+          ) : buildDone ? (
+            <a
+              href={previewUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="preview-site-card"
+              className="flex flex-col items-start gap-2 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm hover:border-slate-300 hover:shadow-md transition-all group"
+            >
+              <span className="text-2xl">👁️</span>
+              <div>
+                <p className="text-sm font-semibold text-slate-800 group-hover:text-slate-900">
+                  Preview Site
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  View your starter build
+                </p>
+              </div>
+            </a>
           ) : (
             <div className="flex flex-col items-start gap-2 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm opacity-50 cursor-not-allowed">
-              <span className="text-2xl">🌐</span>
+              <span className="text-2xl">👁️</span>
               <div>
                 <p className="text-sm font-semibold text-slate-400">
-                  View Live Site
+                  Preview Site
                 </p>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Not yet live
+                  Available once site is built
                 </p>
               </div>
             </div>
@@ -873,6 +957,7 @@ export function PortalHome({
               <SiteReadyCTA
                 templateSlug={siteStatus.templateSlugDisplay}
                 aiStatus={siteStatus.aiEnhancementStatus}
+                previewUrl={previewUrl}
                 onGoToEdit={onGoToEdit}
               />
             )}
