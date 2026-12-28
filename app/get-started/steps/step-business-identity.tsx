@@ -40,6 +40,7 @@ interface Props {
   onAuditIdentityLoaded?: (identity: {
     auditedName?: string | null;
     targetUrl?: string | null;
+    location?: string | null;
   }) => void;
   onDetachAudit?: () => void;
 }
@@ -90,9 +91,14 @@ export function StepBusinessIdentity({
         const preFill = await extractAuditPreFillForStep1(auditId);
         if (cancelled) return;
         setAuditPreFill(preFill);
+        const preFillLocation =
+          preFill.city_guess && preFill.state_guess
+            ? `${preFill.city_guess}, ${preFill.state_guess}`
+            : (preFill.city_guess ?? preFill.state_guess ?? null);
         onAuditIdentityLoaded?.({
           auditedName: preFill.business_name_guess ?? null,
           targetUrl: preFill.audited_target_url ?? null,
+          location: preFillLocation,
         });
 
         // Apply only exact identity/location fields from the business's own
@@ -142,6 +148,7 @@ export function StepBusinessIdentity({
 
   const handleClearAuditPreFill = () => {
     if (preFilledFields.business_name) setValue("legal_name", "");
+    if (preFilledFields.email) setValue("email", "");
     if (preFilledFields.city) setValue("city", "");
     if (preFilledFields.state) setValue("state", "");
     setPreFilledFields({
