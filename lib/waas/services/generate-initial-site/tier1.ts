@@ -1,4 +1,14 @@
-import { getTemplate, ALL_TEMPLATES } from "@/lib/waas/templates/registry";
+import {
+  findTemplateBySlug,
+  getTemplate,
+  ALL_TEMPLATES,
+} from "@/lib/waas/templates/registry";
+import {
+  ensureSiteTemplateRecord,
+  extractSelectedTemplateSlugFromBrandConfig,
+  upsertTenantSiteConfigWithFallback,
+  type SiteTemplateDbClient,
+} from "@/lib/waas/templates/site-template-db";
 import { recommendTemplates } from "@/lib/waas/services/template-recommender";
 import { getContentPack } from "@/lib/waas/content-packs";
 import type { WaasTenant, GeneratedSiteVariant } from "@/lib/waas/types";
@@ -157,12 +167,12 @@ export function buildTier1Variant(
     },
   });
 
-  // Build label and rationale from template metadata
+  // Build label and rationale from template metadata (honest pre-AI Tier 1 state)
   const variantLabel = `${template.name} — ${profile.trade}`;
   const variantRationale = [
-    `Generated using the "${template.name}" template (${template.seo_strategy} SEO strategy).`,
+    `Deterministic starter build (Tier 1, pre-AI) using the "${template.name}" template (${template.seo_strategy} SEO strategy).`,
     template.mood ? `Aesthetic: ${template.mood}.` : "",
-    `Tuned for ${profile.trade} businesses in ${profile.location}.`,
+    `Tuned for ${profile.trade} businesses in ${profile.location}. AI copy polish runs after launch payment (Tier 2).`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -177,42 +187,66 @@ export function buildTier1Variant(
 }
 
 // ---------------------------------------------------------------------------
-// Resolve template — from stored slug, fallback to industry recommendation
+// Resolve template — from stored selection, fallback to industry recommendation
+// ONLY when no valid selection exists. Never treats legacy "default" as a real
+// template selection.
 // ---------------------------------------------------------------------------
 
 export async function resolveTemplate(
   tenantId: string,
   tenant: WaasTenant,
+  supabaseClient?: SiteTemplateDbClient,
 ): Promise<SiteTemplate> {
-  // 1. Try to read the client's selection from tenant_site_config
+  // 1. Try to read the client's explicit selection from tenant_site_config
+  //    (and any linked site_templates row) first.
+  let linkedSlug: string | null = null;
   try {
-    const supabase = getAdminClient();
+    const supabase = supabaseClient ?? getAdminClient();
     const { data: configRow } = await supabase
       .from("tenant_site_config")
-      .select("client_selected_template_slug")
+      .select("client_selected_template_slug, site_templates(slug)")
       .eq("tenant_id", tenantId)
       .maybeSingle();
 
-    const storedSlug =
-      configRow &&
-      typeof (configRow as Record<string, unknown>)
-        .client_selected_template_slug === "string"
-        ? ((configRow as Record<string, unknown>)
-            .client_selected_template_slug as string)
-        : null;
+    const row = configRow as
+      | (Record<string, unknown> & {
+          site_templates?: { slug?: string | null } | null;
+        })
+      | null;
 
-    if (storedSlug) {
-      try {
-        return getTemplate(storedSlug);
-      } catch {
-        // Unknown slug — fall through to recommendation
-      }
+    const storedSlug =
+      typeof row?.client_selected_template_slug === "string"
+        ? row.client_selected_template_slug
+        : null;
+    const matchedStored = findTemplateBySlug(storedSlug);
+    if (matchedStored) {
+      return matchedStored;
     }
+
+    linkedSlug =
+      typeof row?.site_templates?.slug === "string"
+        ? row.site_templates.slug
+        : null;
   } catch {
-    // DB unavailable — fall through
+    // DB unavailable — fall through to brand_config / recommendation
   }
 
-  // 2. Industry recommendation fallback
+  // 2. Check durable selection stored on tenants.brand_config during Step 4/5
+  const brandSlug = extractSelectedTemplateSlugFromBrandConfig(
+    tenant.brand_config,
+  );
+  const matchedBrand = findTemplateBySlug(brandSlug);
+  if (matchedBrand) {
+    return matchedBrand;
+  }
+
+  // 3. Check linked site_templates.slug if it's a real registered template
+  const matchedLinked = findTemplateBySlug(linkedSlug);
+  if (matchedLinked) {
+    return matchedLinked;
+  }
+
+  // 4. Industry recommendation fallback (ONLY when no selection was ever made)
   const brand = asRecord(tenant.brand_config);
   const recommendations = await recommendTemplates(
     {
@@ -231,26 +265,27 @@ export async function resolveTemplate(
   ).catch(() => []);
 
   if (recommendations.length > 0) {
-    try {
-      return getTemplate(recommendations[0].templateSlug);
-    } catch {
-      // Recommendation returned unknown slug
+    const matchedRec = findTemplateBySlug(recommendations[0].templateSlug);
+    if (matchedRec) {
+      return matchedRec;
     }
   }
 
-  // 3. Hard fallback — 'modern'
+  // 5. Hard fallback — 'modern' (only when nothing selected and recommender empty)
   return getTemplate("modern");
 }
 
 // ---------------------------------------------------------------------------
-// Persist Tier 1 variant to tenant_site_variants
+// Persist Tier 1 variant to tenant_site_variants AND unify tenant_site_config
+// (the single source of truth read by _sites renderer and deploy readiness).
 // ---------------------------------------------------------------------------
 
 export async function persistTier1Variant(
   tenantId: string,
   variant: GeneratedSiteVariant,
+  supabaseClient?: SiteTemplateDbClient,
 ): Promise<void> {
-  const supabase = getAdminClient();
+  const supabase = supabaseClient ?? getAdminClient();
   const now = new Date().toISOString();
 
   const { error: upsertError } = await supabase
@@ -279,24 +314,43 @@ export async function persistTier1Variant(
     if (!isSchemaGap) {
       throw new Error(upsertError.message);
     }
-    // Schema gap — silently skip
-    return;
   }
 
-  // Mark initial_build_completed_at in tenant_site_config (schema-gap safe)
-  await supabase
-    .from("tenant_site_config")
-    .upsert(
-      {
-        tenant_id: tenantId,
-        initial_build_completed_at: now,
-        updated_at: now,
-      },
-      { onConflict: "tenant_id" },
-    )
-    .then(({ error: _configErr }: { error: unknown }) => {
-      if (_configErr) {
-        // Missing column is fine — migration may not be applied yet
-      }
-    });
+  // Ensure the selected template exists in `site_templates` so `template_id`
+  // is properly linked on `tenant_site_config` (auto-seeding PR #92 templates
+  // when absent instead of leaving template_id null or pointing to "default").
+  const templateRecord = await ensureSiteTemplateRecord(
+    supabase,
+    variant.templateSlug,
+  );
+
+  // Unify store: write the built sections, linked template_id, selected slug,
+  // and build completion timestamp to `tenant_site_config` so the renderer,
+  // client portal, and computeDeployReadiness all see the exact same build.
+  const configPayload: Record<string, unknown> = {
+    tenant_id: tenantId,
+    active_sections_json: variant.sections,
+    initial_build_completed_at: now,
+    updated_at: now,
+  };
+
+  if (templateRecord?.id) {
+    configPayload.template_id = templateRecord.id;
+  }
+
+  const validSlug =
+    templateRecord?.slug ?? findTemplateBySlug(variant.templateSlug)?.slug;
+  if (validSlug) {
+    configPayload.client_selected_template_slug = validSlug;
+  }
+
+  const { error: configError } = await upsertTenantSiteConfigWithFallback(
+    supabase,
+    configPayload,
+  );
+  if (configError) {
+    console.warn(
+      `[WaaS] Tier 1 tenant_site_config sync warning for tenant ${tenantId}: ${configError.message}`,
+    );
+  }
 }
