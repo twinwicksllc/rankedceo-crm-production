@@ -24,9 +24,16 @@ import {
   getBentoConfigDefaults,
   getSuggestedBentoBrands,
 } from "@/lib/waas/client-edit/editable-fields";
+import type { BrandConfigLike } from "@/lib/waas/client-edit/editable-fields";
 import { getContentPack } from "@/lib/waas/content-packs";
 import { resolveBentoBrands } from "@/components/waas/sections/BentoEmergencySection";
-import type { SectionConfig } from "@/lib/waas/templates/types";
+import type {
+  BookingSectionContent,
+  FAQSectionContent,
+  HeroSectionContent,
+  HowItWorksSectionContent,
+  SectionConfig,
+} from "@/lib/waas/templates/types";
 import type { WaasTenant } from "@/lib/waas/types";
 
 function makeFinalCheckPlumber(overrides: {
@@ -86,6 +93,30 @@ function collectAllStrings(value: unknown): string[] {
   return [];
 }
 
+function heroContent(
+  section: SectionConfig | undefined,
+): HeroSectionContent | undefined {
+  return section?.content as HeroSectionContent | undefined;
+}
+
+function bookingContent(
+  section: SectionConfig | undefined,
+): BookingSectionContent | undefined {
+  return section?.content as BookingSectionContent | undefined;
+}
+
+function faqContent(
+  section: SectionConfig | undefined,
+): FAQSectionContent | undefined {
+  return section?.content as FAQSectionContent | undefined;
+}
+
+function howItWorksContent(
+  section: SectionConfig | undefined,
+): HowItWorksSectionContent | undefined {
+  return section?.content as HowItWorksSectionContent | undefined;
+}
+
 // ---------------------------------------------------------------------------
 // (a) Tenant with NO entered brands leaves stored, editable, and rendered
 //     brands empty — while pack defaultBrands stays available as suggestions.
@@ -123,7 +154,7 @@ test("JOB-012 (a): deterministic generation + editable fields + render leave bra
       // Editor field must be empty even when primaryTrade is Plumbing
       const fields = buildEditableFields({
         sections: variant.sections,
-        brandConfig: tenant.brand_config as Record<string, unknown>,
+        brandConfig: tenant.brand_config as unknown as BrandConfigLike,
         primaryTrade: "Plumbing",
         operatingHours: "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
         serviceArea: "Gurnee and surrounding Lake County",
@@ -191,12 +222,13 @@ test("JOB-012 (b): tenant with entered brands keeps them in resolveSections, edi
     context,
   );
   const bentoArray = resolvedArray.find((s) => s.section === "bento-emergency");
-  assert.deepEqual(bentoArray?.config?.brands, ["Kohler", "Moen"]);
-  assert.deepEqual(resolveBentoBrands(bentoArray?.config), ["Kohler", "Moen"]);
+  assert.ok(bentoArray, "bento-emergency section should exist");
+  assert.deepEqual(bentoArray.config?.brands, ["Kohler", "Moen"]);
+  assert.deepEqual(resolveBentoBrands(bentoArray.config), ["Kohler", "Moen"]);
 
   const fieldsArray = buildEditableFields({
     sections: resolvedArray,
-    brandConfig: tenant.brand_config as Record<string, unknown>,
+    brandConfig: tenant.brand_config as unknown as BrandConfigLike,
     primaryTrade: "Plumbing",
   });
   assert.equal(
@@ -218,14 +250,15 @@ test("JOB-012 (b): tenant with entered brands keeps them in resolveSections, edi
     context,
   );
   const bentoCsv = resolvedCsv.find((s) => s.section === "bento-emergency");
-  assert.deepEqual(resolveBentoBrands(bentoCsv?.config), [
+  assert.ok(bentoCsv, "bento-emergency section should exist");
+  assert.deepEqual(resolveBentoBrands(bentoCsv.config), [
     "Rheem",
     "Navien",
     "Toto",
   ]);
   const fieldsCsv = buildEditableFields({
     sections: resolvedCsv,
-    brandConfig: tenant.brand_config as Record<string, unknown>,
+    brandConfig: tenant.brand_config as unknown as BrandConfigLike,
     primaryTrade: "Plumbing",
   });
   assert.equal(
@@ -293,23 +326,20 @@ test("JOB-012 (c): emergency template deterministic generation omits 24/7 copy f
     );
 
     const faq = variant.sections.find((s) => s.section === "faq");
-    const faqItems = (faq?.content?.items ?? []) as Array<{
-      question: string;
-      answer: string;
-    }>;
+    const faqItems = faqContent(faq)?.items ?? [];
     assert.equal(faqItems[0]?.question, "Do you handle emergencies?");
     assert.ok(!/24\/7|day and night/i.test(faqItems[0]?.answer ?? ""));
 
     const booking = variant.sections.find((s) => s.section === "booking");
-    assert.equal(booking?.content?.primaryCtaLabel, "Book Now");
+    assert.equal(bookingContent(booking)?.primaryCtaLabel, "Book Now");
     assert.equal(booking?.config?.urgencyLabel, false);
 
     const trust = variant.sections.find((s) => s.section === "trust");
     assert.equal(trust?.config?.urgencyBadge, false);
 
     const hero = variant.sections.find((s) => s.section === "hero");
-    assert.equal(hero?.content?.eyebrow, "Plumbing — Gurnee, IL");
-    assert.equal(hero?.content?.primaryCtaLabel, "Book Now");
+    assert.equal(heroContent(hero)?.eyebrow, "Plumbing — Gurnee, IL");
+    assert.equal(heroContent(hero)?.primaryCtaLabel, "Book Now");
   }
 });
 
@@ -325,14 +355,17 @@ test("JOB-012 (c): emergency template deterministic generation INCLUDES 24/7 cop
     const booking = first.sections.find((s) => s.section === "booking");
     const trust = first.sections.find((s) => s.section === "trust");
     const faq = first.sections.find((s) => s.section === "faq");
-    const faqItems = (faq?.content?.items ?? []) as Array<{
-      question: string;
-      answer: string;
-    }>;
+    const faqItems = faqContent(faq)?.items ?? [];
 
-    assert.equal(hero?.content?.eyebrow, "24/7 Plumbing — Gurnee, IL");
-    assert.equal(hero?.content?.primaryCtaLabel, "Book Now — Available 24/7");
-    assert.equal(booking?.content?.primaryCtaLabel, "Book Now — Available 24/7");
+    assert.equal(heroContent(hero)?.eyebrow, "24/7 Plumbing — Gurnee, IL");
+    assert.equal(
+      heroContent(hero)?.primaryCtaLabel,
+      "Book Now — Available 24/7",
+    );
+    assert.equal(
+      bookingContent(booking)?.primaryCtaLabel,
+      "Book Now — Available 24/7",
+    );
     assert.equal(booking?.config?.urgencyLabel, true);
     assert.equal(trust?.config?.urgencyBadge, true);
     assert.equal(faqItems[0]?.question, "Do you offer 24/7 emergency service?");
@@ -416,24 +449,22 @@ test("JOB-012 (c): applyTenantContextToSections neutralizes all 5 verbatim ungat
   const bookingBiz = gatedBiz.find((s) => s.section === "booking")!;
   const faqBiz = gatedBiz.find((s) => s.section === "faq")!;
 
-  assert.equal(heroBiz.content?.headline, "Plumbing — Gurnee, IL");
-  assert.equal(heroBiz.content?.primaryCtaLabel, "Book Now");
-  assert.ok(!/any time|24\/7/i.test(String(heroBiz.content?.subheadline)));
+  assert.equal(heroContent(heroBiz)?.headline, "Plumbing — Gurnee, IL");
+  assert.equal(heroContent(heroBiz)?.primaryCtaLabel, "Book Now");
+  assert.ok(!/any time|24\/7/i.test(String(heroContent(heroBiz)?.subheadline)));
   assert.equal(trustBiz.config?.urgencyBadge, false);
   assert.equal(bookingBiz.config?.urgencyLabel, false);
-  assert.equal(bookingBiz.content?.primaryCtaLabel, "Book Now");
+  assert.equal(bookingContent(bookingBiz)?.primaryCtaLabel, "Book Now");
   assert.equal(
-    (faqBiz.content?.items as Array<{ question: string; answer: string }>)[0]
-      .question,
+    faqContent(faqBiz)?.items?.[0]?.question,
     "Do you handle emergencies?",
   );
   assert.equal(
-    (faqBiz.content?.items as Array<{ question: string; answer: string }>)[0]
-      .answer,
+    faqContent(faqBiz)?.items?.[0]?.answer,
     "Call us and we'll help as quickly as we can during our business hours.",
   );
   assert.equal(
-    (howBiz.content?.steps as Array<{ title: string }>)[2].title,
+    howItWorksContent(howBiz)?.steps?.[2]?.title,
     "We Resolve It",
   );
 
@@ -451,20 +482,23 @@ test("JOB-012 (c): applyTenantContextToSections neutralizes all 5 verbatim ungat
   const booking247 = gated247.find((s) => s.section === "booking")!;
   const faq247 = gated247.find((s) => s.section === "faq")!;
 
-  assert.equal(hero247.content?.headline, "24/7 Plumbing — Gurnee, IL");
-  assert.equal(hero247.content?.primaryCtaLabel, "Book Now — Available 24/7");
+  assert.equal(heroContent(hero247)?.headline, "24/7 Plumbing — Gurnee, IL");
   assert.equal(
-    hero247.content?.subheadline,
+    heroContent(hero247)?.primaryCtaLabel,
+    "Book Now — Available 24/7",
+  );
+  assert.equal(
+    heroContent(hero247)?.subheadline,
     "Reach us any time — we respond to Gurnee, IL emergencies fast.",
   );
   assert.equal(trust247.config?.urgencyBadge, true);
   assert.equal(booking247.config?.urgencyLabel, true);
   assert.equal(
-    (faq247.content?.items as Array<{ question: string }>)[0].question,
+    faqContent(faq247)?.items?.[0]?.question,
     "Do you offer 24/7 emergency service?",
   );
   assert.equal(
-    (how247.content?.steps as Array<{ title: string }>)[2].title,
+    howItWorksContent(how247)?.steps?.[2]?.title,
     "We Resolve It",
     "24/7 hours alone must not unlock same-day resolution claims",
   );
@@ -490,10 +524,11 @@ test("JOB-012 (d): same-day process step label is neutral by default and preserv
     "emergency",
     defaultContext,
   );
-  const defaultSteps = defaultVariants[0].sections.find(
-    (s) => s.section === "how-it-works",
-  )?.content?.steps as Array<{ title: string; description: string }>;
-  assert.equal(defaultSteps[2].title, "We Resolve It");
+  const defaultSteps = howItWorksContent(
+    defaultVariants[0].sections.find((s) => s.section === "how-it-works"),
+  )?.steps;
+  assert.ok(defaultSteps, "how-it-works steps should exist");
+  assert.equal(defaultSteps[2]?.title, "We Resolve It");
   assert.ok(!/same[- ]day/i.test(JSON.stringify(defaultSteps)));
 
   // Explicit tenant same-day claim
@@ -507,10 +542,11 @@ test("JOB-012 (d): same-day process step label is neutral by default and preserv
     "emergency",
     sameDayContext,
   );
-  const sameDaySteps = sameDayVariants[0].sections.find(
-    (s) => s.section === "how-it-works",
-  )?.content?.steps as Array<{ title: string }>;
-  assert.equal(sameDaySteps[2].title, "Same-Day Resolve");
+  const sameDaySteps = howItWorksContent(
+    sameDayVariants[0].sections.find((s) => s.section === "how-it-works"),
+  )?.steps;
+  assert.ok(sameDaySteps, "how-it-works steps should exist");
+  assert.equal(sameDaySteps[2]?.title, "Same-Day Resolve");
 });
 
 test("JOB-012: GENERIC_FALLBACK content pack contains no ungated 24/7 or Same-Day claims", () => {
@@ -558,9 +594,9 @@ test("JOB-012: blank hours and legacy 24/7 bento placeholders never unlock 24/7 
   const booking = gated.find((s) => s.section === "booking")!;
   const how = gated.find((s) => s.section === "how-it-works")!;
   assert.equal(booking.config?.urgencyLabel, false);
-  assert.equal(booking.content?.primaryCtaLabel, "Book Now");
+  assert.equal(bookingContent(booking)?.primaryCtaLabel, "Book Now");
   assert.equal(
-    (how.content?.steps as Array<{ title: string }>)[0].title,
+    howItWorksContent(how)?.steps?.[0]?.title,
     "We Resolve It",
   );
 });
@@ -659,19 +695,21 @@ test("JOB-012: Gemini AI generation strips unentered bento brands/metrics and ga
       assert.equal(bento.config?.dispatchFee, undefined);
 
       const hero = v.sections.find((s) => s.section === "hero")!;
-      assert.equal(hero.content?.headline, "Plumbing — Gurnee, IL");
-      assert.equal(hero.content?.primaryCtaLabel, "Book Now");
-      assert.ok(!/any time|24\/7/i.test(String(hero.content?.subheadline)));
+      assert.equal(heroContent(hero)?.headline, "Plumbing — Gurnee, IL");
+      assert.equal(heroContent(hero)?.primaryCtaLabel, "Book Now");
+      assert.ok(
+        !/any time|24\/7/i.test(String(heroContent(hero)?.subheadline)),
+      );
 
       const how = v.sections.find((s) => s.section === "how-it-works")!;
       assert.equal(
-        (how.content?.steps as Array<{ title: string }>)[0].title,
+        howItWorksContent(how)?.steps?.[0]?.title,
         "We Resolve It",
       );
 
       const faq = v.sections.find((s) => s.section === "faq")!;
       assert.equal(
-        (faq.content?.items as Array<{ question: string }>)[0].question,
+        faqContent(faq)?.items?.[0]?.question,
         "Do you handle emergencies?",
       );
     }
@@ -684,7 +722,13 @@ test("JOB-012: Gemini AI generation strips unentered bento brands/metrics and ga
 
 test("JOB-012: resolveBentoBrands handles empty, whitespace, array, and CSV inputs without pack fallback", () => {
   const packBrands = ["Kohler", "Moen", "Delta", "Bradford White"];
-  assert.deepEqual(resolveBentoBrands(undefined, packBrands), []);
+  assert.deepEqual(
+    resolveBentoBrands(
+      undefined as unknown as SectionConfig["config"],
+      packBrands,
+    ),
+    [],
+  );
   assert.deepEqual(resolveBentoBrands({}, packBrands), []);
   assert.deepEqual(resolveBentoBrands({ brands: "" }, packBrands), []);
   assert.deepEqual(resolveBentoBrands({ brands: " ,  , " }, packBrands), []);
