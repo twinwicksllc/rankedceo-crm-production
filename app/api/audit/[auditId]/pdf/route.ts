@@ -13,7 +13,10 @@ import type {
   WaasAudit,
 } from "@/lib/waas/types";
 import { rankOpportunities } from "@/lib/waas/services/audit-engine/findings";
-import { gbpSummaryLines } from "@/lib/waas/services/audit-engine/gbp-summary";
+import {
+  gbpSummaryLines,
+  NAP_STATUS_LABEL,
+} from "@/lib/waas/services/audit-engine/gbp-summary";
 import { getDisplayScore } from "@/lib/waas/services/audit-engine/scoring";
 
 /**
@@ -72,28 +75,30 @@ interface RequestContext {
 // ---------------------------------------------------------------------------
 
 /**
- * Characters that built-in Helvetica (WinAnsi) cannot render:
- *   - Block/star/arrow symbols banned by step 3: U+2588, U+2591, U+2605, U+2190
- *   - Emoji (\p{Extended_Pictographic}), excluding WinAnsi copyright (U+00A9),
- *     registered (U+00AE), and trademark (U+2122)
- *   - Emoji sequence joiners, variation selectors, keycap mark, skin-tone
- *     modifiers, and regional indicator flags
- * Kept in sync with the glyph guard rule in route.test.ts (using Unicode
- * escapes so route.ts source itself never contains literal forbidden glyphs).
+ * Strict allowlist for built-in Helvetica (WinAnsi / Windows-1252) glyphs.
+ * Permits safe whitespace (\t, \n, \r), printable ASCII (U+0020–U+007E),
+ * printable Latin-1 Supplement (U+00A0–U+00FF, e.g. é, ü, £, ©, ®, ·), and
+ * the 27 WinAnsi extension code points (e.g. €, ™, —, –, •, …, curly quotes).
+ * Everything outside this repertoire (CJK, Arabic, Cyrillic, Hebrew, Greek,
+ * emoji, ZWJ/VS/modifiers, block/star/arrow symbols, C0/C1 control chars) is
+ * stripped.
+ * Kept in sync with the glyph guard rule in route.test.ts.
  */
-const UNSUPPORTED_PDF_GLYPHS =
-  /[\u2588\u2591\u2605\u2190]|(?![\u00A9\u00AE\u2122])\p{Extended_Pictographic}|[\u200D\uFE0E\uFE0F\u20E3]|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu;
+const NON_WINANSI_PDF_GLYPHS =
+  /[^\t\n\r\u0020-\u007E\u00A0-\u00FF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u2013\u2014\u2018-\u201A\u201C-\u201E\u2020-\u2022\u2026\u2030\u2039\u203A\u20AC\u2122]/gu;
 
 /**
  * Boundary string coercion for untrusted DB JSON (`report_data`) before it
  * reaches PDFKit (`doc.text` / `doc.heightOfString`) or string operations.
- * Well-formed ASCII/Latin-1 (and WinAnsi) strings pass through unchanged;
- * glyphs outside built-in Helvetica's repertoire are stripped; finite numbers
- * and booleans stringify; null, undefined, objects, arrays, and non-finite
- * numbers become "".
+ * Well-formed Latin / WinAnsi text (including é, ü, £, €) passes through
+ * unchanged; characters outside built-in Helvetica's WinAnsi repertoire are
+ * dropped; finite numbers and booleans stringify; null, undefined, objects,
+ * arrays, and non-finite numbers become "".
  */
 function s(value: unknown): string {
-  if (typeof value === "string") return value.replace(UNSUPPORTED_PDF_GLYPHS, "");
+  if (typeof value === "string") {
+    return value.normalize("NFC").replace(NON_WINANSI_PDF_GLYPHS, "");
+  }
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
   if (typeof value === "boolean") return String(value);
   return "";
@@ -222,6 +227,14 @@ function isValidScoreComponent(entry: unknown): boolean {
   if (c.measured !== undefined && typeof c.measured !== "boolean") {
     return false;
   }
+  if (c.measured === true) {
+    if (typeof c.score !== "number" || !Number.isFinite(c.score)) {
+      return false;
+    }
+    if (typeof c.weight !== "number" || !Number.isFinite(c.weight)) {
+      return false;
+    }
+  }
   if (c.label !== undefined && typeof c.label !== "string") {
     return false;
   }
@@ -264,8 +277,10 @@ function fallbackDisplayScore(
  * Route-boundary wrapper around `getDisplayScore`.
  * Well-formed summaries pass straight through untouched. If persisted
  * `overall_score_components` is malformed (non-array, non-object entries,
- * non-numeric score/weight, etc.), strip it so `getDisplayScore` degrades
- * cleanly to the plain `overall_score` path instead of throwing.
+ * non-numeric score/weight, etc.), force the stored-score path with only
+ * `overall_score` (stripping `score_version` and legacy component fields so
+ * `getDisplayScore` cannot recompute a different weighted score than the audit
+ * page).
  */
 function safeGetDisplayScore(
   summary: NonNullable<ExtendedReportData["summary"]>,
@@ -284,15 +299,38 @@ function safeGetDisplayScore(
     rawOverallScore === null ||
     (typeof rawOverallScore === "number" && Number.isFinite(rawOverallScore));
 
+  if (!componentsValid) {
+    const storedScore = n(rawOverallScore);
+    const expected =
+      storedScore != null
+        ? Math.max(0, Math.min(100, Math.round(storedScore)))
+        : 0;
+    const storedOnly: Record<string, unknown> = {
+      overall_score: expected,
+    };
+    try {
+      const result = getDisplayScore(
+        storedOnly as unknown as NonNullable<ExtendedReportData["summary"]>,
+      );
+      if (isObjectRecord(result) && n(result.score) === expected) {
+        return {
+          ...result,
+          components: [],
+          notMeasured: [],
+        };
+      }
+    } catch {
+      // Fall through to fallbackDisplayScore below.
+    }
+    return fallbackDisplayScore(raw);
+  }
+
   let input = summary;
-  if (!componentsValid || !overallScoreValid) {
-    const sanitized: Record<string, unknown> = { ...raw };
-    if (!componentsValid) {
-      sanitized.overall_score_components = undefined;
-    }
-    if (!overallScoreValid) {
-      sanitized.overall_score = n(rawOverallScore) ?? undefined;
-    }
+  if (!overallScoreValid) {
+    const sanitized: Record<string, unknown> = {
+      ...raw,
+      overall_score: n(rawOverallScore) ?? undefined,
+    };
     input = sanitized as unknown as NonNullable<ExtendedReportData["summary"]>;
   }
 
@@ -436,39 +474,39 @@ function safeGbpSummaryLines(
       changed = true;
     } else {
       const nap = raw.nap as Record<string, unknown>;
-      if (typeof nap.status !== "string") {
-        sanitized.nap = undefined;
+      const statusValid =
+        typeof nap.status === "string" &&
+        Object.prototype.hasOwnProperty.call(NAP_STATUS_LABEL, nap.status);
+      const siteOk =
+        nap.site === undefined ||
+        nap.site === null ||
+        isObjectRecord(nap.site);
+      const gbpNapOk =
+        nap.gbp === undefined ||
+        nap.gbp === null ||
+        isObjectRecord(nap.gbp);
+      const cleanSite =
+        nap.site && isObjectRecord(nap.site)
+          ? sanitizeFlatRecord(nap.site as Record<string, unknown>)
+          : undefined;
+      const cleanGbpNap =
+        nap.gbp && isObjectRecord(nap.gbp)
+          ? sanitizeFlatRecord(nap.gbp as Record<string, unknown>)
+          : undefined;
+      if (
+        !statusValid ||
+        !siteOk ||
+        !gbpNapOk ||
+        (nap.site && cleanSite !== nap.site) ||
+        (nap.gbp && cleanGbpNap !== nap.gbp)
+      ) {
+        sanitized.nap = {
+          ...nap,
+          status: statusValid ? nap.status : "unknown",
+          site: cleanSite,
+          gbp: cleanGbpNap,
+        };
         changed = true;
-      } else {
-        const siteOk =
-          nap.site === undefined ||
-          nap.site === null ||
-          isObjectRecord(nap.site);
-        const gbpNapOk =
-          nap.gbp === undefined ||
-          nap.gbp === null ||
-          isObjectRecord(nap.gbp);
-        const cleanSite =
-          nap.site && isObjectRecord(nap.site)
-            ? sanitizeFlatRecord(nap.site as Record<string, unknown>)
-            : undefined;
-        const cleanGbpNap =
-          nap.gbp && isObjectRecord(nap.gbp)
-            ? sanitizeFlatRecord(nap.gbp as Record<string, unknown>)
-            : undefined;
-        if (
-          !siteOk ||
-          !gbpNapOk ||
-          (nap.site && cleanSite !== nap.site) ||
-          (nap.gbp && cleanGbpNap !== nap.gbp)
-        ) {
-          sanitized.nap = {
-            ...nap,
-            site: cleanSite,
-            gbp: cleanGbpNap,
-          };
-          changed = true;
-        }
       }
     }
   }
@@ -631,7 +669,9 @@ export async function GET(req: NextRequest, context: RequestContext) {
     const grade = s(display?.grade) || "F";
     const gColor = gradeColor(grade);
     const keywords = Array.isArray(report.keywords_used)
-      ? report.keywords_used.map((k) => s(k)).filter((k) => k.length > 0)
+      ? report.keywords_used
+          .map((k) => s(k).trim())
+          .filter((k) => k.length > 0)
       : [];
     const leaderboard = Array.isArray(report.leaderboard)
       ? report.leaderboard.filter((entry) => isObjectRecord(entry))
@@ -786,7 +826,9 @@ export async function GET(req: NextRequest, context: RequestContext) {
           value: Math.round(n(c.score) ?? 0),
         }));
       const notMeasured = Array.isArray(display?.notMeasured)
-        ? display.notMeasured.map((item) => s(item)).filter((item) => item.length > 0)
+        ? display.notMeasured
+            .map((item) => s(item).trim())
+            .filter((item) => item.length > 0)
         : [];
       if (notMeasured.length > 0) {
         doc
@@ -849,7 +891,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
 
         const rankNum = n(entry.rank);
         const rankLabel = isTarget ? ">" : `#${rankNum ?? i + 1}`;
-        const domLabel = s(entry.domain) || s(entry.url) || "—";
+        const domLabel = s(entry.domain).trim() || s(entry.url).trim() || "—";
         const bestPos = n(entry.bestPosition);
         const pos = bestPos != null ? `Position ${bestPos}` : "Not ranked";
 
@@ -882,7 +924,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
         doc.moveDown(0.45);
       });
 
-      const nationalNote = s(gapAnalysis?.nationalCompetitorNote);
+      const nationalNote = s(gapAnalysis?.nationalCompetitorNote).trim();
       if (nationalNote) {
         doc.moveDown(0.25);
         doc
@@ -917,8 +959,8 @@ export async function GET(req: NextRequest, context: RequestContext) {
 
       const targetPosition = n(localPack.target.position);
       const inPack = targetPosition != null;
-      const keywordLabel = s(localPack.keyword);
-      const targetTitle = s(localPack.target.title);
+      const keywordLabel = s(localPack.keyword).trim();
+      const targetTitle = s(localPack.target.title).trim();
       doc
         .fillColor(inPack ? "#16a34a" : "#dc2626")
         .fontSize(8)
@@ -937,7 +979,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
         if (!isObjectRecord(place)) return;
         ensureSpace(doc, 26);
         const rowY = doc.y;
-        const coercedPlaceTitle = s(place.title);
+        const coercedPlaceTitle = s(place.title).trim();
         const placeTitle = coercedPlaceTitle || "—";
         const placePos = n(place.position);
         const positionLabel = `#${placePos ?? idx + 1}`;
@@ -999,7 +1041,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
       }
       const rawGbpLines = safeGbpSummaryLines(gbp);
       rawGbpLines.forEach((line) => {
-        const text = s(line);
+        const text = s(line).trim();
         if (!text) return;
         doc
           .fillColor("#334155")
@@ -1155,8 +1197,11 @@ export async function GET(req: NextRequest, context: RequestContext) {
 
       opportunities.slice(0, 8).forEach((opp, i: number) => {
         if (!isObjectRecord(opp)) return;
-        const title = s(opp.title) || s(opp.description) || s(opp.type);
-        const impact = s(opp.estimated_impact);
+        const title =
+          s(opp.title).trim() ||
+          s(opp.description).trim() ||
+          s(opp.type).trim();
+        const impact = s(opp.estimated_impact).trim();
         const impColor =
           impact === "high"
             ? "#dc2626"
@@ -1208,8 +1253,8 @@ export async function GET(req: NextRequest, context: RequestContext) {
 
       techIssues.slice(0, 6).forEach((issue) => {
         if (!isObjectRecord(issue)) return;
-        const desc = s(issue.description) || s(issue.title);
-        const severity = s(issue.severity) || s(issue.impact);
+        const desc = s(issue.description).trim() || s(issue.title).trim();
+        const severity = s(issue.severity).trim() || s(issue.impact).trim();
         const sevColor =
           severity === "critical" || severity === "high"
             ? "#dc2626"
