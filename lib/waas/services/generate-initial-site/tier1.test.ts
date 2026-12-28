@@ -1,8 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ALL_TEMPLATES } from "@/lib/waas/templates/registry";
+import {
+  ALL_TEMPLATES,
+  findTemplateBySlug,
+  getTemplate,
+} from "@/lib/waas/templates/registry";
+import type { SiteTemplateDbClient } from "@/lib/waas/templates/site-template-db";
+import { computeDeployReadiness } from "@/lib/waas/actions/admin/compute-deploy-readiness";
+import { generateSiteVariants } from "@/lib/waas/services/generate-site-content";
 import type { WaasTenant } from "@/lib/waas/types";
-import { buildTier1Variant, TIER1_VARIANT_INDEX } from "./tier1";
+import {
+  buildTier1Variant,
+  persistTier1Variant,
+  resolveTemplate,
+  TIER1_VARIANT_INDEX,
+} from "./tier1";
 
 // tenant_site_variants.variant_index has CHECK (variant_index BETWEEN 1 AND 3)
 // (supabase/migrations/waas/015_waas_site_variants.sql). The Tier 1 build used
@@ -12,12 +24,146 @@ const DB_MAX = 3;
 
 const tenant = {
   id: "00000000-0000-4000-8000-000000000001",
-  slug: "test-tenant",
-  legal_name: "Test Tenant",
-  brand_config: { business_name: "Test Tenant" },
+  slug: "walkthrough-demo-plumbing-llc-qqf6x",
+  legal_name: "Walkthrough Demo Plumbing LLC",
+  primary_trade: "Plumbing",
   target_location: "Lake Villa, IL",
-  target_industry: "plumbing",
+  target_industry: "Plumbing",
+  submitted_by_email: "owner@walkthroughdemo.example",
+  usp: "24/7 licensed emergency plumbing with 45-minute arrival across Lake County",
+  brand_config: {
+    business_name: "Walkthrough Demo Plumbing LLC",
+    selected_template_slug: "emergency",
+    contact: {
+      phone: "555-010-2470",
+      email: "owner@walkthroughdemo.example",
+    },
+  },
 } as unknown as WaasTenant;
+
+interface FakeDbState {
+  siteTemplates: Array<Record<string, unknown>>;
+  tenantSiteConfig: Record<string, unknown> | null;
+  variants: Array<Record<string, unknown>>;
+}
+
+function createFakeSupabase(initial?: Partial<FakeDbState>): {
+  client: SiteTemplateDbClient;
+  state: FakeDbState;
+} {
+  const state: FakeDbState = {
+    siteTemplates: initial?.siteTemplates ?? [
+      { id: "tpl-default-uuid", slug: "default", default_layout_json: [] },
+    ],
+    tenantSiteConfig: initial?.tenantSiteConfig ?? null,
+    variants: initial?.variants ?? [],
+  };
+
+  let nextId = 1;
+
+  const client: SiteTemplateDbClient = {
+    from(table: string) {
+      if (table === "site_templates") {
+        return {
+          select() {
+            return {
+              eq(_col: string, val: unknown) {
+                return {
+                  async maybeSingle() {
+                    const found =
+                      state.siteTemplates.find((row) => row.slug === val) ??
+                      null;
+                    return { data: found, error: null };
+                  },
+                };
+              },
+            };
+          },
+          upsert(payload: Record<string, unknown>) {
+            return {
+              select() {
+                return {
+                  async maybeSingle() {
+                    let existing = state.siteTemplates.find(
+                      (row) => row.slug === payload.slug,
+                    );
+                    if (!existing) {
+                      existing = {
+                        id: `tpl-seeded-${nextId++}`,
+                        ...payload,
+                      };
+                      state.siteTemplates.push(existing);
+                    } else {
+                      Object.assign(existing, payload);
+                    }
+                    return { data: existing, error: null };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+
+      if (table === "tenant_site_config") {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  async maybeSingle() {
+                    if (!state.tenantSiteConfig) {
+                      return { data: null, error: null };
+                    }
+                    const linked = state.siteTemplates.find(
+                      (t) => t.id === state.tenantSiteConfig?.template_id,
+                    );
+                    return {
+                      data: {
+                        ...state.tenantSiteConfig,
+                        site_templates: linked ?? null,
+                      },
+                      error: null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+          async upsert(payload: Record<string, unknown>) {
+            state.tenantSiteConfig = {
+              ...(state.tenantSiteConfig ?? {}),
+              ...payload,
+            };
+            return { error: null };
+          },
+        };
+      }
+
+      if (table === "tenant_site_variants") {
+        return {
+          async upsert(payload: Record<string, unknown>) {
+            const idx = state.variants.findIndex(
+              (v) =>
+                v.tenant_id === payload.tenant_id &&
+                v.variant_index === payload.variant_index,
+            );
+            if (idx >= 0) {
+              state.variants[idx] = { ...state.variants[idx], ...payload };
+            } else {
+              state.variants.push(payload);
+            }
+            return { error: null };
+          },
+        };
+      }
+
+      throw new Error(`Unexpected table in fake client: ${table}`);
+    },
+  };
+
+  return { client, state };
+}
 
 test("TIER1_VARIANT_INDEX satisfies the tenant_site_variants CHECK", () => {
   assert.ok(Number.isInteger(TIER1_VARIANT_INDEX));
@@ -31,4 +177,142 @@ test("buildTier1Variant emits a variant index the database accepts", () => {
   assert.equal(variant.variantIndex, TIER1_VARIANT_INDEX);
   assert.ok(variant.variantIndex >= DB_MIN && variant.variantIndex <= DB_MAX);
   assert.ok(variant.sections.length > 0);
+});
+
+test("findTemplateBySlug rejects legacy 'default' placeholder and resolves real templates", () => {
+  assert.equal(findTemplateBySlug("default"), null);
+  assert.equal(findTemplateBySlug("nonexistent"), null);
+  assert.equal(findTemplateBySlug("emergency")?.slug, "emergency");
+  assert.equal(findTemplateBySlug("emergency")?.name, "24/7 Response");
+});
+
+test("resolveTemplate honors the client's selected template ('emergency') from tenant_site_config", async () => {
+  const { client } = createFakeSupabase({
+    tenantSiteConfig: {
+      tenant_id: tenant.id,
+      client_selected_template_slug: "emergency",
+    },
+  });
+
+  const resolved = await resolveTemplate(tenant.id, tenant, client);
+  assert.equal(resolved.slug, "emergency");
+  assert.equal(resolved.name, "24/7 Response");
+});
+
+test("resolveTemplate ignores legacy 'default' slug and falls back to durable brand_config.selected_template_slug", async () => {
+  const { client } = createFakeSupabase({
+    tenantSiteConfig: {
+      tenant_id: tenant.id,
+      client_selected_template_slug: "default",
+    },
+  });
+
+  const resolved = await resolveTemplate(tenant.id, tenant, client);
+  assert.equal(resolved.slug, "emergency");
+});
+
+test("fresh Tier 1 build produces enabled core sections for selected template and passes deploy readiness", async () => {
+  const { client, state } = createFakeSupabase({
+    tenantSiteConfig: {
+      tenant_id: tenant.id,
+      client_selected_template_slug: "emergency",
+      meta_title: "Walkthrough Demo Plumbing LLC — 24/7 Emergency Plumbing",
+      meta_description:
+        "24/7 licensed emergency plumbing with 45-minute arrival across Lake County. Call or book online now.",
+    },
+  });
+
+  const resolvedTemplate = await resolveTemplate(tenant.id, tenant, client);
+  assert.equal(resolvedTemplate.slug, "emergency");
+
+  const variant = buildTier1Variant(tenant, resolvedTemplate);
+  assert.equal(variant.templateSlug, "emergency");
+  assert.match(variant.variantLabel, /24\/7 Response/);
+  assert.match(variant.variantRationale, /Tier 1/i);
+
+  const enabledInVariant = variant.sections
+    .filter((s) => s.enabled)
+    .map((s) => s.section);
+  assert.ok(enabledInVariant.length > 0);
+  assert.ok(enabledInVariant.includes("hero"));
+  assert.ok(enabledInVariant.includes("services"));
+  assert.ok(enabledInVariant.includes("booking"));
+
+  // Persist through the unified Tier 1 persistence path
+  await persistTier1Variant(tenant.id, variant, client);
+
+  // Variant store updated with selected template
+  assert.equal(state.variants.length, 1);
+  assert.equal(state.variants[0].template_slug, "emergency");
+
+  // Single source of truth: tenant_site_config has linked template_id + active_sections_json
+  assert.ok(state.tenantSiteConfig?.template_id, "template_id should be linked");
+  assert.equal(
+    state.tenantSiteConfig?.client_selected_template_slug,
+    "emergency",
+  );
+  assert.ok(
+    Array.isArray(state.tenantSiteConfig?.active_sections_json) &&
+      (state.tenantSiteConfig.active_sections_json as unknown[]).length > 0,
+    "active_sections_json should be populated by Tier 1 build",
+  );
+
+  // Feed the exact persisted config row (with joined site_templates) into computeDeployReadiness
+  const linkedTemplate = state.siteTemplates.find(
+    (t) => t.id === state.tenantSiteConfig?.template_id,
+  );
+  const readiness = computeDeployReadiness(
+    tenant as unknown as Record<string, unknown>,
+    {
+      ...state.tenantSiteConfig,
+      site_templates: linkedTemplate ?? null,
+    },
+  );
+
+  assert.equal(readiness.packageSummary.selectedTemplateSlug, "emergency");
+  assert.ok(readiness.packageSummary.sectionCount > 0);
+  assert.ok(readiness.packageSummary.enabledSections.includes("hero"));
+  assert.ok(readiness.packageSummary.enabledSections.includes("services"));
+  assert.ok(readiness.packageSummary.enabledSections.includes("booking"));
+
+  const templateCheck = readiness.checks.find(
+    (c) => c.id === "template_selected",
+  );
+  const coreSectionsCheck = readiness.checks.find(
+    (c) => c.id === "core_sections",
+  );
+  assert.equal(templateCheck?.status, "pass");
+  assert.equal(coreSectionsCheck?.status, "pass");
+  assert.equal(readiness.ready, true);
+});
+
+test("generateSiteVariants derives deterministic variants from the tenant's selected template", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const variants = await generateSiteVariants(tenant);
+    assert.equal(variants.length, 3);
+    for (const v of variants) {
+      assert.equal(v.templateSlug, "emergency");
+      assert.match(v.variantLabel, /24\/7 Response/);
+      const enabled = v.sections.filter((s) => s.enabled).map((s) => s.section);
+      assert.ok(enabled.includes("hero"));
+      assert.ok(enabled.includes("services"));
+      assert.ok(enabled.includes("booking"));
+    }
+
+    // Without any selection, falls back to the 3 default templates
+    const unselectedTenant = {
+      ...tenant,
+      brand_config: { business_name: "Unselected LLC" },
+    } as unknown as WaasTenant;
+    const fallbackVariants = await generateSiteVariants(unselectedTenant);
+    assert.deepEqual(
+      fallbackVariants.map((v) => v.templateSlug),
+      ["bold", "trust-first", "modern"],
+    );
+    assert.equal(getTemplate("emergency").slug, "emergency");
+  } finally {
+    if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+  }
 });
