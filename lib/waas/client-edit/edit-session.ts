@@ -166,20 +166,43 @@ export async function resolveClientEditSession(
       status: string;
     };
 
-    // 3. Find selected variant index
+    // 3. Find selected variant index.
+    // Prefer the row explicitly marked status = 'selected' because variants
+    // generated from a single chosen template all share the same template_slug.
     let selectedVariantIndex: number | null = null;
-    if (config.client_selected_template_slug) {
+    const { data: selectedVariantRow } = await supabase
+      .from("tenant_site_variants")
+      .select("variant_index")
+      .eq("tenant_id", tenant.id)
+      .eq("status", "selected")
+      .order("updated_at", { ascending: false })
+      .order("variant_index", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (
+      selectedVariantRow &&
+      typeof (selectedVariantRow as { variant_index?: unknown })
+        .variant_index === "number"
+    ) {
+      selectedVariantIndex = (selectedVariantRow as { variant_index: number })
+        .variant_index;
+    } else if (config.client_selected_template_slug) {
       const { data: variantRow } = await supabase
         .from("tenant_site_variants")
         .select("variant_index")
         .eq("tenant_id", tenant.id)
         .eq("template_slug", config.client_selected_template_slug)
-        .in("status", ["selected", "sent_to_review", "generated"])
+        .in("status", ["sent_to_review", "generated"])
         .order("variant_index", { ascending: true })
         .limit(1)
-        .single();
+        .maybeSingle();
 
-      if (variantRow) {
+      if (
+        variantRow &&
+        typeof (variantRow as { variant_index?: unknown }).variant_index ===
+          "number"
+      ) {
         selectedVariantIndex = (variantRow as { variant_index: number })
           .variant_index;
       }
