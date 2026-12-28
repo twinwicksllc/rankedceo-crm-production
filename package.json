@@ -69,7 +69,7 @@
     "lucide-react": "^0.303.0",
     "next": "^16.4.6",
     "next-themes": "^0.2.1",
-    "papaparse": "^5.4.1",
+    "papaparse": "^5.7.1",
     "pdfkit": "^0.18.0",
     "postcss": "^8.5.23",
     "react": "^18.2.0",
