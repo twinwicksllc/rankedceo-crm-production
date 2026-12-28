@@ -45,3 +45,52 @@ jobs:
 
       - name: Unit tests
         run: npm test
+
+  floor-check:
+    name: Floor check (Node 22.15.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node 22.15.0 (declared engines.node floor)
+        uses: actions/setup-node@v7.0.0
+        with:
+          node-version: "22.15.0"
+          cache: "npm"
+
+      - name: Verify CI floor matches package.json engines.node
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const rootFloor = JSON.parse(fs.readFileSync("package.json", "utf8")).engines?.node;
+            const qaFloor = JSON.parse(fs.readFileSync("qa-agent/package.json", "utf8")).engines?.node;
+            const parse = (v) => {
+              const [maj, min = 0, pat = 0] = v.split(".").map(Number);
+              return [maj, min, pat];
+            };
+            const cmp = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
+            const match = typeof rootFloor === "string" && rootFloor.match(/^>=(\d+\.\d+\.\d+)\s+<(\d+(?:\.\d+){0,2})$/);
+            const current = parse(process.versions.node);
+            const inRange = Boolean(match) &&
+              !current.some(Number.isNaN) &&
+              cmp(current, parse(match[1])) >= 0 &&
+              cmp(current, parse(match[2])) < 0;
+            if (!rootFloor || rootFloor !== qaFloor || !inRange) {
+              console.error(`Floor drift: CI=${process.versions.node}, root=${rootFloor}, qa-agent=${qaFloor}`);
+              process.exit(1);
+            }
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests at declared floor
+        run: npm test
+
+      - name: Install QA agent dependencies (floor)
+        run: npm ci --prefix qa-agent
+
+      - name: Typecheck QA agent at declared floor
+        run: npm run typecheck:qa

@@ -33,6 +33,7 @@ import {
   type LaunchOffer,
   type LaunchStripe,
 } from "@/lib/waas/launch-checkout";
+import { adminGuard } from "./admin/_guard";
 
 // ---------------------------------------------------------------------------
 // Stripe client (shared STRIPE_SECRET_KEY, same account as CRM billing)
@@ -365,6 +366,9 @@ export interface AdminUpdatePlanArgs {
 export async function adminUpdateTenantPlan(
   args: AdminUpdatePlanArgs,
 ): Promise<ActionResult> {
+  const denied = await adminGuard();
+  if (denied) return denied;
+
   const { tenantId, packageTier, interval } = args;
 
   try {
