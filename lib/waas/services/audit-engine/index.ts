@@ -23,6 +23,7 @@ import { computeGapAnalysis } from "./gap-analysis";
 import { buildLeaderboard, computeKeywordPerformance } from "./leaderboard";
 import { crawlOnPage, type OnPageCrawlResult } from "./on-page-crawl";
 import { buildOpportunities } from "./findings";
+import { sanitizeIndustryKeywords } from "./keyword-guard";
 import {
   computeOverallScoreV2,
   positionToPoints,
@@ -127,10 +128,27 @@ export async function runFullAudit(
     throw new LocationUnresolvedError();
   }
   const { detectedLocation, searchLocation } = resolvedLocation;
-  const keywords = keywordPlan.keywords;
+  const keywordGuard = sanitizeIndustryKeywords({
+    keywords: keywordPlan.keywords,
+    explicitIndustry: industry,
+    detectedIndustry: keywordPlan.detectedIndustry,
+    targetUrl,
+    searchLocation,
+    targetCount: Math.max(keywordPlan.keywords.length, 5),
+  });
+  const keywords = keywordGuard.keywords;
   const totalKeywords = keywords.length;
   let manualReview = false;
   let manualReviewNote: string | null = null;
+
+  if (keywordGuard.sanitized) {
+    auditDebug("keywords:industry_guard", {
+      expectedIndustry: keywordGuard.expectedIndustry,
+      rejectedKeywords: keywordGuard.rejectedKeywords,
+      replacementKeywords: keywords,
+      reason: keywordGuard.reason,
+    });
+  }
 
   auditDebug("audit:start", {
     provider,
@@ -472,6 +490,12 @@ export async function runFullAudit(
       keyword_search_location: searchLocation,
       keyword_detected_industry: keywordPlan.detectedIndustry,
       keyword_detected_address: keywordPlan.detectedAddress,
+      ...(keywordGuard.sanitized
+        ? {
+            keyword_industry_guard_triggered: true,
+            keyword_rejected_off_industry: keywordGuard.rejectedKeywords,
+          }
+        : {}),
       keyword_confidence_score: keywordPlan.confidenceScore,
       keyword_confidence_label: keywordPlan.confidenceLabel,
       keyword_confidence_reasons: keywordPlan.confidenceReasons,
