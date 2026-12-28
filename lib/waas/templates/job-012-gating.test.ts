@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   TEMPLATE_REGISTRY,
   applyTenantContextToSections,
+  extractStoredBentoOperatingHours,
   extractTenantSectionContext,
   getTemplate,
   isRoundTheClockHoursOrClaim,
@@ -11,6 +12,7 @@ import {
   neutralizeUngated247Text,
   neutralizeUngatedSameDayStepTitle,
   resolveSections,
+  resolveTenantClaimAuthority,
   tenantClaims247,
   tenantClaimsSameDay,
 } from "@/lib/waas/templates/registry";
@@ -1983,6 +1985,611 @@ test("PR #381 R4 (5079928876): _generate-variants buildExistingVariantInput carr
       assert.equal(bento.config.dispatchFee, undefined);
     }
   } finally {
+    if (prevKey !== undefined) {
+      process.env.GEMINI_API_KEY = prevKey;
+    } else {
+      delete process.env.GEMINI_API_KEY;
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 21. PR #381 R5 (5080033916): ONE shared claim-authority derivation across
+//     registry.ts (applyTenantContextToSections) and generate-site-content.ts
+//     (deterministic + AI/sanitized generation paths).
+// ---------------------------------------------------------------------------
+
+test("PR #381 R5 (5080033916): registry and generator paths agree on 24/7 and same-day claim authority", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+
+  const makeStoredSections = (operatingHours: string): SectionConfig[] => [
+    {
+      section: "bento-emergency",
+      enabled: true,
+      order: 1,
+      config: { operatingHours },
+    },
+    {
+      section: "hero",
+      enabled: true,
+      order: 2,
+      config: { variant: "emergency" },
+      content: {
+        eyebrow: "24/7 Plumbing — Gurnee, IL",
+        headline: "24/7 Plumbing — Gurnee, IL",
+        subheadline:
+          "Reach us any time — we respond to Gurnee, IL emergencies fast.",
+        primaryCtaLabel: "Book Now — Available 24/7",
+      },
+    },
+    {
+      section: "trust",
+      enabled: true,
+      order: 3,
+      config: { variant: "full-width", urgencyBadge: true },
+    },
+    {
+      section: "how-it-works",
+      enabled: true,
+      order: 4,
+      config: { variant: "steps-numbered" },
+      content: {
+        steps: [
+          { title: "Call Us", description: "Tell us what happened." },
+          { title: "We Dispatch", description: "We route a local tech." },
+          { title: "Same-Day Resolve", description: "Same-day repair." },
+        ],
+      },
+    },
+    {
+      section: "booking",
+      enabled: true,
+      order: 5,
+      config: { variant: "modal-trigger", urgencyLabel: true },
+      content: {
+        headline: "24/7 Plumbing — Gurnee, IL",
+        primaryCtaLabel: "Book Now — Available 24/7",
+      },
+    },
+    {
+      section: "faq",
+      enabled: true,
+      order: 6,
+      config: {},
+      content: {
+        items: [
+          {
+            question: "Do you offer 24/7 emergency service?",
+            answer:
+              "Yes — Final Check Plumbing LLC responds to emergency calls day and night.",
+          },
+        ],
+      },
+    },
+  ];
+
+  let lastGeminiPrompt = "";
+  const installGeminiMock = (): void => {
+    const makeAiVariant = (idx: number) => ({
+      variantIndex: idx,
+      variantLabel: `24/7 Emergency Variant ${idx}`,
+      variantRationale:
+        "Highlights 24/7 availability day and night with Same-Day Resolve.",
+      templateSlug: "emergency",
+      sections: makeStoredSections("Open 24 hours"),
+    });
+    globalThis.fetch = (async (_input, init) => {
+      try {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          contents?: Array<{ parts?: Array<{ text?: string }> }>;
+        };
+        lastGeminiPrompt = body.contents?.[0]?.parts?.[0]?.text ?? "";
+      } catch {
+        lastGeminiPrompt = "";
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      makeAiVariant(1),
+                      makeAiVariant(2),
+                      makeAiVariant(3),
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+  };
+
+  try {
+    // -----------------------------------------------------------------------
+    // Case 1: Stored "24/7" + NO entered hours -> fallback applies in BOTH
+    //         registry and generator (deterministic + AI) paths.
+    // -----------------------------------------------------------------------
+    const blankTenant = makeFinalCheckPlumber({ operatingHours: null });
+    const blankCtx = extractTenantSectionContext(blankTenant);
+    const stored247 = makeStoredSections("24/7");
+
+    assert.equal(extractStoredBentoOperatingHours(stored247), "24/7");
+    const fallbackAuth = resolveTenantClaimAuthority(blankCtx, "24/7");
+    assert.deepEqual(fallbackAuth, {
+      effectiveOperatingHours: "24/7",
+      allow247: true,
+      allowSameDay: false,
+    });
+    assert.equal(tenantClaims247(blankCtx, "24/7"), true);
+    assert.equal(tenantClaimsSameDay(blankCtx, "24/7"), false);
+
+    // Registry path
+    const regFallback = applyTenantContextToSections(stored247, blankCtx);
+    assert.equal(
+      regFallback.find((s) => s.section === "bento-emergency")?.config
+        .operatingHours,
+      "24/7",
+    );
+    assert.equal(
+      heroContent(regFallback.find((s) => s.section === "hero"))
+        ?.primaryCtaLabel,
+      "Book Now — Available 24/7",
+    );
+    assert.equal(
+      regFallback.find((s) => s.section === "trust")?.config.urgencyBadge,
+      true,
+    );
+    assert.equal(
+      regFallback.find((s) => s.section === "booking")?.config.urgencyLabel,
+      true,
+    );
+    assert.equal(
+      faqContent(regFallback.find((s) => s.section === "faq"))?.items?.[0]
+        ?.question,
+      "Do you offer 24/7 emergency service?",
+    );
+    assert.equal(
+      howItWorksContent(
+        regFallback.find((s) => s.section === "how-it-works"),
+      )?.steps?.[2]?.title,
+      "We Resolve It",
+    );
+
+    // Deterministic generator path
+    delete process.env.GEMINI_API_KEY;
+    const detFallback = await generateSiteVariants(
+      blankTenant,
+      undefined,
+      "emergency",
+      stored247,
+    );
+    assert.equal(detFallback.length, 3);
+    for (const v of detFallback) {
+      assert.equal(
+        v.sections.find((s) => s.section === "bento-emergency")?.config
+          .operatingHours,
+        "24/7",
+      );
+      assert.equal(
+        heroContent(v.sections.find((s) => s.section === "hero"))?.eyebrow,
+        "24/7 Plumbing — Gurnee, IL",
+      );
+      assert.equal(
+        heroContent(v.sections.find((s) => s.section === "hero"))
+          ?.primaryCtaLabel,
+        "Book Now — Available 24/7",
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "trust")?.config.urgencyBadge,
+        true,
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "booking")?.config.urgencyLabel,
+        true,
+      );
+      assert.equal(
+        faqContent(v.sections.find((s) => s.section === "faq"))?.items?.[0]
+          ?.question,
+        "Do you offer 24/7 emergency service?",
+      );
+      assert.equal(
+        howItWorksContent(
+          v.sections.find((s) => s.section === "how-it-works"),
+        )?.steps?.[2]?.title,
+        "We Resolve It",
+      );
+    }
+
+    // AI generator path
+    process.env.GEMINI_API_KEY = "test-key";
+    installGeminiMock();
+    const aiFallback = await generateSiteVariants(
+      blankTenant,
+      undefined,
+      "emergency",
+      stored247,
+    );
+    assert.equal(aiFallback.length, 3);
+    assert.ok(
+      !/Do NOT claim 24\/7/i.test(lastGeminiPrompt),
+      "Gemini prompt should allow 24/7 when stored fallback hours are 24/7 and no entered hours exist",
+    );
+    assert.match(lastGeminiPrompt, /Operating hours: 24\/7/);
+    for (const v of aiFallback) {
+      assert.match(v.variantLabel, /24\/7/);
+      assert.match(v.variantRationale, /24\/7/);
+      assert.equal(
+        v.sections.find((s) => s.section === "bento-emergency")?.config
+          .operatingHours,
+        "24/7",
+      );
+      assert.equal(
+        heroContent(v.sections.find((s) => s.section === "hero"))
+          ?.primaryCtaLabel,
+        "Book Now — Available 24/7",
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "trust")?.config.urgencyBadge,
+        true,
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "booking")?.config.urgencyLabel,
+        true,
+      );
+      assert.equal(
+        faqContent(v.sections.find((s) => s.section === "faq"))?.items?.[0]
+          ?.question,
+        "Do you offer 24/7 emergency service?",
+      );
+      assert.equal(
+        howItWorksContent(
+          v.sections.find((s) => s.section === "how-it-works"),
+        )?.steps?.[2]?.title,
+        "We Resolve It",
+      );
+    }
+
+    // Same-day stored fallback also agrees across registry + deterministic + AI
+    const stored247SameDay = makeStoredSections("24/7 Same-Day Service");
+    assert.equal(tenantClaimsSameDay(blankCtx, "24/7 Same-Day Service"), true);
+    const regSameDay = applyTenantContextToSections(stored247SameDay, blankCtx);
+    assert.equal(
+      howItWorksContent(
+        regSameDay.find((s) => s.section === "how-it-works"),
+      )?.steps?.[2]?.title,
+      "Same-Day Resolve",
+    );
+    delete process.env.GEMINI_API_KEY;
+    const detSameDay = await generateSiteVariants(
+      blankTenant,
+      undefined,
+      "emergency",
+      stored247SameDay,
+    );
+    assert.equal(
+      howItWorksContent(
+        detSameDay[0].sections.find((s) => s.section === "how-it-works"),
+      )?.steps?.[2]?.title,
+      "Same-Day Resolve",
+    );
+    const aiSameDay = sanitizeVariants(
+      [
+        {
+          variantIndex: 1,
+          variantLabel: "24/7 Same-Day Emergency",
+          variantRationale: "Same-Day Resolve 24/7.",
+          templateSlug: "emergency",
+          sections: makeStoredSections("Open 24 hours"),
+        },
+      ],
+      buildProfile(blankTenant),
+      "emergency",
+      blankCtx,
+      { operatingHours: "24/7 Same-Day Service" },
+    );
+    assert.match(aiSameDay[0].variantLabel, /Same-Day/i);
+    assert.equal(
+      howItWorksContent(
+        aiSameDay[0].sections.find((s) => s.section === "how-it-works"),
+      )?.steps?.[2]?.title,
+      "Same-Day Resolve",
+    );
+
+    // -----------------------------------------------------------------------
+    // Case 2: Stored "24/7" + entered business hours -> entered wins in BOTH
+    //         registry and generator (deterministic + AI) paths.
+    // -----------------------------------------------------------------------
+    const bizTenant = makeFinalCheckPlumber({
+      operatingHours: "Mon-Fri 8AM-5PM",
+    });
+    const bizCtx = extractTenantSectionContext(bizTenant);
+
+    assert.deepEqual(resolveTenantClaimAuthority(bizCtx, "24/7"), {
+      effectiveOperatingHours: "Mon-Fri 8AM-5PM",
+      allow247: false,
+      allowSameDay: false,
+    });
+    assert.equal(tenantClaims247(bizCtx, "24/7"), false);
+    assert.equal(tenantClaimsSameDay(bizCtx, "24/7 Same-Day Service"), false);
+
+    // Registry path
+    const regBiz = applyTenantContextToSections(stored247, bizCtx);
+    assert.equal(
+      regBiz.find((s) => s.section === "bento-emergency")?.config
+        .operatingHours,
+      "Mon-Fri 8AM-5PM",
+    );
+    assert.equal(
+      heroContent(regBiz.find((s) => s.section === "hero"))?.primaryCtaLabel,
+      "Book Now",
+    );
+    assert.equal(
+      regBiz.find((s) => s.section === "trust")?.config.urgencyBadge,
+      false,
+    );
+    assert.equal(
+      regBiz.find((s) => s.section === "booking")?.config.urgencyLabel,
+      false,
+    );
+    assert.equal(
+      faqContent(regBiz.find((s) => s.section === "faq"))?.items?.[0]?.question,
+      "Do you handle emergencies?",
+    );
+
+    // Deterministic generator path
+    delete process.env.GEMINI_API_KEY;
+    const detBiz = await generateSiteVariants(
+      bizTenant,
+      undefined,
+      "emergency",
+      stored247,
+    );
+    for (const v of detBiz) {
+      assert.equal(
+        v.sections.find((s) => s.section === "bento-emergency")?.config
+          .operatingHours,
+        "Mon-Fri 8AM-5PM",
+      );
+      const detBizText = collectAllStrings(
+        v.sections.map((s) => s.content),
+      ).join("\n");
+      assert.ok(
+        !/24\s*\/\s*7|day\s+and\s+night|any\s*time|same[- ]day/i.test(
+          detBizText,
+        ),
+        `Entered business hours must override stored 24/7 in deterministic path:\n${detBizText}`,
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "trust")?.config.urgencyBadge,
+        false,
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "booking")?.config.urgencyLabel,
+        false,
+      );
+    }
+
+    // AI generator path
+    process.env.GEMINI_API_KEY = "test-key";
+    installGeminiMock();
+    const aiBiz = await generateSiteVariants(
+      bizTenant,
+      undefined,
+      "emergency",
+      stored247,
+    );
+    assert.match(lastGeminiPrompt, /Do NOT claim 24\/7/i);
+    assert.match(lastGeminiPrompt, /Operating hours: Mon-Fri 8AM-5PM/);
+    for (const v of aiBiz) {
+      assert.ok(!/24\s*\/\s*7/i.test(v.variantLabel));
+      assert.ok(!/24\s*\/\s*7|day\s+and\s+night|same[- ]day/i.test(v.variantRationale));
+      assert.equal(
+        v.sections.find((s) => s.section === "bento-emergency")?.config
+          .operatingHours,
+        "Mon-Fri 8AM-5PM",
+      );
+      const aiBizText = collectAllStrings(
+        v.sections.map((s) => s.content),
+      ).join("\n");
+      assert.ok(
+        !/24\s*\/\s*7|day\s+and\s+night|any\s*time|same[- ]day/i.test(aiBizText),
+        `Entered business hours must override stored 24/7 in AI path:\n${aiBizText}`,
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "trust")?.config.urgencyBadge,
+        false,
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "booking")?.config.urgencyLabel,
+        false,
+      );
+    }
+
+    // Nested onboarding_data entered business hours (no top-level hours) ALSO
+    // beat stored "24/7" in both registry and generator paths.
+    const nestedOnboardingTenant = {
+      ...blankTenant,
+      onboarding_data: { operating_hours: "Mon-Fri 9AM-5PM" },
+    } as unknown as WaasTenant;
+    const nestedCtx = extractTenantSectionContext(nestedOnboardingTenant);
+    assert.equal(nestedCtx.operatingHours, "Mon-Fri 9AM-5PM");
+    assert.equal(tenantClaims247(nestedCtx, "24/7"), false);
+    const regNested = applyTenantContextToSections(stored247, nestedCtx);
+    assert.equal(
+      regNested.find((s) => s.section === "trust")?.config.urgencyBadge,
+      false,
+    );
+    delete process.env.GEMINI_API_KEY;
+    const detNested = await generateSiteVariants(
+      nestedOnboardingTenant,
+      undefined,
+      "emergency",
+      stored247,
+    );
+    assert.equal(
+      detNested[0].sections.find((s) => s.section === "trust")?.config
+        .urgencyBadge,
+      false,
+    );
+    assert.equal(
+      heroContent(detNested[0].sections.find((s) => s.section === "hero"))
+        ?.primaryCtaLabel,
+      "Book Now",
+    );
+
+    // -----------------------------------------------------------------------
+    // Case 3: Entered 24/7 hours -> claims allowed in BOTH registry and
+    //         generator (deterministic + AI) paths, even over stale stored
+    //         business hours.
+    // -----------------------------------------------------------------------
+    const entered247Tenant = makeFinalCheckPlumber({ operatingHours: "24/7" });
+    const entered247Ctx = extractTenantSectionContext(entered247Tenant);
+    const storedStaleBiz = makeStoredSections("Mon-Fri 8AM-5PM");
+
+    assert.deepEqual(resolveTenantClaimAuthority(entered247Ctx, "Mon-Fri 8AM-5PM"), {
+      effectiveOperatingHours: "24/7",
+      allow247: true,
+      allowSameDay: false,
+    });
+    assert.equal(tenantClaims247(entered247Ctx, "Mon-Fri 8AM-5PM"), true);
+
+    // Registry path
+    const reg247 = applyTenantContextToSections(storedStaleBiz, entered247Ctx);
+    assert.equal(
+      reg247.find((s) => s.section === "bento-emergency")?.config
+        .operatingHours,
+      "24/7",
+    );
+    assert.equal(
+      heroContent(reg247.find((s) => s.section === "hero"))?.primaryCtaLabel,
+      "Book Now — Available 24/7",
+    );
+    assert.equal(
+      reg247.find((s) => s.section === "trust")?.config.urgencyBadge,
+      true,
+    );
+    assert.equal(
+      reg247.find((s) => s.section === "booking")?.config.urgencyLabel,
+      true,
+    );
+    assert.equal(
+      faqContent(reg247.find((s) => s.section === "faq"))?.items?.[0]?.question,
+      "Do you offer 24/7 emergency service?",
+    );
+
+    // Deterministic generator path
+    delete process.env.GEMINI_API_KEY;
+    const det247 = await generateSiteVariants(
+      entered247Tenant,
+      undefined,
+      "emergency",
+      storedStaleBiz,
+    );
+    for (const v of det247) {
+      assert.equal(
+        v.sections.find((s) => s.section === "bento-emergency")?.config
+          .operatingHours,
+        "24/7",
+      );
+      assert.equal(
+        heroContent(v.sections.find((s) => s.section === "hero"))
+          ?.primaryCtaLabel,
+        "Book Now — Available 24/7",
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "trust")?.config.urgencyBadge,
+        true,
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "booking")?.config.urgencyLabel,
+        true,
+      );
+      assert.equal(
+        faqContent(v.sections.find((s) => s.section === "faq"))?.items?.[0]
+          ?.question,
+        "Do you offer 24/7 emergency service?",
+      );
+    }
+
+    // AI generator path
+    process.env.GEMINI_API_KEY = "test-key";
+    installGeminiMock();
+    const ai247 = await generateSiteVariants(
+      entered247Tenant,
+      undefined,
+      "emergency",
+      storedStaleBiz,
+    );
+    assert.ok(!/Do NOT claim 24\/7/i.test(lastGeminiPrompt));
+    assert.match(lastGeminiPrompt, /Operating hours: 24\/7/);
+    for (const v of ai247) {
+      assert.match(v.variantLabel, /24\/7/);
+      assert.match(v.variantRationale, /day and night/i);
+      assert.equal(
+        v.sections.find((s) => s.section === "bento-emergency")?.config
+          .operatingHours,
+        "24/7",
+      );
+      assert.equal(
+        heroContent(v.sections.find((s) => s.section === "hero"))
+          ?.primaryCtaLabel,
+        "Book Now — Available 24/7",
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "trust")?.config.urgencyBadge,
+        true,
+      );
+      assert.equal(
+        v.sections.find((s) => s.section === "booking")?.config.urgencyLabel,
+        true,
+      );
+    }
+
+    // Rule (3) guard: SEO keywords + legacy stored placeholder never unlock
+    // 24/7 or same-day in either path.
+    const seoOnlyTenant = {
+      ...blankTenant,
+      brand_config: {
+        ...(blankTenant.brand_config as unknown as Record<string, unknown>),
+        seo: {
+          target_keywords: ["24/7 plumber", "same-day drain cleaning"],
+          key_phrases: ["24/7 emergency plumber"],
+        },
+      },
+    } as unknown as WaasTenant;
+    const seoCtx = extractTenantSectionContext(seoOnlyTenant);
+    const legacyStored = makeStoredSections("24/7 Priority Support");
+    assert.equal(extractStoredBentoOperatingHours(legacyStored), null);
+    assert.deepEqual(
+      resolveTenantClaimAuthority(seoCtx, "24/7 Priority Support"),
+      { effectiveOperatingHours: null, allow247: false, allowSameDay: false },
+    );
+    const regSeo = applyTenantContextToSections(legacyStored, seoCtx);
+    assert.equal(
+      regSeo.find((s) => s.section === "trust")?.config.urgencyBadge,
+      false,
+    );
+    delete process.env.GEMINI_API_KEY;
+    const detSeo = await generateSiteVariants(
+      seoOnlyTenant,
+      undefined,
+      "emergency",
+      legacyStored,
+    );
+    assert.equal(
+      detSeo[0].sections.find((s) => s.section === "trust")?.config
+        .urgencyBadge,
+      false,
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
     if (prevKey !== undefined) {
       process.env.GEMINI_API_KEY = prevKey;
     } else {
