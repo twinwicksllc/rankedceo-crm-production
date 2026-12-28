@@ -72,13 +72,28 @@ interface RequestContext {
 // ---------------------------------------------------------------------------
 
 /**
+ * Characters that built-in Helvetica (WinAnsi) cannot render:
+ *   - Block/star/arrow symbols banned by step 3: U+2588, U+2591, U+2605, U+2190
+ *   - Emoji (\p{Extended_Pictographic}), excluding WinAnsi copyright (U+00A9),
+ *     registered (U+00AE), and trademark (U+2122)
+ *   - Emoji sequence joiners, variation selectors, keycap mark, skin-tone
+ *     modifiers, and regional indicator flags
+ * Kept in sync with the glyph guard rule in route.test.ts (using Unicode
+ * escapes so route.ts source itself never contains literal forbidden glyphs).
+ */
+const UNSUPPORTED_PDF_GLYPHS =
+  /[\u2588\u2591\u2605\u2190]|(?![\u00A9\u00AE\u2122])\p{Extended_Pictographic}|[\u200D\uFE0E\uFE0F\u20E3]|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu;
+
+/**
  * Boundary string coercion for untrusted DB JSON (`report_data`) before it
  * reaches PDFKit (`doc.text` / `doc.heightOfString`) or string operations.
- * Strings pass through unchanged; finite numbers and booleans stringify;
- * null, undefined, objects, arrays, and non-finite numbers become "".
+ * Well-formed ASCII/Latin-1 (and WinAnsi) strings pass through unchanged;
+ * glyphs outside built-in Helvetica's repertoire are stripped; finite numbers
+ * and booleans stringify; null, undefined, objects, arrays, and non-finite
+ * numbers become "".
  */
 function s(value: unknown): string {
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return value.replace(UNSUPPORTED_PDF_GLYPHS, "");
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
   if (typeof value === "boolean") return String(value);
   return "";
@@ -133,6 +148,356 @@ function formatMs(ms: number): string {
 
 function isObjectRecord(value: unknown): boolean {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPlainPrimitiveOrNullish(value: unknown): boolean {
+  return (
+    value === null ||
+    value === undefined ||
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value)) ||
+    typeof value === "boolean"
+  );
+}
+
+function sanitizeFlatRecord(
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (isPlainPrimitiveOrNullish(v)) {
+      out[k] = v;
+    } else {
+      out[k] = undefined;
+      changed = true;
+    }
+  }
+  return changed ? out : record;
+}
+
+interface DisplayScoreComponentView {
+  label?: unknown;
+  weight?: unknown;
+  score?: unknown;
+  measured?: unknown;
+}
+
+interface DisplayScoreView {
+  score?: unknown;
+  grade?: unknown;
+  components?: DisplayScoreComponentView[];
+  notMeasured?: unknown[];
+}
+
+function isValidScoreComponent(entry: unknown): boolean {
+  if (!isObjectRecord(entry)) return false;
+  const c = entry as Record<string, unknown>;
+  if (
+    !(
+      "score" in c ||
+      "weight" in c ||
+      "label" in c ||
+      "key" in c ||
+      "name" in c ||
+      "measured" in c
+    )
+  ) {
+    return false;
+  }
+  if (
+    c.score !== undefined &&
+    c.score !== null &&
+    (typeof c.score !== "number" || !Number.isFinite(c.score))
+  ) {
+    return false;
+  }
+  if (
+    c.weight !== undefined &&
+    c.weight !== null &&
+    (typeof c.weight !== "number" || !Number.isFinite(c.weight))
+  ) {
+    return false;
+  }
+  if (c.measured !== undefined && typeof c.measured !== "boolean") {
+    return false;
+  }
+  if (c.label !== undefined && typeof c.label !== "string") {
+    return false;
+  }
+  if (c.key !== undefined && typeof c.key !== "string") {
+    return false;
+  }
+  if (c.name !== undefined && typeof c.name !== "string") {
+    return false;
+  }
+  return true;
+}
+
+function fallbackDisplayScore(
+  summary: Record<string, unknown>,
+): DisplayScoreView {
+  const rawScore = n(summary.overall_score);
+  const clamped =
+    rawScore != null ? Math.max(0, Math.min(100, Math.round(rawScore))) : 0;
+  const grade =
+    typeof summary.grade === "string" && /^[ABCDF]$/.test(summary.grade)
+      ? summary.grade
+      : clamped >= 90
+        ? "A"
+        : clamped >= 80
+          ? "B"
+          : clamped >= 70
+            ? "C"
+            : clamped >= 60
+              ? "D"
+              : "F";
+  return {
+    score: clamped,
+    grade,
+    components: [],
+    notMeasured: [],
+  };
+}
+
+/**
+ * Route-boundary wrapper around `getDisplayScore`.
+ * Well-formed summaries pass straight through untouched. If persisted
+ * `overall_score_components` is malformed (non-array, non-object entries,
+ * non-numeric score/weight, etc.), strip it so `getDisplayScore` degrades
+ * cleanly to the plain `overall_score` path instead of throwing.
+ */
+function safeGetDisplayScore(
+  summary: NonNullable<ExtendedReportData["summary"]>,
+): DisplayScoreView {
+  const raw = summary as unknown as Record<string, unknown>;
+  const rawComponents = raw.overall_score_components;
+  const hasComponents = rawComponents !== undefined && rawComponents !== null;
+  const componentsValid =
+    !hasComponents ||
+    (Array.isArray(rawComponents) &&
+      rawComponents.every((entry) => isValidScoreComponent(entry)));
+
+  const rawOverallScore = raw.overall_score;
+  const overallScoreValid =
+    rawOverallScore === undefined ||
+    rawOverallScore === null ||
+    (typeof rawOverallScore === "number" && Number.isFinite(rawOverallScore));
+
+  let input = summary;
+  if (!componentsValid || !overallScoreValid) {
+    const sanitized: Record<string, unknown> = { ...raw };
+    if (!componentsValid) {
+      sanitized.overall_score_components = undefined;
+    }
+    if (!overallScoreValid) {
+      sanitized.overall_score = n(rawOverallScore) ?? undefined;
+    }
+    input = sanitized as unknown as NonNullable<ExtendedReportData["summary"]>;
+  }
+
+  try {
+    const result = getDisplayScore(input);
+    if (isObjectRecord(result) && n(result.score) != null) return result;
+  } catch {
+    // Degrade to the plain score if persisted summary data violates an
+    // invariant inside getDisplayScore.
+  }
+  return fallbackDisplayScore(raw);
+}
+
+/**
+ * Route-boundary wrapper around `rankOpportunities`.
+ * Well-formed opportunity entries pass straight through untouched. Malformed
+ * non-object entries or entries without a string `type` are dropped; non-string
+ * `description`/`estimated_impact`/`title` fields are sanitized before calling
+ * `rankOpportunities`, with fallback to the sanitized list if ranking throws.
+ */
+function safeRankOpportunities(rawOpportunities: unknown): PdfOpportunity[] {
+  if (!Array.isArray(rawOpportunities)) return [];
+  const valid: AuditOpportunity[] = [];
+  for (const entry of rawOpportunities) {
+    if (!isObjectRecord(entry)) continue;
+    const o = entry as Record<string, unknown>;
+    if (typeof o.type !== "string") continue;
+    const descOk =
+      o.description === undefined ||
+      o.description === null ||
+      typeof o.description === "string";
+    const impactOk =
+      o.estimated_impact === undefined ||
+      o.estimated_impact === null ||
+      typeof o.estimated_impact === "string";
+    const titleOk =
+      o.title === undefined ||
+      o.title === null ||
+      typeof o.title === "string";
+    if (descOk && impactOk && titleOk) {
+      valid.push(entry as AuditOpportunity);
+    } else {
+      valid.push({
+        ...o,
+        description: typeof o.description === "string" ? o.description : "",
+        estimated_impact:
+          typeof o.estimated_impact === "string"
+            ? o.estimated_impact
+            : undefined,
+        title: typeof o.title === "string" ? o.title : undefined,
+      } as unknown as AuditOpportunity);
+    }
+  }
+  try {
+    const ranked = rankOpportunities(valid);
+    return Array.isArray(ranked) ? (ranked as PdfOpportunity[]) : valid;
+  } catch {
+    return valid;
+  }
+}
+
+/**
+ * Route-boundary wrapper around `gbpSummaryLines`.
+ * Well-formed GBP objects pass straight through untouched. Non-object nested
+ * records or non-primitive leaf values are sanitized so template coercion and
+ * status lookups inside `gbpSummaryLines` cannot throw.
+ */
+function safeGbpSummaryLines(
+  gbp: NonNullable<ExtendedReportData["gbp"]>,
+): string[] {
+  const raw = gbp as unknown as Record<string, unknown>;
+  let changed = false;
+  const sanitized: Record<string, unknown> = { ...raw };
+
+  if (
+    raw.keyword !== undefined &&
+    raw.keyword !== null &&
+    typeof raw.keyword !== "string"
+  ) {
+    sanitized.keyword = s(raw.keyword);
+    changed = true;
+  }
+  if (
+    raw.places_checked !== undefined &&
+    raw.places_checked !== null &&
+    (typeof raw.places_checked !== "number" ||
+      !Number.isFinite(raw.places_checked))
+  ) {
+    sanitized.places_checked = n(raw.places_checked) ?? 0;
+    changed = true;
+  }
+
+  if (raw.place !== undefined && raw.place !== null) {
+    if (!isObjectRecord(raw.place)) {
+      sanitized.place = null;
+      changed = true;
+    } else {
+      const cleanPlace = sanitizeFlatRecord(
+        raw.place as Record<string, unknown>,
+      );
+      if (cleanPlace !== raw.place) {
+        sanitized.place = cleanPlace;
+        changed = true;
+      }
+    }
+  }
+
+  if (raw.completeness !== undefined && raw.completeness !== null) {
+    if (!isObjectRecord(raw.completeness)) {
+      sanitized.completeness = undefined;
+      changed = true;
+    } else {
+      const comp = raw.completeness as Record<string, unknown>;
+      const scoreOk =
+        comp.score === undefined ||
+        comp.score === null ||
+        (typeof comp.score === "number" && Number.isFinite(comp.score));
+      const missingOk =
+        comp.missing === undefined ||
+        comp.missing === null ||
+        (Array.isArray(comp.missing) &&
+          comp.missing.every((item) => typeof item === "string"));
+      if (!scoreOk || !missingOk) {
+        sanitized.completeness = {
+          ...comp,
+          score: scoreOk ? comp.score : (n(comp.score) ?? undefined),
+          missing: Array.isArray(comp.missing)
+            ? comp.missing.filter(
+                (item): item is string => typeof item === "string",
+              )
+            : [],
+        };
+        changed = true;
+      }
+    }
+  }
+
+  if (raw.nap !== undefined && raw.nap !== null) {
+    if (!isObjectRecord(raw.nap)) {
+      sanitized.nap = undefined;
+      changed = true;
+    } else {
+      const nap = raw.nap as Record<string, unknown>;
+      if (typeof nap.status !== "string") {
+        sanitized.nap = undefined;
+        changed = true;
+      } else {
+        const siteOk =
+          nap.site === undefined ||
+          nap.site === null ||
+          isObjectRecord(nap.site);
+        const gbpNapOk =
+          nap.gbp === undefined ||
+          nap.gbp === null ||
+          isObjectRecord(nap.gbp);
+        const cleanSite =
+          nap.site && isObjectRecord(nap.site)
+            ? sanitizeFlatRecord(nap.site as Record<string, unknown>)
+            : undefined;
+        const cleanGbpNap =
+          nap.gbp && isObjectRecord(nap.gbp)
+            ? sanitizeFlatRecord(nap.gbp as Record<string, unknown>)
+            : undefined;
+        if (
+          !siteOk ||
+          !gbpNapOk ||
+          (nap.site && cleanSite !== nap.site) ||
+          (nap.gbp && cleanGbpNap !== nap.gbp)
+        ) {
+          sanitized.nap = {
+            ...nap,
+            site: cleanSite,
+            gbp: cleanGbpNap,
+          };
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (raw.review_gap !== undefined && raw.review_gap !== null) {
+    if (!isObjectRecord(raw.review_gap)) {
+      sanitized.review_gap = undefined;
+      changed = true;
+    } else {
+      const cleanGap = sanitizeFlatRecord(
+        raw.review_gap as Record<string, unknown>,
+      );
+      if (cleanGap !== raw.review_gap) {
+        sanitized.review_gap = cleanGap;
+        changed = true;
+      }
+    }
+  }
+
+  const input = changed
+    ? (sanitized as unknown as NonNullable<ExtendedReportData["gbp"]>)
+    : gbp;
+
+  try {
+    const lines = gbpSummaryLines(input);
+    return Array.isArray(lines) ? lines : [];
+  } catch {
+    return [];
+  }
 }
 
 async function streamToBuffer(stream: PdfDoc): Promise<Buffer> {
@@ -261,7 +626,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // use the single shared formula so the on-screen report and this PDF
     // can never silently desync.
     const summary = isObjectRecord(report.summary) ? report.summary : undefined;
-    const display = summary ? getDisplayScore(summary) : null;
+    const display = summary ? safeGetDisplayScore(summary) : null;
     const score = n(display?.score) ?? 0;
     const grade = s(display?.grade) || "F";
     const gColor = gradeColor(grade);
@@ -277,14 +642,9 @@ export async function GET(req: NextRequest, context: RequestContext) {
     const localPack = isObjectRecord(report.local_pack)
       ? report.local_pack
       : undefined;
-    const rankedOpportunities = rankOpportunities(
-      (Array.isArray(report.opportunities) ? report.opportunities : []).filter(
-        (o) => isObjectRecord(o) && typeof o?.type === "string",
-      ),
+    const opportunities: PdfOpportunity[] = safeRankOpportunities(
+      report.opportunities,
     );
-    const opportunities: PdfOpportunity[] = Array.isArray(rankedOpportunities)
-      ? rankedOpportunities
-      : [];
     const techIssues: PdfTechIssue[] = Array.isArray(report.technical_issues)
       ? report.technical_issues.filter((issue) => isObjectRecord(issue))
       : [];
@@ -637,8 +997,8 @@ export async function GET(req: NextRequest, context: RequestContext) {
           });
         doc.moveDown(0.3);
       }
-      const rawGbpLines = gbpSummaryLines(gbp);
-      (Array.isArray(rawGbpLines) ? rawGbpLines : []).forEach((line) => {
+      const rawGbpLines = safeGbpSummaryLines(gbp);
+      rawGbpLines.forEach((line) => {
         const text = s(line);
         if (!text) return;
         doc
@@ -889,7 +1249,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
       .fillColor("#2563eb")
       .fontSize(9)
       .font("Helvetica")
-      .text(reportUrl, MARGIN + 12, ctaY + 24, { width: CONTENT_W - 24 });
+      .text(s(reportUrl), MARGIN + 12, ctaY + 24, { width: CONTENT_W - 24 });
     doc
       .fillColor("#64748b")
       .fontSize(8)
