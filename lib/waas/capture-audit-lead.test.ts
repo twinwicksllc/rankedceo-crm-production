@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  canUpdateTenantBrandConfig,
   executeCaptureAuditLead,
   formatRpcError,
   type CaptureAuditLeadInput,
@@ -23,14 +24,31 @@ const BASE_INPUT: CaptureAuditLeadInput = {
   referrer_url: null,
 };
 
-function quietWarn<R>(fn: () => Promise<R>): Promise<{ result: R; warnings: string[] }> {
+function formatConsoleArg(arg: unknown): string {
+  if (typeof arg === "string") return arg;
+  try {
+    return JSON.stringify(arg);
+  } catch {
+    return String(arg);
+  }
+}
+
+function captureConsole<R>(
+  fn: () => Promise<R>,
+): Promise<{ result: R; warnings: string[]; errors: string[] }> {
   const warnings: string[] = [];
+  const errors: string[] = [];
   const origWarn = console.warn;
-  console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "));
+  const origError = console.error;
+  console.warn = (...args: unknown[]) =>
+    void warnings.push(args.map(formatConsoleArg).join(" "));
+  console.error = (...args: unknown[]) =>
+    void errors.push(args.map(formatConsoleArg).join(" "));
   return fn()
-    .then((result) => ({ result, warnings }))
+    .then((result) => ({ result, warnings, errors }))
     .finally(() => {
       console.warn = origWarn;
+      console.error = origError;
     });
 }
 
@@ -88,7 +106,7 @@ describe("executeCaptureAuditLead", () => {
     assert.equal(sentParams?.p_optimization_requested, true);
   });
 
-  it("falls back to the 12-arg RPC signature on PGRST202 schema drift", async () => {
+  it("falls back to the 12-arg RPC signature on PGRST202 schema drift without error log when optimization_requested is false", async () => {
     const calls: Array<{ fn: string; params?: Record<string, unknown> }> = [];
     const client: RpcClientLike = {
       async rpc(fn, params) {
@@ -108,8 +126,11 @@ describe("executeCaptureAuditLead", () => {
       },
     };
 
-    const { result, warnings } = await quietWarn(() =>
-      executeCaptureAuditLead(client, BASE_INPUT),
+    const { result, warnings, errors } = await captureConsole(() =>
+      executeCaptureAuditLead(client, {
+        ...BASE_INPUT,
+        optimization_requested: false,
+      }),
     );
 
     assert.deepEqual(result, {
@@ -121,6 +142,51 @@ describe("executeCaptureAuditLead", () => {
     assert.equal(Object.keys(calls[1].params ?? {}).length, 12);
     assert.equal("p_optimization_requested" in (calls[1].params ?? {}), false);
     assert.ok(warnings.some((w) => /039_ensure_capture_audit_lead_rpc/.test(w)));
+    assert.equal(errors.length, 0);
+  });
+
+  it("logs an ERROR with recovery context on PGRST202 fallback when optimization_requested is true while still succeeding", async () => {
+    const calls: Array<{ fn: string; params?: Record<string, unknown> }> = [];
+    const client: RpcClientLike = {
+      async rpc(fn, params) {
+        calls.push({ fn, params });
+        if (params && "p_optimization_requested" in params) {
+          return {
+            data: null,
+            error: {
+              code: "PGRST202",
+              message:
+                "Could not find the function public.capture_audit_lead(..., p_optimization_requested, ...) in the schema cache",
+            },
+          };
+        }
+        return { data: "44444444-4444-4444-8444-444444444444", error: null };
+      },
+    };
+
+    const { result, warnings, errors } = await captureConsole(() =>
+      executeCaptureAuditLead(client, {
+        ...BASE_INPUT,
+        optimization_requested: true,
+      }),
+    );
+
+    assert.deepEqual(result, {
+      leadId: "44444444-4444-4444-8444-444444444444",
+      error: null,
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].params?.p_optimization_requested, true);
+    assert.equal("p_optimization_requested" in (calls[1].params ?? {}), false);
+    assert.ok(warnings.some((w) => /039_ensure_capture_audit_lead_rpc/.test(w)));
+    assert.equal(errors.length, 1);
+    assert.match(
+      errors[0],
+      /optimization_requested dropped by legacy-schema fallback — apply migration 039 and re-check this lead/,
+    );
+    assert.match(errors[0], new RegExp(BASE_INPUT.audit_id));
+    assert.match(errors[0], new RegExp(BASE_INPUT.email));
+    assert.match(errors[0], /44444444-4444-4444-8444-444444444444/);
   });
 
   it("does not retry on permission/constraint errors and preserves Postgres diagnostics", async () => {
@@ -165,7 +231,7 @@ describe("executeCaptureAuditLead", () => {
       },
     };
 
-    const { result } = await quietWarn(() =>
+    const { result } = await captureConsole(() =>
       executeCaptureAuditLead(client, BASE_INPUT),
     );
 
@@ -191,6 +257,76 @@ describe("executeCaptureAuditLead", () => {
     assert.equal(
       formatRpcError({ code: "42P10", message: "no unique constraint" }),
       "[42P10] no unique constraint",
+    );
+  });
+});
+
+describe("canUpdateTenantBrandConfig", () => {
+  it("denies unauthenticated / token-only callers even when audit and tenant emails exist", () => {
+    assert.equal(
+      canUpdateTenantBrandConfig({
+        sessionUserEmail: null,
+        auditRequestorEmail: "owner@acme.com",
+        tenantSubmittedByEmail: "owner@acme.com",
+      }),
+      false,
+    );
+    assert.equal(
+      canUpdateTenantBrandConfig({
+        sessionUserEmail: undefined,
+        auditRequestorEmail: "owner@acme.com",
+        tenantSubmittedByEmail: "owner@acme.com",
+      }),
+      false,
+    );
+    assert.equal(
+      canUpdateTenantBrandConfig({
+        sessionUserEmail: "   ",
+        auditRequestorEmail: "owner@acme.com",
+        tenantSubmittedByEmail: "owner@acme.com",
+      }),
+      false,
+    );
+  });
+
+  it("allows an authenticated session matching audit requestor_email (case-insensitive)", () => {
+    assert.equal(
+      canUpdateTenantBrandConfig({
+        sessionUserEmail: "  OWNER@Acme.com ",
+        auditRequestorEmail: "owner@acme.com",
+        tenantSubmittedByEmail: null,
+      }),
+      true,
+    );
+  });
+
+  it("allows an authenticated session matching tenant submitted_by_email even when audit requestor_email is null", () => {
+    assert.equal(
+      canUpdateTenantBrandConfig({
+        sessionUserEmail: "owner@acme.com",
+        auditRequestorEmail: null,
+        tenantSubmittedByEmail: "Owner@Acme.com",
+      }),
+      true,
+    );
+  });
+
+  it("denies an authenticated non-owner session and fails closed when neither owner email is set", () => {
+    assert.equal(
+      canUpdateTenantBrandConfig({
+        sessionUserEmail: "stranger@evil.com",
+        auditRequestorEmail: "owner@acme.com",
+        tenantSubmittedByEmail: "owner@acme.com",
+      }),
+      false,
+    );
+    assert.equal(
+      canUpdateTenantBrandConfig({
+        sessionUserEmail: "stranger@evil.com",
+        auditRequestorEmail: null,
+        tenantSubmittedByEmail: null,
+      }),
+      false,
     );
   });
 });
@@ -222,6 +358,35 @@ describe("audit lead-save wiring invariants", () => {
       /const linked = await updateAuditRecord\(String\(audit_id\),\s*\{\s*lead_id:\s*leadId,?\s*\}\);/,
     );
     assert.match(src, /if \(!linked\)\s*\{\s*console\.warn\(/);
+  });
+
+  it("leads route gates tenant brand_config update on authenticated session ownership, never share token presence", () => {
+    const src = readFileSync(
+      new URL("../../app/api/audit/leads/route.ts", import.meta.url),
+      "utf8",
+    );
+    assert.match(src, /import \{ createClient \} from "@\/lib\/supabase\/server";/);
+    assert.match(
+      src,
+      /import \{ canUpdateTenantBrandConfig \} from "@\/lib\/waas\/capture-audit-lead";/,
+    );
+    assert.doesNotMatch(src, /verifyAuditToken/);
+    assert.match(
+      src,
+      /const authClient = await createClient\(\);\s*const \{\s*data: \{ user \},\s*\} = await authClient\.auth\.getUser\(\);/,
+    );
+    assert.match(
+      src,
+      /const callerOwnsAudit = canUpdateTenantBrandConfig\(\{\s*sessionUserEmail: user\?\.email,\s*auditRequestorEmail: preCaptureAudit\?\.requestor_email,\s*tenantSubmittedByEmail: tenant\?\.submitted_by_email,\s*\}\);/,
+    );
+    // Ensure preCaptureAudit is read before captureAuditLead so COALESCE cannot spoof ownership
+    const preCapturePos = src.indexOf("let preCaptureAudit");
+    const captureCallPos = src.indexOf("await captureAuditLead(");
+    const updateAuditPos = src.indexOf("await updateAuditRecord(");
+    const sessionCheckPos = src.indexOf("await authClient.auth.getUser()");
+    assert.ok(preCapturePos > 0 && captureCallPos > preCapturePos);
+    // Lead capture and audit record link run before session check so token-only visitors still succeed
+    assert.ok(updateAuditPos > captureCallPos && sessionCheckPos > updateAuditPos);
   });
 
   it("ClaimFormCta forwards shareToken as token and logs server error details without changing UX copy", () => {
