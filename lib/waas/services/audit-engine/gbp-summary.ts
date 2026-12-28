@@ -12,6 +12,19 @@ export const NAP_STATUS_LABEL: Record<NapStatus, string> = {
   unknown: "Could not be compared",
 };
 
+/**
+ * Honest single-line status for Google Business Profile presence.
+ * Matches what was actually measured in the Google Maps /places lookup:
+ * never reports "GBP Connected" when Maps was not measured or listing was not found.
+ */
+export function gbpStatusLabel(gbp: GbpAnalysis | null | undefined): string {
+  if (!gbp) return "Not measured in this audit";
+  if (!gbp.found || !gbp.place) {
+    return `Not in top ${gbp.places_checked} Maps results`;
+  }
+  return `Listing found on Google Maps (#${gbp.place.position})`;
+}
+
 export function gbpSummaryLines(gbp: GbpAnalysis): string[] {
   if (!gbp.found || !gbp.place) {
     return [
