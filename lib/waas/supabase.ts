@@ -18,6 +18,11 @@ import type {
 } from "./types";
 import { locationMatchesRequest } from "./services/audit-engine/location";
 import { canReuseCachedAudit } from "./audit-run-access";
+import {
+  executeCaptureAuditLead,
+  type CaptureAuditLeadInput,
+  type CaptureAuditLeadResult,
+} from "./capture-audit-lead";
 
 // ---------------------------------------------------------------------------
 // Extended audit row — includes columns added in migrations 003 & 004
@@ -196,6 +201,7 @@ export interface WaasDatabase {
           p_utm_medium: string | null;
           p_utm_campaign: string | null;
           p_referrer_url: string | null;
+          p_optimization_requested?: boolean;
         };
         Returns: string; // lead UUID
       };
@@ -603,41 +609,12 @@ export async function softDeleteTenant(tenantId: string): Promise<boolean> {
 // LEAD HELPERS
 // ---------------------------------------------------------------------------
 
-export async function captureAuditLead(input: {
-  email: string;
-  audit_id: string;
-  name: string | null;
-  phone: string | null;
-  company: string | null;
-  target_url: string | null;
-  industry: string | null;
-  location: string | null;
-  utm_source: string | null;
-  utm_medium: string | null;
-  utm_campaign: string | null;
-  referrer_url: string | null;
-  optimization_requested?: boolean;
-}): Promise<{ leadId: string | null; error: string | null }> {
+export async function captureAuditLead(
+  input: CaptureAuditLeadInput,
+): Promise<CaptureAuditLeadResult> {
   try {
     const client = getRawAdminClient();
-    const { data, error } = await client.rpc("capture_audit_lead", {
-      p_email: input.email,
-      p_audit_id: input.audit_id,
-      p_name: input.name,
-      p_phone: input.phone,
-      p_company: input.company,
-      p_target_url: input.target_url,
-      p_industry: input.industry,
-      p_location: input.location,
-      p_utm_source: input.utm_source,
-      p_utm_medium: input.utm_medium,
-      p_utm_campaign: input.utm_campaign,
-      p_referrer_url: input.referrer_url,
-      p_optimization_requested: input.optimization_requested ?? false,
-    });
-
-    if (error) return { leadId: null, error: error.message };
-    return { leadId: data as string, error: null };
+    return await executeCaptureAuditLead(client, input);
   } catch (err) {
     return { leadId: null, error: String(err) };
   }
