@@ -181,6 +181,28 @@ describe("gbpSummaryLines", () => {
     assert.doesNotMatch(text, /Missing or weak/);
   });
 
+  it("handles malformed completeness.missing (string or non-string entries) without throwing", () => {
+    const stringMissingLines = gbpSummaryLines(
+      makeGbp({
+        completeness: { score: 70, missing: "phone" },
+      }),
+    );
+    const stringMissingText = stringMissingLines.join("\n");
+    assert.match(stringMissingText, /Profile completeness: 70\/100\./);
+    assert.doesNotMatch(stringMissingText, /Missing or weak/);
+
+    const mixedMissingLines = gbpSummaryLines(
+      makeGbp({
+        completeness: { score: 70, missing: ["hours", null, 42, "", "photos"] },
+      }),
+    );
+    const mixedMissingText = mixedMissingLines.join("\n");
+    assert.match(
+      mixedMissingText,
+      /Profile completeness: 70\/100\. Missing or weak: hours, photos\./,
+    );
+  });
+
   it("handles NAP mismatch when site or gbp details are missing", () => {
     const linesWithoutSite = gbpSummaryLines(
       makeGbp({
