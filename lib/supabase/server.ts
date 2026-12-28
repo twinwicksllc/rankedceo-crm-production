@@ -1,6 +1,10 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { cookies, headers } from "next/headers";
-import { withSupabaseCookieDomain } from "./cookie-domain";
+import {
+  getHostOnlyCookieOptions,
+  isSharedCookieSubdomain,
+  withSupabaseCookieDomain,
+} from "./cookie-domain";
 
 export async function createClient() {
   const cookieStore = await cookies();
@@ -35,10 +39,35 @@ export async function createClient() {
         },
         remove(name: string, options: CookieOptions) {
           try {
+            const expiredOptions: CookieOptions = {
+              ...options,
+              maxAge: 0,
+            };
+            const sharedOptions = withSupabaseCookieDomain(
+              host,
+              expiredOptions,
+            );
+
+            // On strict *.rankedceo.com subdomains, emit a host-only expiration
+            // before the shared .rankedceo.com expiration. The shared expiration
+            // MUST come last because Next.js's `cookies()` (ResponseCookies)
+            // deduplicates entries by cookie name — emitting host-only last
+            // would overwrite and break `.rankedceo.com` logout. Legacy
+            // host-only shadows are also explicitly expired via raw Set-Cookie
+            // headers in middleware/callback (NextResponse) and via
+            // document.cookie in the browser clients (client.ts, audit-client.ts).
+            if (isSharedCookieSubdomain(host)) {
+              cookieStore.set({
+                name,
+                value: "",
+                ...getHostOnlyCookieOptions(expiredOptions),
+              });
+            }
+
             cookieStore.set({
               name,
               value: "",
-              ...withSupabaseCookieDomain(host, options),
+              ...sharedOptions,
             });
           } catch {
             // The `delete` method was called from a Server Component.
