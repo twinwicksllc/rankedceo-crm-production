@@ -8,6 +8,13 @@ import type {
   SectionConfig,
   ServicesSectionContent,
 } from "@/lib/waas/templates/types";
+import {
+  extractTenantSectionContext,
+  neutralizeUngated247Text,
+  neutralizeUngatedSameDayText,
+  tenantClaims247,
+  tenantClaimsSameDay,
+} from "@/lib/waas/templates/registry";
 import { TRADE_SERVICES } from "@/lib/waas/trade-services";
 
 interface ServiceGridProps {
@@ -16,18 +23,66 @@ interface ServiceGridProps {
   content?: ServicesSectionContent;
 }
 
-export function ServiceGrid({ tenant, config, content }: ServiceGridProps) {
-  const columns = (config.columns as number) ?? 3;
-  const showIcons = config.showIcons !== false;
+export interface ResolvedServiceGridItem {
+  icon: string;
+  label: string;
+  description?: string;
+}
+
+/**
+ * Resolve service cards for `ServiceGrid`, applying the same tenant-context
+ * 24/7 and same-day claim gates to both explicit `content.items` and
+ * `TRADE_SERVICES` fallbacks so renderer fallbacks can never bypass gating.
+ */
+export function resolveServiceGridItems(
+  tenant: ResolvedTenant,
+  content?: ServicesSectionContent,
+): ResolvedServiceGridItem[] {
   const trade = tenant.primary_trade ?? tenant.target_industry ?? "default";
-  const services = TRADE_SERVICES[trade] ?? TRADE_SERVICES.default;
-  const serviceItems = content?.items?.length
+  const fallbackServices = TRADE_SERVICES[trade] ?? TRADE_SERVICES.default;
+  const rawItems: ResolvedServiceGridItem[] = content?.items?.length
     ? content.items.map((item) => ({
         icon: item.icon ?? "⭐",
         label: item.title,
         description: item.description,
       }))
-    : services.map((item) => ({ ...item, description: undefined }));
+    : fallbackServices.map((item) => ({ ...item, description: undefined }));
+
+  const tenantContext = extractTenantSectionContext(tenant);
+  const allow247 = tenantClaims247(tenantContext);
+  const allowSameDay = tenantClaimsSameDay(tenantContext);
+
+  if (allow247 && allowSameDay) {
+    return rawItems;
+  }
+
+  return rawItems.map((item) => {
+    let label = item.label;
+    let description = item.description;
+    if (!allow247) {
+      label = neutralizeUngated247Text(label, "heading");
+      if (typeof description === "string") {
+        description = neutralizeUngated247Text(description, "body");
+      }
+    }
+    if (!allowSameDay) {
+      label = neutralizeUngatedSameDayText(label);
+      if (typeof description === "string") {
+        description = neutralizeUngatedSameDayText(description);
+      }
+    }
+    return {
+      ...item,
+      label,
+      description,
+    };
+  });
+}
+
+export function ServiceGrid({ tenant, config, content }: ServiceGridProps) {
+  const columns = (config.columns as number) ?? 3;
+  const showIcons = config.showIcons !== false;
+  const serviceItems = resolveServiceGridItems(tenant, content);
   const businessName =
     tenant.brand_config.business_name ?? tenant.legal_name ?? "Our Team";
 
