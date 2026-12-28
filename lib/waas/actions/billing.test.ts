@@ -5,17 +5,26 @@ import Module from "node:module";
 // Mocks at the module boundary. The fake client returns only the selected
 // columns, so dropping launch_paid_at from the query fails these tests.
 let tenantRow: Record<string, unknown> = {};
+let selects: string[] = [];
+// Error returned by any select that includes launch_paid_at.
+let launchColumnError: { code: string; message: string } | null = null;
 const fakeSupabase = {
   createClient: () => ({
     from: () => ({
       select: (cols: string) => ({
         eq: () => ({
-          single: async () => ({
-            data: Object.fromEntries(
-              cols.split(",").map((c) => [c.trim(), tenantRow[c.trim()] ?? null]),
-            ),
-            error: null,
-          }),
+          single: async () => {
+            selects.push(cols);
+            if (launchColumnError && cols.includes("launch_paid_at")) {
+              return { data: null, error: launchColumnError };
+            }
+            return {
+              data: Object.fromEntries(
+                cols.split(",").map((c) => [c.trim(), tenantRow[c.trim()] ?? null]),
+              ),
+              error: null,
+            };
+          },
         }),
       }),
     }),
@@ -57,3 +66,43 @@ test("tenant without launch_paid_at has no launch payment record", async () => {
   assert.equal(res.success, true);
   assert.equal(res.data?.launchPayment, null);
 });
+
+test("missing launch_paid_at column: retries without it", async (t) => {
+  launchColumnError = {
+    code: "42703",
+    message: "column tenants.launch_paid_at does not exist",
+  };
+  t.after(() => (launchColumnError = null));
+  selects = [];
+  tenantRow = {
+    package_tier: "standard",
+    plan_interval: "month",
+    stripe_customer_id: "cus",
+    stripe_subscription_id: "sub",
+  };
+  const res = await (await billing()).getTenantBillingStatus("t3");
+  assert.equal(res.success, true);
+  assert.equal(res.data?.packageTier, "standard");
+  assert.equal(res.data?.planInterval, "month");
+  assert.equal(res.data?.stripeCustomerId, "cus");
+  assert.equal(res.data?.stripeSubscriptionId, "sub");
+  assert.equal(res.data?.hasActiveSubscription, true);
+  assert.equal(res.data?.launchPayment, null);
+  assert.equal(selects.length, 2);
+  assert.ok(!selects[1].includes("launch_paid_at"));
+});
+
+for (const [name, error] of [
+  ["another missing column", { code: "42703", message: "column tenants.plan_interval does not exist" }],
+  ["a different error naming the column", { code: "42501", message: "permission denied for column launch_paid_at" }],
+] as const) {
+  test(`no retry on ${name}`, async (t) => {
+    launchColumnError = error;
+    t.after(() => (launchColumnError = null));
+    selects = [];
+    tenantRow = { package_tier: "hosting" };
+    const res = await (await billing()).getTenantBillingStatus("t4");
+    assert.equal(res.success, false);
+    assert.equal(selects.length, 1);
+  });
+}
