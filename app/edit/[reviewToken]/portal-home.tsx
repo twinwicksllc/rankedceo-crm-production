@@ -987,6 +987,7 @@ export function PortalHome({
                   WAAS_PLAN_DISPLAY[
                     billingStatus.packageTier as WaasPackageTier
                   ],
+                launchPayment: null,
               }}
             />
           </div>
