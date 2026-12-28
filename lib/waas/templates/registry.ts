@@ -62,7 +62,6 @@ const modernSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "calm",
-      operatingHours: "Extended Hours Dispatch",
     },
     content: {
       eyebrow: "Fast Local Support",
@@ -156,7 +155,6 @@ const boldSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "signal",
-      operatingHours: "24/7 Priority Support",
     },
     content: {
       eyebrow: "Rapid Response Lane",
@@ -248,7 +246,6 @@ const trustFirstSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "calm",
-      operatingHours: "Priority Support Window",
     },
     content: {
       eyebrow: "Trust-Led Dispatch",
@@ -260,9 +257,9 @@ const trustFirstSections: SectionConfig[] = ordered([
       items: [
         {
           icon: "Verified",
-          title: "Credentialed Intake",
+          title: "Structured Intake",
           description:
-            "Signal licensed handling from first contact through dispatch.",
+            "Clear, consistent handling from first contact through dispatch.",
         },
         {
           icon: "Scope",
@@ -350,7 +347,6 @@ const localProSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "warm",
-      operatingHours: "Local Priority Dispatch",
     },
     content: {
       eyebrow: "Neighborhood Priority",
@@ -448,7 +444,6 @@ const premiumSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "premium",
-      operatingHours: "Concierge Dispatch Hours",
     },
     content: {
       eyebrow: "Concierge Priority",
@@ -551,10 +546,9 @@ const emergencySections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "signal",
-      operatingHours: "24/7 Priority Support",
     },
     content: {
-      eyebrow: "24/7 Response",
+      eyebrow: "Urgent Response",
       headline: "Urgency-First Response Grid for Critical Service Failures",
       subheadline:
         "Designed for outage and hazard scenarios with immediate triage and direct escalation to available technicians.",
@@ -562,10 +556,10 @@ const emergencySections: SectionConfig[] = ordered([
         "Emergency mode activates priority queue and fastest available dispatch lane.",
       items: [
         {
-          icon: "24/7",
-          title: "Always-On Intake",
+          icon: "Priority",
+          title: "Direct Urgent Intake",
           description:
-            "Around-the-clock triage for outage, leak, and hazard events.",
+            "Fast triage for outage, leak, and hazard events — call for current availability.",
         },
         {
           icon: "Critical",
@@ -649,7 +643,6 @@ const showcaseSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "showcase",
-      operatingHours: "Photo-Verified Dispatch Hours",
     },
     content: {
       eyebrow: "Project-Ready Response",
@@ -746,7 +739,6 @@ const consultativeSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "calm",
-      operatingHours: "Scheduled Priority Support",
     },
     content: {
       eyebrow: "Guided Priority Routing",
@@ -843,7 +835,6 @@ const communitySections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "warm",
-      operatingHours: "Community Dispatch Hours",
     },
     content: {
       eyebrow: "Local Team Priority",
@@ -947,7 +938,6 @@ const conversionSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "signal",
-      operatingHours: "24/7 Conversion Priority",
     },
     content: {
       eyebrow: "High-Intent Dispatch",
@@ -1554,6 +1544,184 @@ export function getRecommendedTemplates(
 }
 
 // ---------------------------------------------------------------------------
+// Legacy Bento Emergency template defaults
+// Used so previously persisted template placeholders never shadow a tenant's
+// own onboarding operating hours or service area.
+// ---------------------------------------------------------------------------
+
+export const LEGACY_BENTO_OPERATING_HOURS_DEFAULTS: ReadonlySet<string> =
+  new Set([
+    "24/7 Priority Support",
+    "24/7 Conversion Priority",
+    "Extended Hours Dispatch",
+    "Priority Support Window",
+    "Local Priority Dispatch",
+    "Concierge Dispatch Hours",
+    "Photo-Verified Dispatch Hours",
+    "Scheduled Priority Support",
+    "Community Dispatch Hours",
+  ]);
+
+export const LEGACY_BENTO_SERVICE_AREA_DEFAULTS: ReadonlySet<string> = new Set([
+  "Serving your local area",
+]);
+
+export interface TenantSectionContext {
+  operatingHours?: string | null;
+  serviceArea?: string | null;
+  targetLocation?: string | null;
+}
+
+function cleanOptionalText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function firstOptionalText(...values: unknown[]): string | null {
+  for (const value of values) {
+    const cleaned = cleanOptionalText(value);
+    if (cleaned) return cleaned;
+  }
+  return null;
+}
+
+/**
+ * Extract `{ operatingHours, serviceArea, targetLocation }` from a tenant row
+ * or brand_config/session object without issuing any extra queries.
+ * Only accepts non-empty string values for hours so structured JSON-LD
+ * `OpeningHoursSpecification[]` arrays on `brand_config.operating_hours` are
+ * skipped safely.
+ */
+export function extractTenantSectionContext(
+  source: unknown,
+): TenantSectionContext {
+  const src = asPlainRecord(source);
+  if (!src) {
+    return {
+      operatingHours: null,
+      serviceArea: null,
+      targetLocation: null,
+    };
+  }
+
+  const brand =
+    asPlainRecord(src.brand_config) ?? asPlainRecord(src.brandConfig);
+  const contact = asPlainRecord(brand?.contact);
+  const intake = asPlainRecord(brand?.intake_profile);
+  const seo = asPlainRecord(brand?.seo);
+  const onboarding = asPlainRecord(src.onboarding_data);
+
+  const operatingHours = firstOptionalText(
+    src.operatingHours,
+    src.operating_hours,
+    src.businessHours,
+    src.business_hours,
+    src.hours,
+    onboarding?.operating_hours,
+    onboarding?.business_hours,
+    onboarding?.hours,
+    brand?.operating_hours,
+    brand?.business_hours,
+    brand?.hours,
+    contact?.operating_hours,
+    contact?.business_hours,
+    contact?.hours,
+    intake?.operating_hours,
+    intake?.business_hours,
+    intake?.hours,
+  );
+
+  const serviceArea = firstOptionalText(
+    src.serviceArea,
+    src.service_area,
+    onboarding?.service_area,
+    onboarding?.serviceArea,
+    brand?.service_area,
+    brand?.serviceArea,
+    seo?.service_area,
+    seo?.serviceArea,
+    contact?.service_area,
+    contact?.serviceArea,
+  );
+
+  const city = cleanOptionalText(src.city) ?? cleanOptionalText(contact?.city);
+  const state =
+    cleanOptionalText(src.state) ?? cleanOptionalText(contact?.state);
+  const cityState = [city, state].filter(Boolean).join(", ") || null;
+
+  const targetLocation =
+    firstOptionalText(src.targetLocation, src.target_location) ?? cityState;
+
+  return {
+    operatingHours,
+    serviceArea,
+    targetLocation,
+  };
+}
+
+/**
+ * Apply tenant-entered onboarding details (operating hours, service area)
+ * onto resolved sections so entered values always win over template defaults
+ * and legacy placeholders without fabricating numeric fields or brands.
+ */
+export function applyTenantContextToSections(
+  sections: SectionConfig[],
+  tenantContext?: TenantSectionContext,
+): SectionConfig[] {
+  if (!tenantContext) return sections;
+
+  const enteredHours = cleanOptionalText(tenantContext.operatingHours);
+  const enteredServiceArea = cleanOptionalText(tenantContext.serviceArea);
+  const targetLocation = cleanOptionalText(tenantContext.targetLocation);
+
+  if (!enteredHours && !enteredServiceArea && !targetLocation) {
+    return sections;
+  }
+
+  return sections.map((section) => {
+    if (section.section !== "bento-emergency") return section;
+
+    const currentConfig = { ...(section.config ?? {}) };
+    const existingHours = cleanOptionalText(currentConfig.operatingHours);
+    const existingArea = cleanOptionalText(currentConfig.serviceArea);
+
+    if (
+      enteredHours &&
+      (!existingHours ||
+        LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(existingHours))
+    ) {
+      currentConfig.operatingHours = enteredHours;
+    }
+
+    if (
+      enteredServiceArea &&
+      (!existingArea || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(existingArea))
+    ) {
+      currentConfig.serviceArea = enteredServiceArea;
+    } else if (
+      targetLocation &&
+      (!existingArea || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(existingArea))
+    ) {
+      currentConfig.serviceArea = /^serving\b/i.test(targetLocation)
+        ? targetLocation
+        : `Serving ${targetLocation}`;
+    }
+
+    return {
+      ...section,
+      config: currentConfig,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // resolveSections
 // Merge tenant active sections with template defaults.
 // Tenant config overrides template defaults; template fills in missing sections.
@@ -1562,9 +1730,11 @@ export function getRecommendedTemplates(
 export function resolveSections(
   templateSections: SectionConfig[],
   tenantOverrides: SectionConfig[],
+  tenantContext?: TenantSectionContext,
 ): SectionConfig[] {
   if (!tenantOverrides || tenantOverrides.length === 0) {
-    return [...templateSections].sort((a, b) => a.order - b.order);
+    const sorted = [...templateSections].sort((a, b) => a.order - b.order);
+    return applyTenantContextToSections(sorted, tenantContext);
   }
 
   // Group tenant overrides by section type. A type can appear more than once
@@ -1596,5 +1766,6 @@ export function resolveSections(
     }
   }
 
-  return merged.sort((a, b) => a.order - b.order);
+  const sorted = merged.sort((a, b) => a.order - b.order);
+  return applyTenantContextToSections(sorted, tenantContext);
 }
