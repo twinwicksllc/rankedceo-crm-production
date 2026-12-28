@@ -2,6 +2,8 @@
 // Separated from deploy.ts so deploy.ts can have "use server" at file level
 // (Next.js requires every export in a "use server" file to be async).
 import { toSectionConfigList, getCoreSectionFailures } from "./_validation";
+import { findTemplateBySlug } from "@/lib/waas/templates/registry";
+import { resolveEffectiveSelectedTemplateSlug } from "@/lib/waas/templates/site-template-db";
 
 export interface DeployReadinessCheck {
   id: string;
@@ -51,18 +53,46 @@ export function computeDeployReadiness(
   tenantRow: Record<string, unknown>,
   configRow: Record<string, unknown>,
 ): DeployReadinessReport {
+  const brandConfig =
+    (tenantRow.brand_config as Record<string, unknown> | null | undefined) ??
+    null;
   const siteTemplate =
     (configRow.site_templates as
       Record<string, unknown> | null | undefined) ?? null;
-  const templateDefaultSections = toSectionConfigList(
+
+  const linkedSlug =
+    typeof siteTemplate?.slug === "string" ? siteTemplate.slug.trim() : null;
+  const clientSelectedSlug =
+    typeof configRow.client_selected_template_slug === "string"
+      ? configRow.client_selected_template_slug.trim()
+      : null;
+
+  const resolvedSelectedTemplateSlug = resolveEffectiveSelectedTemplateSlug({
+    linkedSlug,
+    clientSelectedSlug,
+    brandConfig,
+    fallbackToRaw: true,
+  });
+  const registryTemplate = findTemplateBySlug(resolvedSelectedTemplateSlug);
+
+  const dbTemplateDefaultSections = toSectionConfigList(
     siteTemplate?.default_layout_json,
   );
+  const templateDefaultSections =
+    dbTemplateDefaultSections.length > 0
+      ? dbTemplateDefaultSections
+      : configRow.template_id && registryTemplate
+        ? registryTemplate.default_layout_json
+        : [];
   const activeSections = toSectionConfigList(configRow.active_sections_json);
   const resolvedSections =
     activeSections.length > 0 ? activeSections : templateDefaultSections;
   const enabledSections = resolvedSections
     .filter((s) => s.enabled)
     .map((s) => s.section);
+  const hasTemplateLinked =
+    Boolean(configRow.template_id) ||
+    (activeSections.length > 0 && Boolean(registryTemplate));
   const metaTitle =
     typeof configRow.meta_title === "string"
       ? configRow.meta_title.trim()
@@ -77,9 +107,6 @@ export function computeDeployReadiness(
       : "";
   const customCss =
     typeof configRow.custom_css === "string" ? configRow.custom_css : "";
-  const brandConfig =
-    (tenantRow.brand_config as Record<string, unknown> | null | undefined) ??
-    null;
   const brandContact =
     (brandConfig?.contact as Record<string, unknown> | null | undefined) ??
     null;
@@ -100,8 +127,8 @@ export function computeDeployReadiness(
     {
       id: "template_selected",
       label: "Template linked",
-      status: configRow.template_id ? "pass" : "fail",
-      detail: configRow.template_id
+      status: hasTemplateLinked ? "pass" : "fail",
+      detail: hasTemplateLinked
         ? "Template and site config are linked."
         : "No template is linked to tenant site config.",
     },
@@ -173,7 +200,7 @@ export function computeDeployReadiness(
     .filter((c) => c.status === "fail")
     .map((c) => `${c.label}: ${c.detail}`);
   const packageSummary: DeployPackageSummary = {
-    selectedTemplateSlug: (siteTemplate?.slug as string | undefined) ?? null,
+    selectedTemplateSlug: resolvedSelectedTemplateSlug,
     enabledSections,
     sectionCount: enabledSections.length,
     metaTitle: metaTitle || null,
@@ -186,8 +213,11 @@ export function computeDeployReadiness(
     },
     clientSelection: {
       templateSlug:
-        (configRow.client_selected_template_slug as
-          string | null | undefined) ?? null,
+        resolveEffectiveSelectedTemplateSlug({
+          clientSelectedSlug,
+          brandConfig,
+          fallbackToRaw: true,
+        }) ?? null,
       selectedAt:
         (configRow.client_selected_at as string | null | undefined) ?? null,
       feedbackSubmittedAt:
