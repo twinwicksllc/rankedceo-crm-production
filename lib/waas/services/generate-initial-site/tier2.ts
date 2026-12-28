@@ -12,6 +12,7 @@ import {
   GEMINI_API_BASE,
   GEMINI_MODEL,
 } from "./_shared";
+import { upsertTenantSiteConfigWithFallback } from "@/lib/waas/templates/site-template-db";
 import type { GenerationProfile } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -196,12 +197,13 @@ export async function runGeminiEnhancement(
       throw new Error("Gemini returned fewer than 3 sections — discarding");
     }
 
-    // Persist enhanced variant
+    // Persist enhanced variant and keep tenant_site_config.active_sections_json in sync
     const enhancedNow = new Date().toISOString();
+    const normalizedEnhanced = normalizeOrder(enhancedSections);
     await supabase
       .from("tenant_site_variants")
       .update({
-        sections_json: normalizeOrder(enhancedSections),
+        sections_json: normalizedEnhanced,
         variant_label:
           typeof parsed.variantLabel === "string"
             ? parsed.variantLabel
@@ -216,20 +218,14 @@ export async function runGeminiEnhancement(
       .eq("tenant_id", tenantId)
       .eq("variant_index", tier1.variantIndex);
 
-    // Update status columns (schema-gap safe)
-    await supabase
-      .from("tenant_site_config")
-      .update({
-        ai_enhancement_completed_at: enhancedNow,
-        ai_enhancement_status: "completed",
-        updated_at: enhancedNow,
-      })
-      .eq("tenant_id", tenantId)
-      .then(({ error: _e }: { error: unknown }) => {
-        if (_e) {
-          /* column not yet migrated — skip */
-        }
-      });
+    // Sync active_sections_json + status columns (schema-gap safe)
+    await upsertTenantSiteConfigWithFallback(supabase, {
+      tenant_id: tenantId,
+      active_sections_json: normalizedEnhanced,
+      ai_enhancement_completed_at: enhancedNow,
+      ai_enhancement_status: "completed",
+      updated_at: enhancedNow,
+    });
   } catch {
     // Record failure (schema-gap safe)
     await supabase
