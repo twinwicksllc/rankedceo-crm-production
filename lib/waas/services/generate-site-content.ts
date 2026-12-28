@@ -1,6 +1,9 @@
+import { getContentPack } from "@/lib/waas/content-packs";
 import { stripUnverifiedReviewData } from "@/lib/waas/reviews";
 import type { GeneratedSiteVariant, WaasTenant } from "@/lib/waas/types";
 import {
+  LEGACY_BENTO_OPERATING_HOURS_DEFAULTS,
+  LEGACY_BENTO_SERVICE_AREA_DEFAULTS,
   applyTenantContextToSections,
   extractTenantSectionContext,
   findTemplateBySlug,
@@ -21,6 +24,27 @@ import type {
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const GEMINI_MODEL = "gemini-2.5-pro";
+const PACK_DEFAULT_RESPONSE_MINUTES = 45;
+const PACK_DEFAULT_DISPATCH_FEE = 89;
+
+export interface ExistingBentoConfig {
+  brands?: string[] | string;
+  responseMinutes?: number;
+  dispatchFee?: number;
+  operatingHours?: string;
+  serviceArea?: string;
+}
+
+export interface GenerateSiteVariantsOptions {
+  existingSections?: SectionConfig[] | null;
+  existingBentoConfig?: ExistingBentoConfig | null;
+}
+
+export type ExistingVariantInput =
+  | SectionConfig[]
+  | GenerateSiteVariantsOptions
+  | null
+  | undefined;
 
 interface GenerationProfile {
   businessName: string;
@@ -51,6 +75,253 @@ function nonEmptyString(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed || null;
+}
+
+function parseOptionalNumber(value: unknown, minValue: number): number | null {
+  if (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= minValue
+  ) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed >= minValue) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+function normalizeBrandList(value: unknown): string[] {
+  if (typeof value === "string") {
+    return value
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function cloneStoredBrands(value: string[] | string): string[] | string {
+  return Array.isArray(value) ? [...value] : value;
+}
+
+function isPackDefaultBrands(
+  value: unknown,
+  packDefaultBrands: string[],
+): boolean {
+  if (packDefaultBrands.length === 0) return false;
+  const candidate = normalizeBrandList(value)
+    .map((brand) => brand.toLowerCase())
+    .sort();
+  if (candidate.length === 0) return false;
+  const packNorm = packDefaultBrands
+    .map((brand) => brand.trim().toLowerCase())
+    .filter(Boolean)
+    .sort();
+  if (candidate.length !== packNorm.length) return false;
+  return candidate.every((brand, index) => brand === packNorm[index]);
+}
+
+function isPackDefaultResponseMinutes(value: unknown): boolean {
+  return (
+    parseOptionalNumber(value, 1) === PACK_DEFAULT_RESPONSE_MINUTES
+  );
+}
+
+function isPackDefaultDispatchFee(value: unknown): boolean {
+  return parseOptionalNumber(value, 0) === PACK_DEFAULT_DISPATCH_FEE;
+}
+
+function extractBentoConfigFromRecord(
+  raw: Record<string, unknown>,
+): ExistingBentoConfig | null {
+  const out: ExistingBentoConfig = {};
+  let hasAny = false;
+
+  if (Object.prototype.hasOwnProperty.call(raw, "brands")) {
+    const normalized = normalizeBrandList(raw.brands);
+    if (normalized.length > 0) {
+      out.brands = Array.isArray(raw.brands)
+        ? [...normalized]
+        : typeof raw.brands === "string"
+          ? raw.brands.trim()
+          : normalized;
+      hasAny = true;
+    }
+  }
+
+  const responseMinutes = parseOptionalNumber(raw.responseMinutes, 1);
+  if (responseMinutes !== null) {
+    out.responseMinutes = responseMinutes;
+    hasAny = true;
+  }
+
+  const dispatchFee = parseOptionalNumber(raw.dispatchFee, 0);
+  if (dispatchFee !== null) {
+    out.dispatchFee = dispatchFee;
+    hasAny = true;
+  }
+
+  const operatingHours = nonEmptyString(raw.operatingHours);
+  if (
+    operatingHours &&
+    !LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(operatingHours)
+  ) {
+    out.operatingHours = operatingHours;
+    hasAny = true;
+  }
+
+  const serviceArea = nonEmptyString(raw.serviceArea);
+  if (serviceArea && !LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(serviceArea)) {
+    out.serviceArea = serviceArea;
+    hasAny = true;
+  }
+
+  return hasAny ? out : null;
+}
+
+function mergeBentoConfigs(
+  ...configs: Array<ExistingBentoConfig | null | undefined>
+): ExistingBentoConfig | null {
+  const merged: ExistingBentoConfig = {};
+  let hasAny = false;
+
+  for (const cfg of configs) {
+    if (!cfg) continue;
+    if (cfg.brands !== undefined && merged.brands === undefined) {
+      merged.brands = cloneStoredBrands(cfg.brands);
+      hasAny = true;
+    }
+    if (
+      cfg.responseMinutes !== undefined &&
+      merged.responseMinutes === undefined
+    ) {
+      merged.responseMinutes = cfg.responseMinutes;
+      hasAny = true;
+    }
+    if (cfg.dispatchFee !== undefined && merged.dispatchFee === undefined) {
+      merged.dispatchFee = cfg.dispatchFee;
+      hasAny = true;
+    }
+    if (
+      cfg.operatingHours !== undefined &&
+      merged.operatingHours === undefined
+    ) {
+      merged.operatingHours = cfg.operatingHours;
+      hasAny = true;
+    }
+    if (cfg.serviceArea !== undefined && merged.serviceArea === undefined) {
+      merged.serviceArea = cfg.serviceArea;
+      hasAny = true;
+    }
+  }
+
+  return hasAny ? merged : null;
+}
+
+/**
+ * Extract stored tenant `bento-emergency` config fields (`brands`,
+ * `responseMinutes`, `dispatchFee`, `operatingHours`, `serviceArea`) from
+ * a stored `sections_json` / `active_sections_json` array.
+ */
+export function extractBentoConfigFromSections(
+  sections?: unknown,
+): ExistingBentoConfig | null {
+  if (!Array.isArray(sections)) return null;
+  for (const raw of sections) {
+    if (!raw || typeof raw !== "object") continue;
+    const section = raw as Record<string, unknown>;
+    if (section.section !== "bento-emergency") continue;
+    const extracted = extractBentoConfigFromRecord(asRecord(section.config));
+    if (extracted) return extracted;
+  }
+  return null;
+}
+
+function resolveExistingBentoInput(
+  existing?: ExistingVariantInput,
+): ExistingBentoConfig | null {
+  if (!existing) return null;
+  if (Array.isArray(existing)) {
+    return extractBentoConfigFromSections(existing);
+  }
+  const direct = existing.existingBentoConfig
+    ? extractBentoConfigFromRecord(
+        asRecord(existing.existingBentoConfig),
+      )
+    : null;
+  const fromSections = extractBentoConfigFromSections(
+    existing.existingSections,
+  );
+  return mergeBentoConfigs(direct, fromSections);
+}
+
+/**
+ * Resolve any existing tenant-stored `bento-emergency` config from explicit
+ * `existing` sections/options and, as fallback, from sections or bento config
+ * attached to the `tenant` record itself.
+ */
+export function extractExistingBentoConfig(
+  tenant: WaasTenant,
+  existing?: ExistingVariantInput,
+): ExistingBentoConfig | null {
+  const fromArg = resolveExistingBentoInput(existing);
+  const tenantRec = asRecord(tenant);
+  const brand = asRecord(tenant.brand_config);
+  const siteConfig = asRecord(tenantRec.site_config);
+  const tenantSiteConfig = asRecord(tenantRec.tenant_site_config);
+
+  return mergeBentoConfigs(
+    fromArg,
+    extractBentoConfigFromSections(tenantRec.active_sections_json),
+    extractBentoConfigFromSections(tenantRec.sections_json),
+    extractBentoConfigFromSections(siteConfig.active_sections_json),
+    extractBentoConfigFromSections(tenantSiteConfig.active_sections_json),
+    extractBentoConfigFromSections(brand.active_sections_json),
+    extractBentoConfigFromSections(brand.sections_json),
+    extractBentoConfigFromRecord(asRecord(brand.bento_emergency)),
+    extractBentoConfigFromRecord(asRecord(brand.bento_config)),
+  );
+}
+
+function applyExistingBentoConfigToSections(
+  sections: SectionConfig[],
+  existingBento: ExistingBentoConfig | null,
+): SectionConfig[] {
+  if (!existingBento) return sections;
+
+  return sections.map((section) => {
+    if (section.section !== "bento-emergency") return section;
+    const nextConfig: Record<string, unknown> = { ...section.config };
+    if (existingBento.brands !== undefined) {
+      nextConfig.brands = cloneStoredBrands(existingBento.brands);
+    }
+    if (existingBento.responseMinutes !== undefined) {
+      nextConfig.responseMinutes = existingBento.responseMinutes;
+    }
+    if (existingBento.dispatchFee !== undefined) {
+      nextConfig.dispatchFee = existingBento.dispatchFee;
+    }
+    if (existingBento.operatingHours !== undefined) {
+      nextConfig.operatingHours = existingBento.operatingHours;
+    }
+    if (existingBento.serviceArea !== undefined) {
+      nextConfig.serviceArea = existingBento.serviceArea;
+    }
+    return {
+      ...section,
+      config: nextConfig,
+    };
+  });
 }
 
 function extractItemString(entry: unknown): string | null {
@@ -342,7 +613,9 @@ export function buildDeterministicVariants(
   profile: GenerationProfile,
   selectedTemplateSlug?: string | null,
   tenantContext?: TenantSectionContext,
+  existing?: ExistingVariantInput,
 ): GeneratedSiteVariant[] {
+  const existingBento = resolveExistingBentoInput(existing);
   const allow247 = tenantClaims247(tenantContext);
   const allowSameDay = tenantClaimsSameDay(tenantContext);
   const services =
@@ -419,8 +692,9 @@ export function buildDeterministicVariants(
       ];
 
   return commonPatches.map((base) => {
-    let sections = cloneSections(
-      getTemplate(base.templateSlug).default_layout_json,
+    let sections = applyExistingBentoConfigToSections(
+      cloneSections(getTemplate(base.templateSlug).default_layout_json),
+      existingBento,
     );
     const isEmergency = base.templateSlug === "emergency";
     const emergencyCta = profile.hasCustomPrimaryCta
@@ -521,13 +795,30 @@ function parseJsonResponse(text: string): unknown {
 /**
  * AI output must never carry review data (fabricated reviews or ratings);
  * only owner-entered data from the editor is ever shown on a site.
+ *
+ * For `bento-emergency`, strip only unentered pack-default values
+ * (`pack.defaultBrands`, default `responseMinutes: 45`, `dispatchFee: 89`),
+ * while preserving tenant-entered values present in stored `sections_json`
+ * (even when they happen to match a pack default) or differing from defaults.
  */
-function sanitizeSections(value: unknown): SectionConfig[] {
-  return stripUnverifiedReviewData(sanitizeSectionsRaw(value));
+function sanitizeSections(
+  value: unknown,
+  trade: string,
+  existingBento: ExistingBentoConfig | null,
+): SectionConfig[] {
+  return stripUnverifiedReviewData(
+    sanitizeSectionsRaw(value, trade, existingBento),
+  );
 }
 
-function sanitizeSectionsRaw(value: unknown): SectionConfig[] {
+function sanitizeSectionsRaw(
+  value: unknown,
+  trade: string,
+  existingBento: ExistingBentoConfig | null,
+): SectionConfig[] {
   if (!Array.isArray(value)) return [];
+
+  const packDefaultBrands = getContentPack(trade)?.defaultBrands ?? [];
 
   const allowed: SectionId[] = [
     "hero",
@@ -558,11 +849,52 @@ function sanitizeSectionsRaw(value: unknown): SectionConfig[] {
         row.config && typeof row.config === "object"
           ? { ...(row.config as Record<string, unknown>) }
           : {};
-      // Never let AI generation persist unentered brands or fabricated dispatch metrics.
       if (section === "bento-emergency") {
-        delete rawConfig.brands;
-        delete rawConfig.responseMinutes;
-        delete rawConfig.dispatchFee;
+        // Carry forward / preserve tenant-entered values from stored sections_json;
+        // otherwise strip only pack-default values while keeping distinct values.
+        if (existingBento?.brands !== undefined) {
+          rawConfig.brands = cloneStoredBrands(existingBento.brands);
+        } else if (Object.prototype.hasOwnProperty.call(rawConfig, "brands")) {
+          if (
+            normalizeBrandList(rawConfig.brands).length === 0 ||
+            isPackDefaultBrands(rawConfig.brands, packDefaultBrands)
+          ) {
+            delete rawConfig.brands;
+          }
+        }
+
+        if (existingBento?.responseMinutes !== undefined) {
+          rawConfig.responseMinutes = existingBento.responseMinutes;
+        } else if (
+          Object.prototype.hasOwnProperty.call(rawConfig, "responseMinutes")
+        ) {
+          if (
+            parseOptionalNumber(rawConfig.responseMinutes, 1) === null ||
+            isPackDefaultResponseMinutes(rawConfig.responseMinutes)
+          ) {
+            delete rawConfig.responseMinutes;
+          }
+        }
+
+        if (existingBento?.dispatchFee !== undefined) {
+          rawConfig.dispatchFee = existingBento.dispatchFee;
+        } else if (
+          Object.prototype.hasOwnProperty.call(rawConfig, "dispatchFee")
+        ) {
+          if (
+            parseOptionalNumber(rawConfig.dispatchFee, 0) === null ||
+            isPackDefaultDispatchFee(rawConfig.dispatchFee)
+          ) {
+            delete rawConfig.dispatchFee;
+          }
+        }
+
+        if (existingBento?.operatingHours !== undefined) {
+          rawConfig.operatingHours = existingBento.operatingHours;
+        }
+        if (existingBento?.serviceArea !== undefined) {
+          rawConfig.serviceArea = existingBento.serviceArea;
+        }
       }
       return {
         section,
@@ -582,6 +914,7 @@ function sanitizeVariants(
   profile: GenerationProfile,
   selectedTemplateSlug?: string | null,
   tenantContext?: TenantSectionContext,
+  existingBento: ExistingBentoConfig | null = null,
 ): GeneratedSiteVariant[] {
   if (!Array.isArray(raw)) return [];
 
@@ -597,7 +930,11 @@ function sanitizeVariants(
       typeof row.templateSlug === "string" ? row.templateSlug.trim() : "";
     const templateSlug =
       enforcedSlug ?? findTemplateBySlug(rawSlug)?.slug ?? "modern";
-    const sections = sanitizeSections(row.sections);
+    const sections = sanitizeSections(
+      row.sections,
+      profile.trade,
+      existingBento,
+    );
     if (sections.length === 0) continue;
 
     out.push({
@@ -625,6 +962,7 @@ async function generateWithGemini(
   notes?: string,
   selectedTemplateSlug?: string | null,
   tenantContext?: TenantSectionContext,
+  existingBento: ExistingBentoConfig | null = null,
 ): Promise<GeneratedSiteVariant[] | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
@@ -709,6 +1047,7 @@ async function generateWithGemini(
       profile,
       selectedTemplateSlug,
       tenantContext,
+      existingBento,
     );
     return sanitized.length === 3 ? sanitized : null;
   } catch {
@@ -720,9 +1059,11 @@ export async function generateSiteVariants(
   tenant: WaasTenant,
   notes?: string,
   selectedTemplateSlug?: string | null,
+  existing?: ExistingVariantInput,
 ): Promise<GeneratedSiteVariant[]> {
   const profile = buildProfile(tenant);
   const tenantContext = extractTenantSectionContext(tenant);
+  const existingBento = extractExistingBentoConfig(tenant, existing);
   const resolvedSlug =
     findTemplateBySlug(selectedTemplateSlug)?.slug ??
     extractSelectedTemplateSlugFromBrandConfig(tenant.brand_config);
@@ -731,10 +1072,16 @@ export async function generateSiteVariants(
     notes,
     resolvedSlug,
     tenantContext,
+    existingBento,
   );
   if (aiVariants && aiVariants.length === 3) {
     return aiVariants;
   }
 
-  return buildDeterministicVariants(profile, resolvedSlug, tenantContext);
+  return buildDeterministicVariants(
+    profile,
+    resolvedSlug,
+    tenantContext,
+    existingBento ? { existingBentoConfig: existingBento } : existing,
+  );
 }
