@@ -5,12 +5,11 @@ import {
   isLaunchBlocked,
 } from "@/lib/waas/review-hold";
 import { revalidatePath } from "next/cache";
-import { assignMissingIds } from "@/lib/waas/sections/section-ids";
-import type { SectionConfig } from "@/lib/waas/templates/types";
 import { generateIndustryKeywordPlan } from "@/lib/waas/services/keyword-generator";
 import { getAdminClient } from "./_shared";
 import type { ActionResult } from "./_shared";
 import { saveTenantSiteVersion } from "./_versioning";
+import { loadSelectedVariantSectionsForDeploy } from "./_selected-variant";
 import {
   computeDeployReadiness,
   type DeployReadinessReport,
@@ -126,28 +125,10 @@ export async function deploySite(
           ? `https://${slug}`
           : null;
     const deployedAt = new Date().toISOString();
-    let selectedVariantSections: SectionConfig[] | null = null;
-    const { data: selectedVariant, error: variantError } = await supabase
-      .from("tenant_site_variants")
-      .select("variant_index, sections_json")
-      .eq("tenant_id", tenantId)
-      .eq("status", "selected")
-      .order("updated_at", { ascending: false })
-      .order("variant_index", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-    if (
-      !variantError &&
-      selectedVariant &&
-      Array.isArray(
-        (selectedVariant as { sections_json?: unknown[] }).sections_json,
-      )
-    ) {
-      // Variants not yet backfilled have no ids; add them before they go live.
-      selectedVariantSections = assignMissingIds(
-        (selectedVariant as { sections_json: SectionConfig[] }).sections_json,
-      );
-    }
+    const selectedVariantSections = await loadSelectedVariantSectionsForDeploy(
+      supabase,
+      tenantId,
+    );
     const [{ error: tenantUpdateError }, { error: configUpdateError }] =
       await Promise.all([
         supabase
