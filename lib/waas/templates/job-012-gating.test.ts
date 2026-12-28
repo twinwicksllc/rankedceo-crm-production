@@ -26,12 +26,15 @@ import {
 } from "@/lib/waas/client-edit/editable-fields";
 import type { BrandConfigLike } from "@/lib/waas/client-edit/editable-fields";
 import { getContentPack } from "@/lib/waas/content-packs";
+import { TRADE_SERVICES } from "@/lib/waas/trade-services";
 import { resolveBentoBrands } from "@/components/waas/sections/BentoEmergencySection";
+import { resolveServiceGridItems } from "@/components/waas/sections/ServiceGrid";
 import type {
   BookingSectionContent,
   FAQSectionContent,
   HeroSectionContent,
   HowItWorksSectionContent,
+  ResolvedTenant,
   SectionConfig,
 } from "@/lib/waas/templates/types";
 import type { WaasTenant } from "@/lib/waas/types";
@@ -747,4 +750,426 @@ test("JOB-012: resolveBentoBrands handles empty, whitespace, array, and CSV inpu
     "Kohler",
     "Moen",
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// PR #381 Copilot Review Fixes (5079402884, 5079402955, 5079499904, 5079499965)
+// ---------------------------------------------------------------------------
+
+test("PR #381 (5079402884): deterministic rebuild carries forward stored bento-emergency config", async () => {
+  const prevApiKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const tenant = makeFinalCheckPlumber();
+    const existingSections: SectionConfig[] = [
+      {
+        section: "bento-emergency",
+        enabled: true,
+        order: 3,
+        config: {
+          brands: ["Rheem", "Navien"],
+          responseMinutes: 30,
+          dispatchFee: 65,
+          operatingHours: "Mon-Sat 7AM-6PM",
+          serviceArea: "Lake County & Kenosha",
+        },
+      },
+    ];
+
+    const variants = await generateSiteVariants(
+      tenant,
+      undefined,
+      "emergency",
+      existingSections,
+    );
+    assert.equal(variants.length, 3);
+
+    for (const variant of variants) {
+      const bento = variant.sections.find(
+        (s) => s.section === "bento-emergency",
+      );
+      assert.ok(bento, "bento-emergency section should exist");
+      assert.deepEqual(bento.config.brands, ["Rheem", "Navien"]);
+      assert.equal(bento.config.responseMinutes, 30);
+      assert.equal(bento.config.dispatchFee, 65);
+      assert.equal(bento.config.operatingHours, "Mon-Sat 7AM-6PM");
+      assert.equal(bento.config.serviceArea, "Lake County & Kenosha");
+    }
+
+    // Cloned brand arrays must not share references across variants
+    const v0Brands = variants[0].sections.find(
+      (s) => s.section === "bento-emergency",
+    )?.config.brands;
+    const v1Brands = variants[1].sections.find(
+      (s) => s.section === "bento-emergency",
+    )?.config.brands;
+    assert.notEqual(v0Brands, v1Brands);
+
+    // 3-arg generateSiteVariants call when active_sections_json is attached on
+    // tenant also carries forward stored bento config without a 4th argument.
+    const tenantWithAttachedSections = {
+      ...tenant,
+      active_sections_json: existingSections,
+    } as unknown as WaasTenant;
+    const attachedVariants = await generateSiteVariants(
+      tenantWithAttachedSections,
+      undefined,
+      "emergency",
+    );
+    const attachedBento = attachedVariants[0].sections.find(
+      (s) => s.section === "bento-emergency",
+    );
+    assert.deepEqual(attachedBento?.config.brands, ["Rheem", "Navien"]);
+    assert.equal(attachedBento?.config.responseMinutes, 30);
+    assert.equal(attachedBento?.config.dispatchFee, 65);
+
+    // Direct buildDeterministicVariants call with legacy placeholder hours/area
+    // ignores legacy placeholders and falls back to tenantContext values.
+    const legacyExisting: SectionConfig[] = [
+      {
+        section: "bento-emergency",
+        enabled: true,
+        order: 3,
+        config: {
+          brands: ["Toto"],
+          dispatchFee: 0,
+          operatingHours: "24/7 Priority Support",
+          serviceArea: "Serving your local area",
+        },
+      },
+    ];
+    const directVariants = buildDeterministicVariants(
+      buildProfile(tenant),
+      "emergency",
+      extractTenantSectionContext(tenant),
+      legacyExisting,
+    );
+    const directBento = directVariants[0].sections.find(
+      (s) => s.section === "bento-emergency",
+    );
+    assert.ok(directBento);
+    assert.deepEqual(directBento.config.brands, ["Toto"]);
+    assert.equal(directBento.config.dispatchFee, 0);
+    assert.equal(
+      directBento.config.operatingHours,
+      "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+    );
+    assert.equal(
+      directBento.config.serviceArea,
+      "Gurnee and surrounding Lake County",
+    );
+  } finally {
+    if (prevApiKey !== undefined) process.env.GEMINI_API_KEY = prevApiKey;
+  }
+});
+
+test("PR #381 (5079402955): claims247 gate precedence — entered/top-level hours win over nested/legacy copies", () => {
+  // 1. Top-level entered hours beat brand_config, contact, and intake_profile
+  const topLevelWins = extractTenantSectionContext({
+    operating_hours: "Mon-Fri 8AM-5PM",
+    usp: "24/7 emergency plumber",
+    brand_config: {
+      operating_hours: "24/7",
+      contact: { hours: "24/7 Emergency" },
+      intake_profile: { operating_hours: "Open 24 hours" },
+      seo: { target_keywords: ["24/7 plumber"] },
+    },
+  });
+  assert.equal(topLevelWins.operatingHours, "Mon-Fri 8AM-5PM");
+  assert.equal(topLevelWins.claims247, false);
+  assert.equal(tenantClaims247(topLevelWins), false);
+
+  // 2. brand_config entered hours beat nested contact and intake_profile copies
+  const brandWins = extractTenantSectionContext({
+    brand_config: {
+      operating_hours: "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+      contact: { operating_hours: "24/7" },
+      intake_profile: { hours: "Open 24 hours" },
+      content: { primary_cta: "Book Now — Available 24/7" },
+    },
+  });
+  assert.equal(brandWins.operatingHours, "Mon-Fri 8AM-5PM, Sat 9AM-1PM");
+  assert.equal(brandWins.claims247, false);
+  assert.equal(tenantClaims247(brandWins), false);
+
+  // 3. Top-level 24/7 hours win over nested business-hours copy
+  const topLevel247Wins = extractTenantSectionContext({
+    operating_hours: "24/7 Emergency Service",
+    brand_config: {
+      operating_hours: "Mon-Fri 8AM-5PM",
+      contact: { hours: "Mon-Fri 9AM-5PM" },
+    },
+  });
+  assert.equal(topLevel247Wins.operatingHours, "24/7 Emergency Service");
+  assert.equal(topLevel247Wins.claims247, true);
+  assert.equal(tenantClaims247(topLevel247Wins), true);
+
+  // 4. applyTenantContextToSections: top-level business hours beat stale
+  //    non-legacy 24/7 hours stored inside bento-emergency.config
+  const sectionsWithStaleBento247: SectionConfig[] = [
+    {
+      section: "bento-emergency",
+      enabled: true,
+      order: 1,
+      config: { operatingHours: "Open 24 hours" },
+    },
+    {
+      section: "hero",
+      enabled: true,
+      order: 2,
+      config: { variant: "emergency" },
+      content: {
+        headline: "24/7 Plumbing — Gurnee, IL",
+        primaryCtaLabel: "Book Now — Available 24/7",
+      },
+    },
+    {
+      section: "trust",
+      enabled: true,
+      order: 3,
+      config: { variant: "full-width", urgencyBadge: true },
+    },
+    {
+      section: "booking",
+      enabled: true,
+      order: 4,
+      config: { variant: "modal-trigger", urgencyLabel: true },
+      content: { primaryCtaLabel: "Book Now — Available 24/7" },
+    },
+  ];
+
+  const bizCtx = extractTenantSectionContext(makeFinalCheckPlumber());
+  const gatedBiz = applyTenantContextToSections(
+    sectionsWithStaleBento247,
+    bizCtx,
+  );
+  const heroBiz = gatedBiz.find((s) => s.section === "hero");
+  const trustBiz = gatedBiz.find((s) => s.section === "trust");
+  const bookingBiz = gatedBiz.find((s) => s.section === "booking");
+  assert.equal(heroContent(heroBiz)?.headline, "Plumbing — Gurnee, IL");
+  assert.equal(heroContent(heroBiz)?.primaryCtaLabel, "Book Now");
+  assert.equal(trustBiz?.config.urgencyBadge, false);
+  assert.equal(bookingBiz?.config.urgencyLabel, false);
+  assert.equal(bookingContent(bookingBiz)?.primaryCtaLabel, "Book Now");
+
+  // 5. When NO top-level entered hours exist, non-legacy bento hours decide
+  const blankCtx = extractTenantSectionContext(
+    makeFinalCheckPlumber({ operatingHours: null }),
+  );
+  const gatedFromBento247 = applyTenantContextToSections(
+    sectionsWithStaleBento247,
+    blankCtx,
+  );
+  assert.equal(
+    heroContent(gatedFromBento247.find((s) => s.section === "hero"))?.headline,
+    "24/7 Plumbing — Gurnee, IL",
+  );
+  assert.equal(
+    gatedFromBento247.find((s) => s.section === "trust")?.config.urgencyBadge,
+    true,
+  );
+});
+
+test("PR #381 (5079499904): TRADE_SERVICES and ServiceGrid fallbacks are claim-free and respect tenant gating", () => {
+  for (const [trade, items] of Object.entries(TRADE_SERVICES)) {
+    assert.ok(items.length >= 6, `${trade} fallback should keep service items`);
+    for (const item of items) {
+      assert.ok(
+        !/24\s*\/\s*7|24\s*hours?|same[- ]day/i.test(item.label),
+        `TRADE_SERVICES[${trade}] item "${item.label}" must not contain ungated 24/7 or same-day claims`,
+      );
+    }
+  }
+
+  const bizTenant = makeFinalCheckPlumber() as unknown as ResolvedTenant;
+  const fallbackItems = resolveServiceGridItems(bizTenant, undefined);
+  assert.equal(fallbackItems.length, 6);
+  for (const item of fallbackItems) {
+    assert.ok(!/24\s*\/\s*7|same[- ]day/i.test(item.label));
+  }
+
+  // Even explicit ungated content.items passed directly to ServiceGrid respect tenant context
+  const gatedExplicit = resolveServiceGridItems(bizTenant, {
+    items: [
+      {
+        title: "24/7 Emergency Drain Clearing",
+        description: "Same-day repair available day and night.",
+      },
+    ],
+  });
+  assert.equal(gatedExplicit[0]?.label, "Emergency Drain Clearing");
+  assert.ok(!/24\s*\/\s*7|day and night|same[- ]day/i.test(gatedExplicit[0]?.description ?? ""));
+
+  // 24/7 tenant keeps 24/7 service title
+  const roundClockTenant = makeFinalCheckPlumber({
+    operatingHours: "24/7",
+  }) as unknown as ResolvedTenant;
+  const preserved247 = resolveServiceGridItems(roundClockTenant, {
+    items: [{ title: "24/7 Emergency Drain Clearing" }],
+  });
+  assert.equal(preserved247[0]?.label, "24/7 Emergency Drain Clearing");
+});
+
+test("PR #381 (5079499965): AI stripping scopes to pack defaults while preserving stored and non-default tenant bento values", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = "test-key";
+
+  const mockGeminiWithBentoConfig = (
+    bentoConfig: Record<string, unknown>,
+  ): void => {
+    const makeVariant = (idx: number) => ({
+      variantIndex: idx,
+      variantLabel: `Variant ${idx}`,
+      variantRationale: "AI test",
+      templateSlug: "emergency",
+      sections: [
+        {
+          section: "bento-emergency",
+          enabled: true,
+          order: 1,
+          config: bentoConfig,
+        },
+      ],
+    });
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      makeVariant(1),
+                      makeVariant(2),
+                      makeVariant(3),
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch;
+  };
+
+  try {
+    const tenant = makeFinalCheckPlumber();
+
+    // Case 1: Tenant actually entered values in stored sections_json that
+    // happen to equal pack defaults -> PRESERVED (never stripped).
+    const storedMatchingPackDefaults: SectionConfig[] = [
+      {
+        section: "bento-emergency",
+        enabled: true,
+        order: 1,
+        config: {
+          brands: ["Kohler", "Moen", "Delta", "Bradford White"],
+          responseMinutes: 45,
+          dispatchFee: 89,
+        },
+      },
+    ];
+    mockGeminiWithBentoConfig({
+      brands: ["Kohler", "Moen", "Delta", "Bradford White"],
+      responseMinutes: 45,
+      dispatchFee: 89,
+    });
+    const preservedPackMatches = await generateSiteVariants(
+      tenant,
+      undefined,
+      "emergency",
+      storedMatchingPackDefaults,
+    );
+    for (const v of preservedPackMatches) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.deepEqual(bento?.config.brands, [
+        "Kohler",
+        "Moen",
+        "Delta",
+        "Bradford White",
+      ]);
+      assert.equal(bento?.config.responseMinutes, 45);
+      assert.equal(bento?.config.dispatchFee, 89);
+    }
+
+    // Case 2: Tenant has stored custom values; AI attempts to emit pack
+    // defaults -> tenant's stored custom values win & are preserved.
+    const storedCustom: SectionConfig[] = [
+      {
+        section: "bento-emergency",
+        enabled: true,
+        order: 1,
+        config: {
+          brands: ["Rheem", "Navien"],
+          responseMinutes: 30,
+          dispatchFee: 65,
+          operatingHours: "Mon-Sat 7AM-6PM",
+          serviceArea: "Lake County",
+        },
+      },
+    ];
+    mockGeminiWithBentoConfig({
+      brands: ["Kohler", "Moen", "Delta", "Bradford White"],
+      responseMinutes: 45,
+      dispatchFee: 89,
+    });
+    const preservedCustom = await generateSiteVariants(
+      tenant,
+      undefined,
+      "emergency",
+      storedCustom,
+    );
+    for (const v of preservedCustom) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.deepEqual(bento?.config.brands, ["Rheem", "Navien"]);
+      assert.equal(bento?.config.responseMinutes, 30);
+      assert.equal(bento?.config.dispatchFee, 65);
+      assert.equal(bento?.config.operatingHours, "Mon-Sat 7AM-6PM");
+      assert.equal(bento?.config.serviceArea, "Lake County");
+    }
+
+    // Case 3: No stored sections, AI emits non-pack-default values -> PRESERVED.
+    mockGeminiWithBentoConfig({
+      brands: ["Rheem", "Navien"],
+      responseMinutes: 25,
+      dispatchFee: 59,
+    });
+    const preservedNonDefault = await generateSiteVariants(
+      tenant,
+      undefined,
+      "emergency",
+    );
+    for (const v of preservedNonDefault) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.deepEqual(bento?.config.brands, ["Rheem", "Navien"]);
+      assert.equal(bento?.config.responseMinutes, 25);
+      assert.equal(bento?.config.dispatchFee, 59);
+    }
+
+    // Case 4: No stored sections, AI emits pack-default values (even reordered CSV
+    // / numeric strings) -> STRIPPED.
+    mockGeminiWithBentoConfig({
+      brands: "Moen, Kohler, Bradford White, Delta",
+      responseMinutes: "45",
+      dispatchFee: "89",
+    });
+    const strippedPackDefaults = await generateSiteVariants(
+      tenant,
+      undefined,
+      "emergency",
+    );
+    for (const v of strippedPackDefaults) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.equal(bento?.config.brands, undefined);
+      assert.equal(bento?.config.responseMinutes, undefined);
+      assert.equal(bento?.config.dispatchFee, undefined);
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
 });
