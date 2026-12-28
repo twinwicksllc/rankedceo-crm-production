@@ -19,6 +19,7 @@ export interface AdminTenantListItem extends WaasTenant {
   client_selected_template_slug?: string | null;
   client_selected_at?: string | null;
   client_review_token?: string | null;
+  domain_requests?: WaasDomainRequest[];
 }
 
 export interface ArchivedTenantListItem {
@@ -46,10 +47,17 @@ export interface TenantDeploymentRecord {
   created_at: string;
 }
 
+export type TenantAuditLinkStatus =
+  | "linked"
+  | "detached_mismatch"
+  | "email_fallback"
+  | null;
+
 export interface TenantDetailData {
   tenant: WaasTenant;
   domainRequests: WaasDomainRequest[];
   audit: Record<string, unknown> | null;
+  auditLinkStatus?: TenantAuditLinkStatus;
   siteConfig:
     (TenantSiteConfig & { site_templates?: { slug: string } | null }) | null;
   versions: TenantSiteVersion[];
@@ -398,17 +406,47 @@ export async function getTenantDetail(
       .order("priority", { ascending: true });
 
     const tenantRow = tenant as WaasTenant;
+    const brandConfigForAudit = tenantRow.brand_config as unknown as
+      | Record<string, unknown>
+      | undefined;
+    const resolvedSourceAuditId =
+      tenantRow.source_audit_id ??
+      (typeof brandConfigForAudit?.source_audit_id === "string" &&
+      brandConfigForAudit.source_audit_id.trim()
+        ? brandConfigForAudit.source_audit_id.trim()
+        : null);
+
+    const resolvedOriginAuditId =
+      typeof brandConfigForAudit?.origin_audit_id === "string" &&
+      brandConfigForAudit.origin_audit_id.trim()
+        ? brandConfigForAudit.origin_audit_id.trim()
+        : null;
+
     let audit: Record<string, unknown> | null = null;
-    if (tenantRow.source_audit_id) {
+    let auditLinkStatus: TenantAuditLinkStatus = null;
+    if (resolvedSourceAuditId) {
       const { data: auditData } = await supabase
         .from("audits")
         .select(
           "id, status, report_data, target_url, competitor_urls, completed_at",
         )
-        .eq("id", tenantRow.source_audit_id)
-        .single();
-      audit = auditData as Record<string, unknown> | null;
-    } else if (tenantRow.submitted_by_email) {
+        .eq("id", resolvedSourceAuditId)
+        .maybeSingle();
+      audit = (auditData as Record<string, unknown> | null) ?? null;
+      if (audit) auditLinkStatus = "linked";
+    }
+    if (!audit && resolvedOriginAuditId) {
+      const { data: originAuditData } = await supabase
+        .from("audits")
+        .select(
+          "id, status, report_data, target_url, competitor_urls, completed_at",
+        )
+        .eq("id", resolvedOriginAuditId)
+        .maybeSingle();
+      audit = (originAuditData as Record<string, unknown> | null) ?? null;
+      if (audit) auditLinkStatus = "detached_mismatch";
+    }
+    if (!audit && tenantRow.submitted_by_email) {
       const { data: fallbackAudit } = await supabase
         .from("audits")
         .select(
@@ -419,6 +457,7 @@ export async function getTenantDetail(
         .limit(1)
         .maybeSingle();
       audit = (fallbackAudit as Record<string, unknown> | null) ?? null;
+      if (audit) auditLinkStatus = "email_fallback";
     }
 
     let resolvedDomainRequests = (domains ?? []) as WaasDomainRequest[];
@@ -498,6 +537,7 @@ export async function getTenantDetail(
         tenant: tenantRow,
         domainRequests: resolvedDomainRequests,
         audit,
+        auditLinkStatus,
         siteConfig:
           (siteConfig as
             | (TenantSiteConfig & { site_templates?: { slug: string } | null })
