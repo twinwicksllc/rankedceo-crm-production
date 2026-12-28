@@ -1,6 +1,14 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
-import { withSupabaseCookieDomain } from "@/lib/supabase/cookie-domain";
+import {
+  collectAuthTokenFamilyNames,
+  collectDuplicateOrMixedAuthTokenNames,
+  getHostOnlyCookieOptions,
+  getSupabaseAuthTokenFamily,
+  isSharedCookieSubdomain,
+  serializeExpiredHostOnlyCookie,
+  withSupabaseCookieDomain,
+} from "@/lib/supabase/cookie-domain";
 import { resolveTenantByHostname } from "@/lib/waas/supabase";
 import { WAAS_HEADERS, type WaasTenantResolved } from "@/lib/waas/types";
 import {
@@ -131,11 +139,39 @@ export async function middleware(request: NextRequest) {
   }
 
   // ── 1. Refresh CRM Supabase session ──────────────────────────────────────
+  const rawCookieHeader = request.headers.get("cookie") || "";
+  const isSubdomain = isSharedCookieSubdomain(hostname);
+  const isHttps = request.nextUrl?.protocol === "https:";
   let response = NextResponse.next({ request: { headers: request.headers } });
   const pendingCookies = new Map<
     string,
     { value: string; options: CookieOptions }
   >();
+  const hostOnlyExpirations = new Map<string, CookieOptions>();
+
+  if (isSubdomain) {
+    for (const shadowName of collectDuplicateOrMixedAuthTokenNames(
+      rawCookieHeader,
+    )) {
+      hostOnlyExpirations.set(shadowName, {
+        path: "/",
+        sameSite: "lax",
+        secure: isHttps,
+      });
+    }
+  }
+
+  const queueHostOnlyExpiration = (name: string, options: CookieOptions) => {
+    if (!isSubdomain) return;
+    const family = getSupabaseAuthTokenFamily(name);
+    const namesToExpire = family
+      ? collectAuthTokenFamilyNames(rawCookieHeader, family, [name])
+      : [name];
+    const hostOnlyOptions = getHostOnlyCookieOptions(options);
+    for (const targetName of namesToExpire) {
+      hostOnlyExpirations.set(targetName, hostOnlyOptions);
+    }
+  };
 
   const rebuildResponseWithCookies = () => {
     response = NextResponse.next({
@@ -148,7 +184,20 @@ export async function middleware(request: NextRequest) {
         ...cookie.options,
       });
     }
+    // Append host-only expiration headers AFTER all response.cookies.set()
+    // calls so ResponseCookies' name-keyed map does not overwrite or drop
+    // either the `.rankedceo.com` cookie or the host-only expiration.
+    for (const [cookieName, cookieOptions] of hostOnlyExpirations) {
+      response.headers.append(
+        "Set-Cookie",
+        serializeExpiredHostOnlyCookie(cookieName, cookieOptions),
+      );
+    }
   };
+
+  if (hostOnlyExpirations.size > 0) {
+    rebuildResponseWithCookies();
+  }
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -162,12 +211,17 @@ export async function middleware(request: NextRequest) {
           const sharedOptions = withSupabaseCookieDomain(hostname, options);
           request.cookies.set({ name, value, ...sharedOptions });
           pendingCookies.set(name, { value, options: sharedOptions });
+          queueHostOnlyExpiration(name, options);
           rebuildResponseWithCookies();
         },
         remove(name: string, options: CookieOptions) {
-          const sharedOptions = withSupabaseCookieDomain(hostname, options);
+          const sharedOptions = withSupabaseCookieDomain(hostname, {
+            ...options,
+            maxAge: 0,
+          });
           request.cookies.set({ name, value: "", ...sharedOptions });
           pendingCookies.set(name, { value: "", options: sharedOptions });
+          queueHostOnlyExpiration(name, options);
           rebuildResponseWithCookies();
         },
       },
@@ -452,10 +506,21 @@ function isStaticOrApiRoute(pathname: string): boolean {
 }
 
 /**
- * Copies all cookies (including domain, path, sameSite, secure, httpOnly,
- * maxAge) from the session-refreshed response onto a rewrite response.
+ * Copies all Set-Cookie headers (including both `.rankedceo.com` cookies and
+ * raw host-only expiration headers) from the session-refreshed response onto a
+ * rewrite response without name-keyed deduplication.
  */
 function copyResponseCookies(source: NextResponse, target: NextResponse): void {
+  const setCookies =
+    typeof source.headers?.getSetCookie === "function"
+      ? source.headers.getSetCookie()
+      : [];
+  if (setCookies.length > 0) {
+    for (const cookieHeader of setCookies) {
+      target.headers.append("Set-Cookie", cookieHeader);
+    }
+    return;
+  }
   source.cookies.getAll().forEach((cookie) => {
     target.cookies.set(cookie);
   });
