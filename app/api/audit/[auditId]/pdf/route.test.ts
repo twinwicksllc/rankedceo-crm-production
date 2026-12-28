@@ -14,15 +14,17 @@ const gbpSummaryUrl = pathToFileURL(
   join(here, "../../../../../lib/waas/services/audit-engine/gbp-summary.ts"),
 ).href;
 
-// Shared Helvetica glyph guard rule (mirrors UNSUPPORTED_PDF_GLYPHS in route.ts):
-// exclude © (U+00A9), ® (U+00AE), and ™ (U+2122) — Unicode classifies them as
-// Extended_Pictographic, but all three are WinAnsi and render cleanly in
-// built-in Helvetica.
+// Shared Helvetica (WinAnsi / Windows-1252) allowlist rule (mirrors
+// NON_WINANSI_PDF_GLYPHS in route.ts): permits safe whitespace (\t, \n, \r),
+// printable ASCII (U+0020–U+007E), printable Latin-1 Supplement (U+00A0–U+00FF,
+// including é, ü, £, ©, ®, ·), and the 27 WinAnsi extension code points
+// (including €, ™, —, –, •, …, curly quotes). Everything else (█ ░ ★ ←, emoji,
+// CJK, Arabic, Cyrillic, etc.) is rejected.
 const FORBIDDEN_PDF_GLYPHS =
-  /[█░★←]|(?![©®™])\p{Extended_Pictographic}|[\u200D\uFE0E\uFE0F\u20E3]|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu;
+  /[^\t\n\r\u0020-\u007E\u00A0-\u00FF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u2013\u2014\u2018-\u201A\u201C-\u201E\u2020-\u2022\u2026\u2030\u2039\u203A\u20AC\u2122]/gu;
 
 describe("PDF route glyph guard", () => {
-  it("contains none of the glyphs that built-in Helvetica cannot render (█ ░ ★ ← or emoji)", () => {
+  it("contains only glyphs in built-in Helvetica's WinAnsi repertoire (no █ ░ ★ ←, emoji, or non-Latin scripts)", () => {
     const matches = routeSource.match(FORBIDDEN_PDF_GLYPHS);
     assert.equal(
       matches,
@@ -61,7 +63,10 @@ const MOCK_EXPORT_NAMES: Record<string, string[]> = {
   "@/lib/waas/audit-access-server": ["authorizeAuditAccess"],
   "@/lib/waas/audit-share-token": ["signAuditToken"],
   "@/lib/waas/services/audit-engine/findings": ["rankOpportunities"],
-  "@/lib/waas/services/audit-engine/gbp-summary": ["gbpSummaryLines"],
+  "@/lib/waas/services/audit-engine/gbp-summary": [
+    "gbpSummaryLines",
+    "NAP_STATUS_LABEL",
+  ],
   "@/lib/waas/services/audit-engine/scoring": ["getDisplayScore"],
 };
 
@@ -191,6 +196,7 @@ function loadRouteHarness(): Promise<RouteHarness> {
 
     const gbpSummaryMod = (await import(gbpSummaryUrl)) as {
       gbpSummaryLines: (gbp: unknown) => string[];
+      NAP_STATUS_LABEL: Record<string, string>;
     };
 
     const mocks: Record<string, Record<string, unknown>> = {
@@ -247,11 +253,16 @@ function loadRouteHarness(): Promise<RouteHarness> {
       "@/lib/waas/services/audit-engine/gbp-summary": {
         __esModule: true,
         gbpSummaryLines: gbpSummaryMod.gbpSummaryLines,
+        NAP_STATUS_LABEL: gbpSummaryMod.NAP_STATUS_LABEL,
       },
       "@/lib/waas/services/audit-engine/scoring": {
         __esModule: true,
         getDisplayScore: (summary: {
           overall_score?: number;
+          score_version?: number;
+          seo_score?: number;
+          performance_score?: number;
+          technical_score?: number;
           overall_score_components?: Array<{
             label: string;
             score: number | null;
@@ -299,7 +310,27 @@ function loadRouteHarness(): Promise<RouteHarness> {
             };
           }
 
-          // Fallback plain-score path when overall_score_components is absent/empty.
+          // Mirrors scoring.ts legacy recompute branch: if score_version or
+          // legacy component fields remain when overall_score_components is
+          // absent, recompute a weighted score from legacy component fields.
+          const legacyScores = [
+            summary.seo_score,
+            summary.performance_score,
+            summary.technical_score,
+          ].filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+          if (legacyScores.length > 0) {
+            const recomputed = Math.round(
+              legacyScores.reduce((sum, v) => sum + v, 0) / legacyScores.length,
+            );
+            return {
+              score: recomputed,
+              grade: toGrade(recomputed),
+              components: [],
+              notMeasured: [],
+            };
+          }
+
+          // Stored-score path when no components or legacy component fields are present.
           const plain = Math.round(summary.overall_score ?? 0);
           return {
             score: plain,
@@ -949,8 +980,216 @@ describe("PDF route entry-level null safety", () => {
       !texts.some(
         (t) =>
           t.includes("[object Object]") ||
-          t.includes("NaN"),
+          t.includes("NaN") ||
+          t.includes("undefined"),
       ),
     );
+  });
+
+  it("drops CJK, Arabic, and Cyrillic characters via WinAnsi allowlist while keeping Latin/WinAnsi text intact", async () => {
+    const harness = await loadRouteHarness();
+
+    harness.setAudit(
+      makeAudit({
+        summary: {
+          overall_score: 76,
+          top_search_result: {
+            keyword: "café über £50 €99 東京",
+            position: 3,
+          },
+          bottom_search_result: {
+            keyword: "سباكة الرياض drain",
+            position: 14,
+          },
+        },
+        keywords_used: [
+          "東京 ラーメン",
+          "plumber 大阪",
+          "سباكة austin",
+          "Москва сантехник",
+          "café über £50 €99 — résumé ©®™",
+          "cafe\u0301",
+        ],
+        leaderboard: [
+          {
+            rank: 1,
+            domain: "東京-plumber.com",
+            bestPosition: 1,
+            isTarget: false,
+          },
+        ],
+        gap_analysis: {
+          nationalCompetitorNote: "Москва notes — £50 / €99 résumé",
+        },
+        local_pack: {
+          keyword: "سباكة plumber",
+          target: { position: 1, title: "Café Über 東京" },
+          places: [
+            { position: 1, title: "Café Über 東京", rating: 4.8 },
+          ],
+        },
+        opportunities: [
+          {
+            type: "seo",
+            title: "Improve résumé €99 £50 العربية",
+            description: "Desc",
+            estimated_impact: "high",
+          },
+        ],
+        technical_issues: [
+          {
+            description: "Fix UTF-8 café ü — Кириллица 中文",
+            severity: "high",
+          },
+        ],
+      }),
+    );
+
+    const res = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(res.status, 200);
+    assert.ok(Buffer.isBuffer(res.body));
+    const pdfText = (res.body as Buffer).toString("utf8");
+    assert.ok(pdfText.startsWith("%PDF-"));
+
+    // No characters outside built-in Helvetica's WinAnsi allowlist
+    assert.equal(
+      pdfText.match(FORBIDDEN_PDF_GLYPHS),
+      null,
+      `Found non-WinAnsi glyph(s) in PDF text: ${pdfText.match(FORBIDDEN_PDF_GLYPHS)?.join(" ")}`,
+    );
+    // Explicitly confirm no CJK, Arabic, or Cyrillic bytes remain
+    assert.equal(
+      pdfText.match(/[\u0400-\u04FF\u0600-\u06FF\u3000-\u9FFF\uAC00-\uD7AF]/u),
+      null,
+    );
+
+    // Well-formed Latin / WinAnsi text (including é, ü, £, € and NFC-normalized é) is intact
+    assert.ok(pdfText.includes("café über £50 €99 — résumé ©®™"));
+    assert.ok(pdfText.includes("Café Über"));
+    assert.ok(pdfText.includes("plumber"));
+    assert.ok(pdfText.includes("austin"));
+    assert.ok(pdfText.includes("£50 / €99 résumé"));
+    assert.ok(pdfText.includes("Fix UTF-8 café ü —"));
+  });
+
+  it("forces the stored-score path when overall_score_components is malformed even if score_version and legacy fields are present", async () => {
+    const harness = await loadRouteHarness();
+
+    // Stored overall_score is 64, while legacy fields average to 95.
+    // Malformed components must force the stored-score path (64), NOT recompute 95.
+    harness.setAudit(
+      makeAudit({
+        summary: {
+          overall_score: 64,
+          score_version: 3,
+          seo_score: 95,
+          performance_score: 92,
+          technical_score: 98,
+          overall_score_components: [
+            null,
+            {
+              key: "rankings",
+              label: "Search Rankings",
+              score: "bad",
+              weight: 0.5,
+              measured: true,
+            },
+          ],
+        },
+      }),
+    );
+
+    const malformedRes = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(malformedRes.status, 200);
+    assert.ok(Buffer.isBuffer(malformedRes.body));
+    assert.ok((malformedRes.body as Buffer).toString("utf8").startsWith("%PDF-"));
+    const malformedTexts = harness.getDrawnTexts();
+    assert.ok(malformedTexts.includes("64"), "Expected stored overall score 64");
+    assert.ok(malformedTexts.includes("D"), "Expected grade D for score 64");
+    assert.ok(
+      !malformedTexts.includes("95"),
+      "Must not recompute legacy weighted score 95 when components are malformed",
+    );
+
+    // Well-formed legacy summary (no overall_score_components) passes through untouched
+    harness.setAudit(
+      makeAudit({
+        summary: {
+          overall_score: 50,
+          seo_score: 90,
+          performance_score: 80,
+          technical_score: 85,
+        },
+      }),
+    );
+    const legacyRes = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(legacyRes.status, 200);
+    const legacyTexts = harness.getDrawnTexts();
+    assert.ok(legacyTexts.includes("85"));
+    assert.ok(legacyTexts.includes("B"));
+  });
+
+  it("degrades invalid nap.status ('broken') and empty { site: {}, gbp: {} } without emitting 'undefined'", async () => {
+    const harness = await loadRouteHarness();
+
+    harness.setAudit(
+      makeAudit({
+        gbp: {
+          found: true,
+          score: 72,
+          keyword: "plumber austin",
+          places_checked: 10,
+          place: {
+            position: 2,
+            title: "Acme Plumbing",
+            category: "Plumber",
+            rating: 4.7,
+            rating_count: 35,
+          },
+          nap: {
+            status: "broken",
+            phone: "mismatch",
+            address: "mismatch",
+            name: "mismatch",
+            site: {},
+            gbp: {},
+          },
+        },
+      }),
+    );
+
+    const res = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(res.status, 200);
+    assert.ok(Buffer.isBuffer(res.body));
+    const pdfText = (res.body as Buffer).toString("utf8");
+    assert.ok(pdfText.startsWith("%PDF-"));
+
+    assert.ok(
+      pdfText.includes("Name, address and phone: Could not be compared."),
+    );
+    assert.ok(
+      pdfText.includes("Phone on your website: not measured. On Google: not measured."),
+    );
+    assert.ok(
+      pdfText.includes("Address on your website: not measured. On Google: not measured."),
+    );
+    assert.ok(
+      pdfText.includes("Name on your website: not measured. On Google: not measured."),
+    );
+    assert.ok(!pdfText.includes("undefined"));
+    assert.ok(!pdfText.includes("[object Object]"));
+    assert.ok(!pdfText.includes("NaN"));
   });
 });
