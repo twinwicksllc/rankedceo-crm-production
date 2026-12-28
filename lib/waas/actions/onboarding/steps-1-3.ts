@@ -182,19 +182,23 @@ export async function saveOnboardingStep1(
       // the stored onboarding meta (creator IP hash), selected template, domain
       // wishlist, and brand/step 2-5 fields so a back/next through step 1 never
       // drops them.
-      let priorBrand: Record<string, unknown> | undefined;
-      try {
-        const { data: prior } = await supabase
-          .from("tenants")
-          .select("brand_config")
-          .eq("id", tenantId)
-          .single();
-        priorBrand = (
-          prior as { brand_config?: Record<string, unknown> } | null
-        )?.brand_config;
-      } catch {
-        priorBrand = undefined;
+      const { data: prior, error: priorError } = await supabase
+        .from("tenants")
+        .select("brand_config")
+        .eq("id", tenantId)
+        .maybeSingle();
+      if (priorError) {
+        return { success: false, error: priorError.message };
       }
+      const rawPriorBrand = (
+        prior as { brand_config?: unknown } | null
+      )?.brand_config;
+      const priorBrand: Record<string, unknown> | undefined =
+        rawPriorBrand &&
+        typeof rawPriorBrand === "object" &&
+        !Array.isArray(rawPriorBrand)
+          ? (rawPriorBrand as Record<string, unknown>)
+          : undefined;
       const keptMeta = priorBrand?.[ONBOARDING_META_KEY];
       const mergedBrandConfig = mergeStep1BrandConfigOnUpdate(
         priorBrand,
