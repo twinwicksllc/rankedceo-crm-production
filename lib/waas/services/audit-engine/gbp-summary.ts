@@ -57,7 +57,7 @@ export function gbpSummaryLines(gbp: GbpAnalysis): string[] {
   );
 
   if (gbp.completeness?.score != null) {
-    const missing = gbp.completeness.missing;
+    const missing = gbp.completeness.missing ?? [];
     lines.push(
       `Profile completeness: ${gbp.completeness.score}/100${missing.length > 0 ? `. Missing or weak: ${missing.join(", ")}` : ""}.`,
     );
@@ -65,17 +65,17 @@ export function gbpSummaryLines(gbp: GbpAnalysis): string[] {
 
   if (gbp.nap) {
     lines.push(`Name, address and phone: ${NAP_STATUS_LABEL[gbp.nap.status]}.`);
-    if (gbp.nap.phone === "mismatch") {
+    if (gbp.nap.phone === "mismatch" && gbp.nap.site && gbp.nap.gbp) {
       lines.push(
         `Phone on your website: ${gbp.nap.site.phone}. On Google: ${gbp.nap.gbp.phone}.`,
       );
     }
-    if (gbp.nap.address === "mismatch") {
+    if (gbp.nap.address === "mismatch" && gbp.nap.site && gbp.nap.gbp) {
       lines.push(
         `Address on your website: ${gbp.nap.site.address}. On Google: ${gbp.nap.gbp.address}.`,
       );
     }
-    if (gbp.nap.name === "mismatch") {
+    if (gbp.nap.name === "mismatch" && gbp.nap.site && gbp.nap.gbp) {
       lines.push(
         `Name on your website: ${gbp.nap.site.name}. On Google: ${gbp.nap.gbp.name}.`,
       );
