@@ -36,7 +36,9 @@ export function discoverCompetitors(opts: {
   const targetDomain = registrableDomain(opts.targetUrl);
   if (targetDomain) excluded.add(targetDomain);
   for (const url of opts.typedCompetitorUrls) {
-    const domain = registrableDomain(url);
+    const trimmed = url.trim();
+    if (!trimmed) continue;
+    const domain = registrableDomain(trimmed);
     if (domain) excluded.add(domain);
   }
 
@@ -82,7 +84,10 @@ export function mergeCompetitors(
   discovered: DiscoveredCompetitor[],
   max: number = MAX_COMPETITORS,
 ): MergedCompetitors {
-  const typed = typedCompetitorUrls.slice(0, max);
+  const typed = typedCompetitorUrls
+    .map((u) => u.trim())
+    .filter(Boolean)
+    .slice(0, max);
   const room = Math.max(0, max - typed.length);
   const added = discovered.slice(0, room).map((d) => d.url);
   return { urls: [...typed, ...added], discoveredUrls: added };
