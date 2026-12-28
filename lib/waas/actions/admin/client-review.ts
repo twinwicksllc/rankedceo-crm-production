@@ -18,6 +18,15 @@ import {
 import { applyTemplateUnguarded } from "./_apply-template";
 import { AI_LOCKED_MESSAGE, getTenantAiAccess } from "@/lib/waas/ai-access";
 
+function safeRevalidatePath(path: string, type?: "layout" | "page"): void {
+  try {
+    revalidatePath(path, type);
+  } catch {
+    // Best-effort cache invalidation: outside a Next.js request/action context
+    // (e.g. unit tests or background jobs), Next.js throws missing-store errors.
+  }
+}
+
 export interface ClientReviewSession {
   tenantId: string;
   slug: string;
@@ -511,11 +520,11 @@ export async function selectClientVariantByReviewToken(
 
     if (error) {
       // Keep backward compatibility if migration 010 has not yet been applied.
-      revalidatePath(`/admin/dashboard/${tenantId}`);
-      revalidatePath(`/review/${reviewToken}`);
-      revalidatePath(`/edit/${reviewToken}`);
-      revalidatePath(`/_preview/${tenantId}`);
-      revalidatePath("/_sites", "layout");
+      safeRevalidatePath(`/admin/dashboard/${tenantId}`);
+      safeRevalidatePath(`/review/${reviewToken}`);
+      safeRevalidatePath(`/edit/${reviewToken}`);
+      safeRevalidatePath(`/_preview/${tenantId}`);
+      safeRevalidatePath("/_sites", "layout");
       return { success: true };
     }
 
@@ -536,11 +545,11 @@ export async function selectClientVariantByReviewToken(
       },
     );
 
-    revalidatePath(`/admin/dashboard/${tenantId}`);
-    revalidatePath(`/review/${reviewToken}`);
-    revalidatePath(`/edit/${reviewToken}`);
-    revalidatePath(`/_preview/${tenantId}`);
-    revalidatePath("/_sites", "layout");
+    safeRevalidatePath(`/admin/dashboard/${tenantId}`);
+    safeRevalidatePath(`/review/${reviewToken}`);
+    safeRevalidatePath(`/edit/${reviewToken}`);
+    safeRevalidatePath(`/_preview/${tenantId}`);
+    safeRevalidatePath("/_sites", "layout");
     return { success: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";
@@ -650,11 +659,11 @@ export async function mixClientVariantsByReviewToken(
       .eq("tenant_id", tenantId);
 
     if (error) {
-      revalidatePath(`/admin/dashboard/${tenantId}`);
-      revalidatePath(`/review/${reviewToken}`);
-      revalidatePath(`/edit/${reviewToken}`);
-      revalidatePath(`/_preview/${tenantId}`);
-      revalidatePath("/_sites", "layout");
+      safeRevalidatePath(`/admin/dashboard/${tenantId}`);
+      safeRevalidatePath(`/review/${reviewToken}`);
+      safeRevalidatePath(`/edit/${reviewToken}`);
+      safeRevalidatePath(`/_preview/${tenantId}`);
+      safeRevalidatePath("/_sites", "layout");
       return { success: true };
     }
 
@@ -677,11 +686,11 @@ export async function mixClientVariantsByReviewToken(
       },
     });
 
-    revalidatePath(`/admin/dashboard/${tenantId}`);
-    revalidatePath(`/review/${reviewToken}`);
-    revalidatePath(`/edit/${reviewToken}`);
-    revalidatePath(`/_preview/${tenantId}`);
-    revalidatePath("/_sites", "layout");
+    safeRevalidatePath(`/admin/dashboard/${tenantId}`);
+    safeRevalidatePath(`/review/${reviewToken}`);
+    safeRevalidatePath(`/edit/${reviewToken}`);
+    safeRevalidatePath(`/_preview/${tenantId}`);
+    safeRevalidatePath("/_sites", "layout");
     return { success: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";
