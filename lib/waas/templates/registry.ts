@@ -1515,11 +1515,27 @@ export const ALL_TEMPLATES = Object.values(TEMPLATE_REGISTRY);
 export const ACTIVE_TEMPLATES = ALL_TEMPLATES.filter((t) => t.is_active);
 
 // ---------------------------------------------------------------------------
+// findTemplateBySlug — exact lookup in registry (no silent fallback)
+// Returns null for unknown slugs or legacy placeholder strings like "default".
+// ---------------------------------------------------------------------------
+
+export function findTemplateBySlug(
+  slug: string | null | undefined,
+): SiteTemplate | null {
+  if (typeof slug !== "string") return null;
+  const trimmed = slug.trim();
+  if (!trimmed) return null;
+  return Object.prototype.hasOwnProperty.call(TEMPLATE_REGISTRY, trimmed)
+    ? TEMPLATE_REGISTRY[trimmed]
+    : null;
+}
+
+// ---------------------------------------------------------------------------
 // getTemplate — get by slug, falls back to modern
 // ---------------------------------------------------------------------------
 
 export function getTemplate(slug: string): SiteTemplate {
-  return TEMPLATE_REGISTRY[slug] ?? DEFAULT_TEMPLATE;
+  return findTemplateBySlug(slug) ?? DEFAULT_TEMPLATE;
 }
 
 // ---------------------------------------------------------------------------
