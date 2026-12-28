@@ -169,6 +169,67 @@ describe("gbpSummaryLines", () => {
     );
     assert.match(text, /Google reviews: 42 \(rating 4\.9\)\./);
   });
+
+  it("handles completeness without a missing array", () => {
+    const lines = gbpSummaryLines(
+      makeGbp({
+        completeness: { score: 80 },
+      }),
+    );
+    const text = lines.join("\n");
+    assert.match(text, /Profile completeness: 80\/100\./);
+    assert.doesNotMatch(text, /Missing or weak/);
+  });
+
+  it("handles NAP mismatch when site or gbp details are missing", () => {
+    const linesWithoutSite = gbpSummaryLines(
+      makeGbp({
+        nap: {
+          status: "mismatch",
+          phone: "mismatch",
+          address: "mismatch",
+          name: "mismatch",
+          gbp: {
+            name: "Twin Wicks",
+            phone: "+1 512-555-0142",
+            address: "12 Main St",
+          },
+        },
+      }),
+    );
+    const textWithoutSite = linesWithoutSite.join("\n");
+    assert.match(
+      textWithoutSite,
+      /Name, address and phone: Does not match your website\./,
+    );
+    assert.doesNotMatch(textWithoutSite, /Phone on your website:/);
+    assert.doesNotMatch(textWithoutSite, /Address on your website:/);
+    assert.doesNotMatch(textWithoutSite, /Name on your website:/);
+
+    const linesWithoutGbp = gbpSummaryLines(
+      makeGbp({
+        nap: {
+          status: "mismatch",
+          phone: "mismatch",
+          address: "mismatch",
+          name: "mismatch",
+          site: {
+            name: "Twin Wicks",
+            phone: "(512) 555-9999",
+            address: "99 Oak Ave",
+          },
+        },
+      }),
+    );
+    const textWithoutGbp = linesWithoutGbp.join("\n");
+    assert.match(
+      textWithoutGbp,
+      /Name, address and phone: Does not match your website\./,
+    );
+    assert.doesNotMatch(textWithoutGbp, /Phone on your website:/);
+    assert.doesNotMatch(textWithoutGbp, /Address on your website:/);
+    assert.doesNotMatch(textWithoutGbp, /Name on your website:/);
+  });
 });
 
 describe("gbpStatusLabel", () => {
