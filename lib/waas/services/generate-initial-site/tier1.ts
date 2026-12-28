@@ -349,8 +349,8 @@ export async function persistTier1Variant(
     configPayload,
   );
   if (configError) {
-    console.warn(
-      `[WaaS] Tier 1 tenant_site_config sync warning for tenant ${tenantId}: ${configError.message}`,
+    throw new Error(
+      `Failed to persist tenant_site_config for tenant ${tenantId}: ${configError.message}`,
     );
   }
 }
