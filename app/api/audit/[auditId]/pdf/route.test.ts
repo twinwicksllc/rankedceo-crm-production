@@ -10,13 +10,20 @@ const here = dirname(fileURLToPath(import.meta.url));
 const routePath = join(here, "route.ts");
 const routeUrl = pathToFileURL(routePath).href;
 const routeSource = readFileSync(routePath, "utf8");
+const gbpSummaryUrl = pathToFileURL(
+  join(here, "../../../../../lib/waas/services/audit-engine/gbp-summary.ts"),
+).href;
+
+// Shared Helvetica glyph guard rule (mirrors UNSUPPORTED_PDF_GLYPHS in route.ts):
+// exclude © (U+00A9), ® (U+00AE), and ™ (U+2122) — Unicode classifies them as
+// Extended_Pictographic, but all three are WinAnsi and render cleanly in
+// built-in Helvetica.
+const FORBIDDEN_PDF_GLYPHS =
+  /[█░★←]|(?![©®™])\p{Extended_Pictographic}|[\u200D\uFE0E\uFE0F\u20E3]|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu;
 
 describe("PDF route glyph guard", () => {
   it("contains none of the glyphs that built-in Helvetica cannot render (█ ░ ★ ← or emoji)", () => {
-    // Exclude © (U+00A9): Unicode classifies it as Extended_Pictographic,
-    // but plain © is WinAnsi and renders cleanly in built-in Helvetica.
-    const forbidden = /[█░★←]|(?!©)\p{Extended_Pictographic}/gu;
-    const matches = routeSource.match(forbidden);
+    const matches = routeSource.match(FORBIDDEN_PDF_GLYPHS);
     assert.equal(
       matches,
       null,
@@ -182,6 +189,10 @@ function loadRouteHarness(): Promise<RouteHarness> {
       }
     }
 
+    const gbpSummaryMod = (await import(gbpSummaryUrl)) as {
+      gbpSummaryLines: (gbp: unknown) => string[];
+    };
+
     const mocks: Record<string, Record<string, unknown>> = {
       "next/server": {
         __esModule: true,
@@ -222,20 +233,81 @@ function loadRouteHarness(): Promise<RouteHarness> {
       },
       "@/lib/waas/services/audit-engine/findings": {
         __esModule: true,
-        rankOpportunities: (items: unknown[]) => items,
+        rankOpportunities: (items: Array<{ type: string; estimated_impact?: string }>) => {
+          // Mirrors findings.ts: dereferences type & estimated_impact strings.
+          for (const item of items) {
+            item.type.toLowerCase();
+            if (item.estimated_impact != null) {
+              item.estimated_impact.toLowerCase();
+            }
+          }
+          return items;
+        },
       },
       "@/lib/waas/services/audit-engine/gbp-summary": {
         __esModule: true,
-        gbpSummaryLines: () => [],
+        gbpSummaryLines: gbpSummaryMod.gbpSummaryLines,
       },
       "@/lib/waas/services/audit-engine/scoring": {
         __esModule: true,
-        getDisplayScore: () => ({
-          score: 72,
-          grade: "B",
-          components: [],
-          notMeasured: [],
-        }),
+        getDisplayScore: (summary: {
+          overall_score?: number;
+          overall_score_components?: Array<{
+            label: string;
+            score: number | null;
+            weight: number;
+            measured: boolean;
+          }>;
+        }) => {
+          const toGrade = (val: number) =>
+            val >= 90 ? "A" : val >= 80 ? "B" : val >= 70 ? "C" : val >= 60 ? "D" : "F";
+
+          // Mirrors scoring.ts: maps overall_score_components and dereferences
+          // each entry, throwing if entries are null or scores are non-numeric.
+          if (summary.overall_score_components && summary.overall_score_components.length > 0) {
+            const components = summary.overall_score_components.map((c) => {
+              if (c.measured && typeof c.score !== "number") {
+                throw new TypeError(`Expected numeric score, got ${typeof c.score}`);
+              }
+              return {
+                label: c.label,
+                score: c.score,
+                weight: c.weight,
+                measured: c.measured,
+              };
+            });
+            const measured = components.filter(
+              (c) => c.measured && typeof c.score === "number",
+            );
+            const totalW = measured.reduce((sum, c) => sum + c.weight, 0);
+            const weighted =
+              totalW > 0
+                ? Math.round(
+                    measured.reduce(
+                      (sum, c) => sum + (c.score as number) * c.weight,
+                      0,
+                    ) / totalW,
+                  )
+                : Math.round(summary.overall_score ?? 0);
+            return {
+              score: weighted,
+              grade: toGrade(weighted),
+              components,
+              notMeasured: components
+                .filter((c) => !c.measured)
+                .map((c) => c.label),
+            };
+          }
+
+          // Fallback plain-score path when overall_score_components is absent/empty.
+          const plain = Math.round(summary.overall_score ?? 0);
+          return {
+            score: plain,
+            grade: toGrade(plain),
+            components: [],
+            notMeasured: [],
+          };
+        },
       },
     };
 
@@ -625,6 +697,258 @@ describe("PDF route entry-level null safety", () => {
           t.includes("[object Object]") ||
           t.includes("[OBJECT OBJECT]") ||
           t.includes("undefined") ||
+          t.includes("NaN"),
+      ),
+    );
+  });
+
+  it("strips emoji and unsupported Helvetica glyphs from report strings while preserving ASCII/Latin-1 text", async () => {
+    const harness = await loadRouteHarness();
+
+    harness.setAudit(
+      makeAudit({
+        summary: {
+          overall_score: 78,
+          top_search_result: { keyword: "café plumber 👍🏽", position: 2 },
+          bottom_search_result: { keyword: "drain cleaning ✅", position: 18 },
+        },
+        keywords_used: [
+          "🔥 plumber austin ★",
+          "café naïve ©®™",
+          "👨‍👩‍👧‍👦 family dentist 🇺🇸",
+          "🚀🚀",
+        ],
+        leaderboard: [
+          {
+            rank: 1,
+            domain: "★rival🔥.com",
+            bestPosition: 1,
+            isTarget: false,
+          },
+        ],
+        gap_analysis: {
+          nationalCompetitorNote: "🚀 National chains ← dominate █░",
+        },
+        local_pack: {
+          keyword: "🔥 plumber austin",
+          target: { position: 1, title: "★ Acme® Plumbing 🔥" },
+          places: [
+            { position: 1, title: "★ Acme® Plumbing 🔥", rating: 4.9 },
+          ],
+        },
+        gbp: {
+          found: true,
+          score: 82,
+          keyword: "🔥 plumber austin",
+          places_checked: 10,
+          place: {
+            position: 1,
+            title: "★ Acme® Plumbing ❤️",
+            category: "Plumber 🚀",
+            rating: 4.9,
+            rating_count: 42,
+          },
+          completeness: {
+            score: 85,
+            missing: ["📸 photos", "hours"],
+          },
+        },
+        opportunities: [
+          {
+            type: "seo",
+            title: "🚀 Boost title tags ★",
+            description: "Fix meta 🔥",
+            estimated_impact: "high",
+          },
+        ],
+        technical_issues: [
+          {
+            description: "⚠️ Slow LCP ← fix now █",
+            severity: "high",
+          },
+        ],
+      }),
+    );
+
+    const res = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(res.status, 200);
+    assert.ok(Buffer.isBuffer(res.body));
+    const pdfText = (res.body as Buffer).toString("utf8");
+    assert.ok(pdfText.startsWith("%PDF-"));
+
+    // No forbidden glyphs or emoji bytes anywhere in the rendered PDF text
+    assert.equal(
+      pdfText.match(FORBIDDEN_PDF_GLYPHS),
+      null,
+      `Rendered PDF text still contains forbidden glyphs: ${pdfText.match(FORBIDDEN_PDF_GLYPHS)?.join(" ")}`,
+    );
+    assert.equal(
+      pdfText.match(/[\u{1F000}-\u{1FFFF}]/u),
+      null,
+      "Rendered PDF text must not contain supplementary-plane emoji bytes",
+    );
+
+    // Well-formed ASCII / Latin-1 / WinAnsi text passes through unchanged
+    assert.ok(pdfText.includes("café naïve ©®™"));
+    assert.ok(pdfText.includes("Acme® Plumbing"));
+    assert.ok(pdfText.includes("Boost title tags"));
+    assert.ok(pdfText.includes("Slow LCP"));
+    assert.ok(pdfText.includes("National chains"));
+    assert.ok(pdfText.includes("photos"));
+    assert.ok(pdfText.includes("hours"));
+  });
+
+  it("degrades malformed overall_score_components to the fallback plain score without throwing and preserves well-formed components", async () => {
+    const harness = await loadRouteHarness();
+
+    // Malformed components: null entries + string scores -> fallback to plain overall_score (64)
+    harness.setAudit(
+      makeAudit({
+        summary: {
+          overall_score: 64,
+          overall_score_components: [
+            null,
+            {
+              key: "rankings",
+              label: "Search Rankings",
+              score: "85",
+              weight: 0.5,
+              measured: true,
+            },
+            {
+              key: "speed",
+              label: "Page Speed",
+              score: "not-a-number",
+              weight: 0.5,
+              measured: true,
+            },
+          ],
+        },
+      }),
+    );
+    const malformedRes = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(malformedRes.status, 200);
+    assert.ok(Buffer.isBuffer(malformedRes.body));
+    assert.ok((malformedRes.body as Buffer).toString("utf8").startsWith("%PDF-"));
+    const malformedTexts = harness.getDrawnTexts();
+    assert.ok(malformedTexts.includes("64"));
+    assert.ok(malformedTexts.includes("D"));
+    assert.ok(!malformedTexts.some((t) => t.includes("Search Rankings")));
+
+    // Non-array overall_score_components -> fallback to plain overall_score (58)
+    harness.setAudit(
+      makeAudit({
+        summary: {
+          overall_score: 58,
+          overall_score_components: "corrupted-json",
+        },
+      }),
+    );
+    const nonArrayRes = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(nonArrayRes.status, 200);
+    assert.ok(Buffer.isBuffer(nonArrayRes.body));
+    assert.ok((nonArrayRes.body as Buffer).toString("utf8").startsWith("%PDF-"));
+    assert.ok(harness.getDrawnTexts().includes("58"));
+
+    // Well-formed overall_score_components -> passed straight through unchanged
+    harness.setAudit(
+      makeAudit({
+        summary: {
+          overall_score: 50,
+          overall_score_components: [
+            {
+              key: "rankings",
+              label: "Search Rankings",
+              score: 90,
+              weight: 0.6,
+              measured: true,
+            },
+            {
+              key: "speed",
+              label: "Page Speed",
+              score: 70,
+              weight: 0.4,
+              measured: true,
+            },
+          ],
+        },
+      }),
+    );
+    const validRes = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(validRes.status, 200);
+    assert.ok(Buffer.isBuffer(validRes.body));
+    assert.ok((validRes.body as Buffer).toString("utf8").startsWith("%PDF-"));
+    const validTexts = harness.getDrawnTexts();
+    assert.ok(validTexts.includes("82"));
+    assert.ok(validTexts.includes("B"));
+    assert.ok(validTexts.includes("Search Rankings (60%)"));
+    assert.ok(validTexts.includes("90/100"));
+    assert.ok(validTexts.includes("Page Speed (40%)"));
+    assert.ok(validTexts.includes("70/100"));
+  });
+
+  it("sanitizes malformed nested GBP and opportunity inputs before calling imported helpers", async () => {
+    const harness = await loadRouteHarness();
+
+    harness.setAudit(
+      makeAudit({
+        gbp: {
+          found: true,
+          score: 70,
+          keyword: { toString: "boom" },
+          places_checked: { valueOf: "boom", toString: "boom" },
+          place: {
+            position: 1,
+            title: { toString: "boom" },
+            category: { toString: "boom" },
+            rating: 4.5,
+            rating_count: 12,
+          },
+          completeness: "not-an-object",
+          nap: {
+            status: { toString: "boom" },
+            phone: "mismatch",
+            site: "not-an-object",
+            gbp: 123,
+          },
+          review_gap: "not-an-object",
+        },
+        opportunities: [
+          {
+            type: "speed",
+            description: { toString: "boom" },
+            estimated_impact: { toString: "boom" },
+          },
+        ],
+      }),
+    );
+
+    const res = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(res.status, 200);
+    assert.ok(Buffer.isBuffer(res.body));
+    assert.ok((res.body as Buffer).toString("utf8").startsWith("%PDF-"));
+    const texts = harness.getDrawnTexts();
+    assert.ok(texts.includes("Profile score: 70/100"));
+    assert.ok(texts.includes("speed"));
+    assert.ok(
+      !texts.some(
+        (t) =>
+          t.includes("[object Object]") ||
           t.includes("NaN"),
       ),
     );
