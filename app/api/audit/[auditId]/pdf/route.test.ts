@@ -143,7 +143,12 @@ function loadRouteHarness(): Promise<RouteHarness> {
         return this;
       }
 
-      heightOfString(): number {
+      heightOfString(text: unknown): number {
+        assert.equal(
+          typeof text,
+          "string",
+          `Expected string passed to doc.heightOfString, got ${typeof text}`,
+        );
         return 12;
       }
 
@@ -434,5 +439,194 @@ describe("PDF route entry-level null safety", () => {
     assert.ok(mixedTexts.includes("#2"));
     assert.ok(mixedTexts.includes("—"));
     assert.ok(!mixedTexts.some((t) => t.includes("undefined") || t.includes("[object Object]")));
+  });
+
+  it("coerces malformed opportunity fields (e.g., object description) before heightOfString/text without throwing", async () => {
+    const harness = await loadRouteHarness();
+
+    harness.setAudit(
+      makeAudit({
+        opportunities: [
+          { type: "x", description: {} },
+          { type: "y", title: {}, description: "Add schema markup", estimated_impact: {} },
+          { type: "z", title: "Improve title tags", description: "Desc", estimated_impact: "high" },
+          null,
+          { type: 123, description: "ignored non-string type" },
+        ],
+      }),
+    );
+    const res = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(res.status, 200);
+    assert.ok(Buffer.isBuffer(res.body));
+    assert.ok((res.body as Buffer).toString("utf8").startsWith("%PDF-"));
+    const texts = harness.getDrawnTexts();
+    assert.ok(texts.includes("Top Opportunities"));
+    assert.ok(texts.includes("x"));
+    assert.ok(texts.includes("Add schema markup"));
+    assert.ok(texts.includes("Improve title tags"));
+    assert.ok(texts.includes("HIGH"));
+    assert.ok(
+      !texts.some(
+        (t) =>
+          t.includes("[object Object]") ||
+          t.includes("[OBJECT OBJECT]") ||
+          t.includes("undefined") ||
+          t.includes("NaN"),
+      ),
+    );
+  });
+
+  it("coerces non-string gap_analysis.nationalCompetitorNote without throwing", async () => {
+    const harness = await loadRouteHarness();
+
+    // Object nationalCompetitorNote -> 200 PDF, omitted cleanly (no throw, no [object Object])
+    harness.setAudit(
+      makeAudit({
+        leaderboard: [
+          { rank: 1, domain: "rival.com", bestPosition: 1, isTarget: false },
+        ],
+        gap_analysis: {
+          nationalCompetitorNote: { note: "National chains dominate" },
+        },
+      }),
+    );
+    const objRes = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(objRes.status, 200);
+    assert.ok(Buffer.isBuffer(objRes.body));
+    assert.ok((objRes.body as Buffer).toString("utf8").startsWith("%PDF-"));
+    const objTexts = harness.getDrawnTexts();
+    assert.ok(objTexts.includes("Google Ranking Leaderboard"));
+    assert.ok(
+      !objTexts.some(
+        (t) => t.includes("[object Object]") || t.includes("undefined"),
+      ),
+    );
+
+    // Valid string nationalCompetitorNote -> rendered unchanged
+    harness.setAudit(
+      makeAudit({
+        leaderboard: [
+          { rank: 1, domain: "rival.com", bestPosition: 1, isTarget: false },
+        ],
+        gap_analysis: {
+          nationalCompetitorNote: "National directories hold top 3 spots.",
+        },
+      }),
+    );
+    const validRes = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(validRes.status, 200);
+    assert.ok(Buffer.isBuffer(validRes.body));
+    assert.ok((validRes.body as Buffer).toString("utf8").startsWith("%PDF-"));
+    const validTexts = harness.getDrawnTexts();
+    assert.ok(validTexts.includes("National directories hold top 3 spots."));
+  });
+
+  it("handles a mixed-malformed report exercising multiple sections at once without throwing", async () => {
+    const harness = await loadRouteHarness();
+
+    harness.setAudit(
+      makeAudit({
+        summary: {
+          top_search_result: { keyword: {}, position: {} },
+          bottom_search_result: { keyword: 42, position: "not-a-number" },
+          mean_position: {},
+          measured_keywords: {},
+        },
+        keywords_used: [null, {}, [], "plumber austin", 99],
+        leaderboard: [
+          null,
+          {
+            rank: {},
+            domain: {},
+            url: "https://fallback.example",
+            bestPosition: {},
+            isTarget: false,
+          },
+          {
+            rank: 2,
+            domain: {},
+            url: {},
+            bestPosition: "5",
+            isTarget: true,
+          },
+        ],
+        gap_analysis: {
+          nationalCompetitorNote: ["unexpected", "array"],
+        },
+        local_pack: {
+          keyword: {},
+          target: { position: {}, title: {} },
+          places: [
+            { position: {}, title: {}, rating: {} },
+            { position: 2, title: "Valid Co", rating: "4.5" },
+          ],
+        },
+        gbp: {
+          score: {},
+          found: true,
+        },
+        page_speed_full: {
+          mobile: {
+            lcp: {},
+            cls: {},
+            categoryScores: { performance: { score: {} } },
+          },
+          desktop: {
+            lcp: "bad",
+            cls: [],
+          },
+        },
+        opportunities: [
+          null,
+          { type: "missing_meta", title: {}, description: {}, estimated_impact: {} },
+          { type: "speed", description: "Optimize hero image", estimated_impact: "high" },
+        ],
+        technical_issues: [
+          { description: {}, title: "SSL issue", severity: {} },
+          { description: {}, severity: "critical" },
+        ],
+      }),
+    );
+
+    const res = await harness.GET(
+      { nextUrl: new URL("https://example.com/api/audit/0351bebf/pdf?token=ok") },
+      { params: Promise.resolve({ auditId: "0351bebf-db92-45f4-a515-867d1783de07" }) },
+    );
+    assert.equal(res.status, 200);
+    assert.ok(Buffer.isBuffer(res.body));
+    assert.ok((res.body as Buffer).toString("utf8").startsWith("%PDF-"));
+
+    const texts = harness.getDrawnTexts();
+    assert.ok(texts.includes('Rankings for: "plumber austin"'));
+    assert.ok(texts.includes("https://fallback.example"));
+    assert.ok(texts.includes("Not ranked"));
+    assert.ok(texts.includes("—  (your site)"));
+    assert.ok(texts.includes("Position 5"));
+    assert.ok(texts.includes("Valid Co"));
+    assert.ok(texts.includes("4.5/5"));
+    assert.ok(texts.includes("plumber austin  ·  99"));
+    assert.ok(texts.includes("Optimize hero image"));
+    assert.ok(texts.includes("HIGH"));
+    assert.ok(texts.includes("SSL issue"));
+    assert.ok(texts.includes("CRITICAL"));
+    assert.ok(texts.includes("N/A"));
+    assert.ok(
+      !texts.some(
+        (t) =>
+          t.includes("[object Object]") ||
+          t.includes("[OBJECT OBJECT]") ||
+          t.includes("undefined") ||
+          t.includes("NaN"),
+      ),
+    );
   });
 });
