@@ -722,6 +722,10 @@ export default async function TenantDetailPage({
                 )}
                 <SiteSettingsForm
                   tenantId={tenant.id}
+                  tenantTrade={tenant.primary_trade?.trim() || null}
+                  tenantCity={
+                    resolvedCity || tenant.target_location?.trim() || null
+                  }
                   initialMetaTitle={siteConfig?.meta_title ?? ""}
                   initialMetaDescription={siteConfig?.meta_description ?? ""}
                   initialOgImageUrl={siteConfig?.og_image_url ?? ""}

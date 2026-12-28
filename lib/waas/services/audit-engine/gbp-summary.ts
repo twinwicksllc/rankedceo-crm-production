@@ -13,6 +13,16 @@ export const NAP_STATUS_LABEL: Record<NapStatus, string> = {
 };
 
 /**
+ * Returns true only when Google Business Profile data was actually measured
+ * (a Google Maps lookup succeeded and matched the business's listing). Returns
+ * false when GBP was not measured, the Maps lookup returned 0 results, or no
+ * listing was found/connected.
+ */
+export function isGbpMeasured(gbp: GbpAnalysis | null | undefined): boolean {
+  return Boolean(gbp && gbp.found && gbp.place);
+}
+
+/**
  * Honest single-line status for Google Business Profile presence.
  * Matches what was actually measured in the Google Maps /places lookup:
  * never reports "GBP Connected" when Maps was not measured or listing was not found.
@@ -20,6 +30,9 @@ export const NAP_STATUS_LABEL: Record<NapStatus, string> = {
 export function gbpStatusLabel(gbp: GbpAnalysis | null | undefined): string {
   if (!gbp) return "Not measured in this audit";
   if (!gbp.found || !gbp.place) {
+    if (!gbp.places_checked || gbp.places_checked <= 0) {
+      return "Could not be measured in this audit";
+    }
     return `Not in top ${gbp.places_checked} Maps results`;
   }
   return `Listing found on Google Maps (#${gbp.place.position})`;
@@ -27,6 +40,11 @@ export function gbpStatusLabel(gbp: GbpAnalysis | null | undefined): string {
 
 export function gbpSummaryLines(gbp: GbpAnalysis): string[] {
   if (!gbp.found || !gbp.place) {
+    if (!gbp.places_checked || gbp.places_checked <= 0) {
+      return [
+        "Google Business Profile could not be measured in this audit because Google Maps results were unavailable for this search.",
+      ];
+    }
     return [
       `Your business was not in the top ${gbp.places_checked} Google Maps results for "${gbp.keyword}". That does not mean you have no Google Business Profile; Google only showed us the top results for this search.`,
     ];

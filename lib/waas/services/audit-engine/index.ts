@@ -11,6 +11,7 @@ import { LocationUnresolvedError, resolveAuditLocation } from "./location";
 import { createPlacesFetcher } from "./local-pack";
 import { discoverCompetitors, mergeCompetitors } from "./competitor-discovery";
 import { analyzeGbp, buildGbpFindings } from "./gbp-analysis";
+import { isGbpMeasured } from "./gbp-summary";
 import { generateIndustryKeywordPlan } from "../keyword-generator";
 import { collectSiteSignals } from "../keyword-generator/site-scraper";
 import {
@@ -693,6 +694,7 @@ export async function runFullAudit(
       missingKeywords: gapAnalysis?.missingKeywords ?? [],
       speed: pageSpeed?.opportunities ?? [],
       gbp: gbpFindings,
+      gbpMeasured: isGbpMeasured(gbp),
       onPage: onPage?.findings ?? [],
       homepageHasMetaDescription,
     }),

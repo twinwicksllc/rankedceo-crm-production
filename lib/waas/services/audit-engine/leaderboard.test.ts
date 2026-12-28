@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildLeaderboard, computeKeywordPerformance } from "./leaderboard";
+import {
+  buildLeaderboard,
+  computeKeywordPerformance,
+  hasCompetitorComparison,
+} from "./leaderboard";
 import type { RankResult, SearchRankReport } from "../serper/types";
 
 function rank(url: string, domain: string, position: number | null): RankResult {
@@ -172,4 +176,84 @@ test("leaderboard: the target is always present and marked, locality unset", () 
   assert.equal(entries[0].rank, 1);
   assert.equal(entries[0].bestPosition, null);
   assert.equal(entries[0].isLocal, undefined);
+});
+
+// ---------------------------------------------------------------------------
+// hasCompetitorComparison
+// ---------------------------------------------------------------------------
+
+test("hasCompetitorComparison: false for empty, null, undefined, or target-only leaderboard", () => {
+  assert.equal(hasCompetitorComparison(null), false);
+  assert.equal(hasCompetitorComparison(undefined), false);
+  assert.equal(hasCompetitorComparison([]), false);
+
+  const targetOnly = buildLeaderboard("https://acme.com/", [], [report("k", 4)]);
+  assert.equal(targetOnly.length, 1);
+  assert.equal(hasCompetitorComparison(targetOnly), false);
+});
+
+test("hasCompetitorComparison: true whenever at least one measured competitor entry exists", () => {
+  const withRankedCompetitor = buildLeaderboard(
+    "https://acme.com/",
+    ["https://rival.com/"],
+    [report("k", 4, [rank("https://rival.com/", "rival.com", 2)])],
+  );
+  assert.equal(hasCompetitorComparison(withRankedCompetitor), true);
+
+  // Even when the compared competitor is unranked, a comparison was performed
+  // as long as ranking requests succeeded (non-empty rankReports).
+  const withUnrankedCompetitor = buildLeaderboard(
+    "https://acme.com/",
+    ["https://rival.com/"],
+    [report("k", null, [])],
+  );
+  assert.equal(hasCompetitorComparison(withUnrankedCompetitor), true);
+});
+
+test("leaderboard & hasCompetitorComparison: empty rankReports does not count supplied competitors as measured", () => {
+  const failedComparison = buildLeaderboard(
+    "https://acme.com/",
+    ["https://rival.com/", "https://other.com/"],
+    [],
+  );
+
+  assert.equal(failedComparison.length, 1);
+  assert.equal(failedComparison[0].isTarget, true);
+  assert.equal(failedComparison[0].measured, false);
+  assert.equal(hasCompetitorComparison(failedComparison), false);
+});
+
+test("hasCompetitorComparison: distinguishes legacy stored reports with rank data from unmeasured ones", () => {
+  // Legacy stored report (no `measured` field) where rankings succeeded.
+  assert.equal(
+    hasCompetitorComparison([
+      { isTarget: false, bestPosition: 2 },
+      { isTarget: true, bestPosition: 5 },
+    ]),
+    true,
+  );
+  assert.equal(
+    hasCompetitorComparison([
+      { isTarget: true, bestPosition: 5 },
+      { isTarget: false, bestPosition: null },
+    ]),
+    true,
+  );
+
+  // Legacy stored report where all ranking requests failed (all positions null)
+  // or explicit `measured: false` entries must not count as measured.
+  assert.equal(
+    hasCompetitorComparison([
+      { isTarget: true, bestPosition: null },
+      { isTarget: false, bestPosition: null },
+    ]),
+    false,
+  );
+  assert.equal(
+    hasCompetitorComparison([
+      { isTarget: true, bestPosition: null, measured: false },
+      { isTarget: false, bestPosition: null, measured: false },
+    ]),
+    false,
+  );
 });

@@ -23,5 +23,11 @@ export default async function OnboardingPage({ searchParams }: PageProps) {
     (resolvedSearchParams.tier as "hosting" | "standard" | "premium") ??
     "standard";
 
-  return <OnboardingFlow auditId={auditId} initialTier={tier} />;
+  return (
+    <OnboardingFlow
+      key={auditId ?? "fresh"}
+      auditId={auditId}
+      initialTier={tier}
+    />
+  );
 }

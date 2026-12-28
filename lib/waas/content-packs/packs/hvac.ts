@@ -166,6 +166,8 @@ const hvac: IndustryContentPack = {
     "Satisfaction Guaranteed",
   ],
 
+  defaultBrands: ["Carrier", "Trane", "Rheem", "Lennox"],
+
   heroImageQueries: [
     "HVAC technician servicing air conditioner",
     "heating cooling system installation",

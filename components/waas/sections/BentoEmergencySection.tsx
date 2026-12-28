@@ -10,13 +10,13 @@ import type {
 } from "@/lib/waas/templates/types";
 import {
   readConfigString,
-  readConfigNumber,
   readConfigStringArray,
 } from "@/lib/waas/utils/section-config";
 import {
   getBentoDefaultsForTrade,
   type BentoItem,
 } from "@/lib/waas/utils/bento-trade-defaults";
+import { getContentPack } from "@/lib/waas/content-packs";
 
 interface BentoEmergencySectionProps {
   tenant: ResolvedTenant;
@@ -83,12 +83,32 @@ const VISUAL_PRESETS: Record<VisualDirection, VisualPreset> = {
   },
 };
 
+function readOptionalNumber(
+  config: SectionConfig["config"],
+  key: string,
+  minValue: number,
+): number | null {
+  const raw = config?.[key];
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= minValue) {
+    return raw;
+  }
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= minValue) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
 export function BentoEmergencySection({
   tenant,
   config,
   content,
 }: BentoEmergencySectionProps) {
   const trade = tenant.primary_trade ?? tenant.target_industry ?? "default";
+  const displayTrade = trade === "default" ? "Local Service" : trade;
+  const contentPack = getContentPack(trade);
   const fallbackItems = getBentoDefaultsForTrade(trade);
 
   const itemCards: BentoItem[] = content?.items?.length
@@ -108,8 +128,10 @@ export function BentoEmergencySection({
   const phoneRaw = tenant.brand_config.contact.phone ?? "";
   const phoneDigits = phoneRaw.replace(/\D/g, "");
 
-  const responseMinutes = readConfigNumber(config, "responseMinutes", 45);
-  const dispatchFee = readConfigNumber(config, "dispatchFee", 89);
+  // Only render numeric response windows or dispatch fees when explicitly
+  // configured by the tenant — never fabricate default numbers.
+  const responseMinutes = readOptionalNumber(config, "responseMinutes", 1);
+  const dispatchFee = readOptionalNumber(config, "dispatchFee", 0);
   const visualDirectionRaw = readConfigString(
     config,
     "visualDirection",
@@ -144,15 +166,25 @@ export function BentoEmergencySection({
       ? `Serving ${tenant.target_location}`
       : "Serving your local area",
   );
-  const brands = readConfigStringArray(config, "brands", [
-    "Carrier",
-    "Trane",
-    "Rheem",
-    "Lennox",
-  ]);
+  const defaultBrands = contentPack.defaultBrands ?? [];
+  const brands = readConfigStringArray(config, "brands", defaultBrands);
 
-  const eyebrow = content?.eyebrow ?? "Tier 1 Emergency Service";
-  const headline = content?.headline ?? `Mobile-First ${trade} Response Grid`;
+  const snapshotSummary = (() => {
+    if (responseMinutes !== null && dispatchFee !== null) {
+      return `Need urgent help now? Typical response window is about ${responseMinutes} minutes in core zones, with an initial dispatch fee of $${dispatchFee}. Call once and get direct triage, service priority, and the soonest technician slot.`;
+    }
+    if (responseMinutes !== null) {
+      return `Need urgent help now? Typical response window is about ${responseMinutes} minutes in core zones, with upfront pricing confirmed before work begins. Call once and get direct triage, service priority, and the soonest technician slot.`;
+    }
+    if (dispatchFee !== null) {
+      return `Need urgent help now? Initial dispatch fee is $${dispatchFee}, with technician arrival timing confirmed when you call. Call once and get direct triage, service priority, and the soonest technician slot.`;
+    }
+    return "Need urgent help now? Call once for direct triage, upfront pricing details, and the soonest available technician slot in your area.";
+  })();
+
+  const eyebrow = content?.eyebrow ?? "24/7 Response";
+  const headline =
+    content?.headline ?? `Mobile-First ${displayTrade} Response Grid`;
   const subheadline =
     content?.subheadline ??
     `Get clear triage, priority routing, and a direct call path in one screen. ${businessName} keeps urgent requests simple and actionable.`;
@@ -230,10 +262,7 @@ export function BentoEmergencySection({
             className="font-brand-body text-sm"
             style={{ color: "var(--brand-text)", opacity: 0.8 }}
           >
-            Need urgent help now? Typical response window is about{" "}
-            {responseMinutes} minutes in core zones, with an initial dispatch
-            fee of ${dispatchFee}. Call once and get direct triage, service
-            priority, and the soonest technician slot.
+            {snapshotSummary}
           </p>
         </div>
 
@@ -294,7 +323,9 @@ export function BentoEmergencySection({
                   Response Window
                 </dt>
                 <dd style={{ color: "var(--brand-text)", opacity: 0.8 }}>
-                  ~{responseMinutes} min
+                  {responseMinutes !== null
+                    ? `~${responseMinutes} min`
+                    : "Call for current availability"}
                 </dd>
               </div>
               <div>
@@ -305,7 +336,9 @@ export function BentoEmergencySection({
                   Dispatch Fee
                 </dt>
                 <dd style={{ color: "var(--brand-text)", opacity: 0.8 }}>
-                  ${dispatchFee}
+                  {dispatchFee !== null
+                    ? `$${dispatchFee}`
+                    : "Upfront pricing — call for details"}
                 </dd>
               </div>
               <div>
@@ -335,7 +368,7 @@ export function BentoEmergencySection({
               className="font-brand-heading text-lg font-semibold"
               style={{ color: "var(--brand-text)" }}
             >
-              Brands and Coverage
+              {brands.length > 0 ? "Brands and Coverage" : "Service Coverage"}
             </h3>
             <p
               className="mt-2 text-sm"
@@ -343,20 +376,29 @@ export function BentoEmergencySection({
             >
               {serviceArea}
             </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {brands.map((brand) => (
-                <span
-                  key={brand}
-                  className="rounded-full border px-2.5 py-1 text-xs font-semibold"
-                  style={{
-                    borderColor: "var(--brand-accent)",
-                    color: "var(--brand-text)",
-                  }}
-                >
-                  {brand}
-                </span>
-              ))}
-            </div>
+            {brands.length > 0 ? (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {brands.map((brand) => (
+                  <span
+                    key={brand}
+                    className="rounded-full border px-2.5 py-1 text-xs font-semibold"
+                    style={{
+                      borderColor: "var(--brand-accent)",
+                      color: "var(--brand-text)",
+                    }}
+                  >
+                    {brand}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p
+                className="mt-3 text-xs font-medium"
+                style={{ color: "var(--brand-text)", opacity: 0.7 }}
+              >
+                Call to confirm coverage for your equipment or service needs.
+              </p>
+            )}
           </article>
         </div>
 

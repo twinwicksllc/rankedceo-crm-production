@@ -121,7 +121,7 @@ const GENERIC_FALLBACK: IndustryContentPack = {
     {
       question: "How quickly can you start?",
       answer:
-        "We confirm availability quickly and can often start within 24–48 hours depending on the scope of work.",
+        "We confirm availability quickly and schedule the earliest opening based on the scope of work.",
     },
     {
       question: "Do you offer a warranty on your work?",
@@ -184,6 +184,57 @@ const GENERIC_FALLBACK: IndustryContentPack = {
 };
 
 // ---------------------------------------------------------------------------
+// Trade aliases — maps onboarding/industry nouns & variants to canonical keys
+// ---------------------------------------------------------------------------
+
+const TRADE_ALIASES: Record<string, SupportedTrade> = {
+  plumbing: "plumber",
+  "plumbing-services": "plumber",
+  plumbers: "plumber",
+  electrical: "electrician",
+  "electrical-services": "electrician",
+  electricians: "electrician",
+  "hvac-services": "hvac",
+  "heating-and-cooling": "hvac",
+  "heating-&-cooling": "hvac",
+  "air-conditioning": "hvac",
+  roofing: "roofer",
+  "roofing-services": "roofer",
+  roofers: "roofer",
+  landscaping: "landscaper",
+  "lawn-care": "landscaper",
+  landscapers: "landscaper",
+  painting: "painter",
+  "painting-services": "painter",
+  painters: "painter",
+  cleaning: "cleaner",
+  "cleaning-services": "cleaner",
+  "house-cleaning": "cleaner",
+  janitorial: "cleaner",
+  cleaners: "cleaner",
+  carpentry: "carpenter",
+  carpenters: "carpenter",
+  pest: "pest-control",
+  exterminator: "pest-control",
+  locksmiths: "locksmith",
+  "locksmith-services": "locksmith",
+  "handyman-services": "handyman",
+  "pool-&-spa": "pool-service",
+  "pool-and-spa": "pool-service",
+  "pool-maintenance": "pool-service",
+  pool: "pool-service",
+  "garage-doors": "garage-door",
+  "garage-door-repair": "garage-door",
+  appliances: "appliance-repair",
+  "flooring-services": "flooring",
+  "moving-services": "moving",
+  movers: "moving",
+  mover: "moving",
+};
+
+const ALIAS_KEYS = Object.keys(TRADE_ALIASES);
+
+// ---------------------------------------------------------------------------
 // Safe lookup — returns matching pack or generic fallback
 // ---------------------------------------------------------------------------
 
@@ -192,9 +243,10 @@ const GENERIC_FALLBACK: IndustryContentPack = {
  *
  * Matching is case-insensitive and tolerates common variants:
  *   • "HVAC" → hvac
- *   • "Plumber" → plumber
+ *   • "Plumber" / "Plumbing" → plumber
  *   • "pest control" → pest-control
  *   • "garage door" → garage-door
+ *   • "Pool & Spa" → pool-service
  *
  * Falls back to the generic pack if no match is found.
  */
@@ -203,20 +255,48 @@ export function getContentPack(
 ): IndustryContentPack {
   if (!trade) return GENERIC_FALLBACK;
 
-  // Normalise: lowercase + replace spaces with hyphens
-  const normalised = trade.toLowerCase().replace(/\s+/g, "-").trim();
+  // Trim first, then normalise: lowercase + replace whitespace runs with hyphens
+  const normalised = trade.trim().toLowerCase().replace(/\s+/g, "-");
+  if (!normalised) return GENERIC_FALLBACK;
 
-  // Direct registry lookup
+  // 1. Direct registry lookup
   if (normalised in CONTENT_PACKS) {
     return CONTENT_PACKS[normalised]!;
   }
 
-  // Partial-match fallback (e.g. "hvac technician" → hvac)
-  const partialMatch = SUPPORTED_TRADES.find(
-    (key) => normalised.startsWith(key) || key.startsWith(normalised),
+  // 2. Exact alias lookup (e.g. "Plumbing" → "plumber", "Pool & Spa" → "pool-service")
+  if (normalised in TRADE_ALIASES) {
+    return CONTENT_PACKS[TRADE_ALIASES[normalised]!]!;
+  }
+
+  // 3. Token match (e.g. "Chicago Plumbing" → "plumber", "HVAC Technician" → "hvac")
+  const tokens = normalised.split("-").filter(Boolean);
+  for (const token of tokens) {
+    if (token in CONTENT_PACKS) {
+      return CONTENT_PACKS[token]!;
+    }
+    if (token in TRADE_ALIASES) {
+      return CONTENT_PACKS[TRADE_ALIASES[token]!]!;
+    }
+  }
+
+  // 4. Prefix match fallback against canonical keys and aliases
+  const partialKey = SUPPORTED_TRADES.find(
+    (key) =>
+      normalised.startsWith(key) ||
+      (normalised.length >= 4 && key.startsWith(normalised)),
   );
-  if (partialMatch) {
-    return CONTENT_PACKS[partialMatch]!;
+  if (partialKey) {
+    return CONTENT_PACKS[partialKey]!;
+  }
+
+  const partialAlias = ALIAS_KEYS.find(
+    (alias) =>
+      normalised.startsWith(alias) ||
+      (normalised.length >= 4 && alias.startsWith(normalised)),
+  );
+  if (partialAlias) {
+    return CONTENT_PACKS[TRADE_ALIASES[partialAlias]!]!;
   }
 
   return GENERIC_FALLBACK;

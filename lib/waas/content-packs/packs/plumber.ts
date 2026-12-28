@@ -59,7 +59,7 @@ const plumber: IndustryContentPack = {
     {
       question: "How quickly can you respond to a plumbing emergency?",
       answer:
-        "We offer same-day and 24/7 emergency response. Most urgent calls are attended within 60–90 minutes.",
+        "We offer same-day and 24/7 emergency response. Call us and we'll confirm the earliest available arrival window for your location.",
     },
     {
       question: "Are your plumbers licensed and insured?",
@@ -69,7 +69,7 @@ const plumber: IndustryContentPack = {
     {
       question: "How much does a drain cleaning service cost?",
       answer:
-        "Standard drain cleaning starts at a flat rate. We provide a clear quote before any work begins — no hidden fees.",
+        "Pricing depends on the blockage and access point. We provide a clear quote before any work begins — no hidden fees.",
     },
     {
       question: "Can you replace my water heater the same day?",
@@ -157,9 +157,11 @@ const plumber: IndustryContentPack = {
   trustSignals: [
     "Licensed & Fully Insured",
     "24/7 Emergency Response",
-    "Upfront Flat-Rate Pricing",
-    "5-Star Rated Service",
+    "Upfront Pricing",
+    "Satisfaction Guaranteed",
   ],
+
+  defaultBrands: ["Kohler", "Moen", "Delta", "Bradford White"],
 
   heroImageQueries: [
     "plumber fixing pipe under sink",
