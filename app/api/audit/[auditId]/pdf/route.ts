@@ -95,11 +95,6 @@ function gradeColor(grade: string): string {
   }
 }
 
-function scoreBar(value: number, max = 100, width = 20): string {
-  const filled = Math.round((value / max) * width);
-  return "█".repeat(filled) + "░".repeat(Math.max(0, width - filled));
-}
-
 function formatMs(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
 }
@@ -118,8 +113,13 @@ async function streamToBuffer(stream: PdfDoc): Promise<Buffer> {
 // ---------------------------------------------------------------------------
 
 const PAGE_WIDTH = 612;
+const PAGE_HEIGHT = 792;
 const MARGIN = 40;
 const CONTENT_W = PAGE_WIDTH - MARGIN * 2;
+
+function ensureSpace(doc: PdfDoc, needed: number): void {
+  if (doc.y + needed > PAGE_HEIGHT - MARGIN) doc.addPage();
+}
 
 // Draw a horizontal rule
 function hr(doc: PdfDoc, y?: number): void {
@@ -129,14 +129,15 @@ function hr(doc: PdfDoc, y?: number): void {
 }
 
 // Section header: colored left bar + bold title
-function sectionHeader(doc: PdfDoc, title: string, emoji: string): void {
+function sectionHeader(doc: PdfDoc, title: string): void {
+  ensureSpace(doc, 72);
   const y = doc.y + 6;
   doc.rect(MARGIN, y, 3, 16).fillColor("#2563eb").fill();
   doc
     .fillColor("#0f172a")
     .fontSize(12)
     .font("Helvetica-Bold")
-    .text(`${emoji}  ${title}`, MARGIN + 10, y + 1, { width: CONTENT_W - 10 });
+    .text(title, MARGIN + 10, y + 1, { width: CONTENT_W - 10 });
   doc.moveDown(0.5);
 }
 
@@ -148,6 +149,7 @@ function kvRow(
   labelColor = "#64748b",
   valueColor = "#0f172a",
 ): void {
+  ensureSpace(doc, 26);
   const y = doc.y;
   doc
     .fillColor(labelColor)
@@ -167,8 +169,10 @@ function kvRow(
 // ---------------------------------------------------------------------------
 
 export async function GET(req: NextRequest, context: RequestContext) {
+  let auditId: string | undefined;
   try {
-    const { auditId } = await context.params;
+    const params = await context.params;
+    auditId = params.auditId;
     const token = req.nextUrl.searchParams.get("token");
 
     // Fetch audit — use service-role client so RLS does not block server-side reads
@@ -234,9 +238,13 @@ export async function GET(req: NextRequest, context: RequestContext) {
     const gapAnalysis = report.gap_analysis;
     const localPack = report.local_pack;
     const opportunities: PdfOpportunity[] = rankOpportunities(
-      report.opportunities ?? [],
+      (Array.isArray(report.opportunities) ? report.opportunities : []).filter(
+        (o) => typeof o?.type === "string",
+      ),
     );
-    const techIssues: PdfTechIssue[] = report.technical_issues ?? [];
+    const techIssues: PdfTechIssue[] = Array.isArray(report.technical_issues)
+      ? report.technical_issues
+      : [];
     const completedDate = audit.completed_at
       ? new Date(audit.completed_at).toLocaleDateString("en-US", {
           month: "long",
@@ -358,7 +366,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // SECTION 3 — SCORE BREAKDOWN
     // ==========================================================================
     if (summary) {
-      sectionHeader(doc, "Score Breakdown", "📊");
+      sectionHeader(doc, "Score Breakdown");
 
       const metrics = (display?.components ?? [])
         .filter((c) => c.measured && c.score != null)
@@ -378,13 +386,17 @@ export async function GET(req: NextRequest, context: RequestContext) {
       metrics.forEach((m) => {
         const barColor =
           m.value >= 70 ? "#16a34a" : m.value >= 50 ? "#d97706" : "#dc2626";
-        kvRow(
-          doc,
-          m.label,
-          `${scoreBar(m.value, 100, 18)}  ${m.value}/100`,
-          "#64748b",
-          barColor,
-        );
+        ensureSpace(doc, 26);
+        const barY = doc.y + 1;
+        const barX = MARGIN + 185;
+        const fillW = (Math.max(0, Math.min(100, m.value)) / 100) * 120;
+        doc.rect(barX, barY, 120, 7).fillColor("#e2e8f0").fill();
+        if (fillW > 0) doc.rect(barX, barY, fillW, 7).fillColor(barColor).fill();
+        doc.fillColor("#64748b").fontSize(9).font("Helvetica")
+          .text(m.label, MARGIN, barY - 1, { width: 180 });
+        doc.fillColor(barColor).font("Helvetica-Bold")
+          .text(`${m.value}/100`, barX + 130, barY - 1, { width: 60 });
+        doc.moveDown(0.25);
       });
 
       doc.moveDown(0.75);
@@ -396,7 +408,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // SECTION 4 — KEYWORD LEADERBOARD
     // ==========================================================================
     if (leaderboard.length > 0) {
-      sectionHeader(doc, "Google Ranking Leaderboard", "🏆");
+      sectionHeader(doc, "Google Ranking Leaderboard");
 
       const primaryKw = keywords[0] ?? "primary keyword";
       doc
@@ -410,6 +422,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
 
       leaderboard.slice(0, 8).forEach((entry, i: number) => {
         const isTarget = entry.isTarget === true;
+        ensureSpace(doc, 26);
         const rowY = doc.y;
 
         if (isTarget) {
@@ -419,7 +432,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
             .fill();
         }
 
-        const rankLabel = isTarget ? "★" : `#${entry.rank ?? i + 1}`;
+        const rankLabel = isTarget ? ">" : `#${entry.rank ?? i + 1}`;
         const domLabel = entry.domain ?? entry.url ?? "—";
         const pos =
           entry.bestPosition != null
@@ -437,7 +450,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
           .fontSize(9)
           .font(isTarget ? "Helvetica-Bold" : "Helvetica")
           .text(
-            isTarget ? `${domLabel}  ← Your Site` : domLabel,
+            isTarget ? `${domLabel}  (your site)` : domLabel,
             MARGIN + 36,
             rowY,
             { width: CONTENT_W - 130 },
@@ -461,7 +474,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
           .fillColor("#d97706")
           .fontSize(8)
           .font("Helvetica")
-          .text(`🌍  ${gapAnalysis.nationalCompetitorNote}`, MARGIN, doc.y, {
+          .text(gapAnalysis.nationalCompetitorNote, MARGIN, doc.y, {
             width: CONTENT_W,
           });
         doc.moveDown(0.4);
@@ -475,8 +488,13 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // ==========================================================================
     // SECTION 4b — GOOGLE MAPS LOCAL PACK
     // ==========================================================================
-    if (localPack && localPack.places.length > 0) {
-      sectionHeader(doc, "Google Maps Visibility", "📍");
+    if (
+      localPack &&
+      Array.isArray(localPack.places) &&
+      localPack.places.length > 0 &&
+      localPack.target
+    ) {
+      sectionHeader(doc, "Google Maps Visibility");
 
       const inPack = localPack.target.position !== null;
       doc
@@ -494,6 +512,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
       doc.moveDown(0.4);
 
       localPack.places.slice(0, 5).forEach((place) => {
+        ensureSpace(doc, 26);
         const rowY = doc.y;
         const isTarget = place.title === localPack.target.title && inPack;
         doc
@@ -506,7 +525,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
           .fontSize(9)
           .font(isTarget ? "Helvetica-Bold" : "Helvetica")
           .text(
-            isTarget ? `${place.title}  ← Your Site` : place.title,
+            isTarget ? `${place.title}  (your site)` : place.title,
             MARGIN + 36,
             rowY,
             { width: CONTENT_W - 130 },
@@ -516,7 +535,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
             .fillColor("#d97706")
             .fontSize(8)
             .font("Helvetica")
-            .text(`★ ${place.rating}`, PAGE_WIDTH - MARGIN - 60, rowY, {
+            .text(`${place.rating}/5`, PAGE_WIDTH - MARGIN - 60, rowY, {
               width: 60,
               align: "right",
             });
@@ -533,7 +552,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // SECTION 4c — GOOGLE BUSINESS PROFILE (A3). Absent on older reports.
     // ==========================================================================
     if (report.gbp) {
-      sectionHeader(doc, "Google Business Profile", "🏢");
+      sectionHeader(doc, "Google Business Profile");
       if (report.gbp.score != null) {
         doc
           .fillColor("#0f172a")
@@ -561,7 +580,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // SECTION 5 — KEYWORDS EVALUATED
     // ==========================================================================
     if (keywords.length > 0) {
-      sectionHeader(doc, "Keywords Evaluated", "🧩");
+      sectionHeader(doc, "Keywords Evaluated");
       doc
         .fillColor("#334155")
         .fontSize(9)
@@ -581,7 +600,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
       summary &&
       (summary.top_search_result || summary.bottom_search_result)
     ) {
-      sectionHeader(doc, "Keyword Performance", "🔎");
+      sectionHeader(doc, "Keyword Performance");
 
       if (summary.top_search_result) {
         kvRow(
@@ -624,7 +643,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
       pageSpeedFull ?? report.page_speed;
 
     if (pageSpeed) {
-      sectionHeader(doc, "Page Speed", "⚡");
+      sectionHeader(doc, "Page Speed");
 
       const mobile = pageSpeedFull?.mobile ?? pageSpeed?.mobile;
       const desktop = pageSpeedFull?.desktop ?? pageSpeed?.desktop;
@@ -670,7 +689,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // SECTION 8 — OPPORTUNITIES
     // ==========================================================================
     if (opportunities.length > 0) {
-      sectionHeader(doc, "Top Opportunities", "💡");
+      sectionHeader(doc, "Top Opportunities");
 
       opportunities.slice(0, 8).forEach((opp, i: number) => {
         const title = opp.title ?? opp.description ?? String(opp);
@@ -682,6 +701,11 @@ export async function GET(req: NextRequest, context: RequestContext) {
               ? "#d97706"
               : "#2563eb";
 
+        doc.fontSize(9).font("Helvetica");
+        ensureSpace(
+          doc,
+          Math.max(26, doc.heightOfString(title, { width: CONTENT_W - 80 }) + 4),
+        );
         const rowY = doc.y;
         doc
           .fillColor("#94a3b8")
@@ -717,10 +741,10 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // SECTION 9 — TECHNICAL ISSUES
     // ==========================================================================
     if (techIssues.length > 0) {
-      sectionHeader(doc, "Technical Issues", "🔧");
+      sectionHeader(doc, "Technical Issues");
 
       techIssues.slice(0, 6).forEach((issue) => {
-        const desc = issue.description ?? issue.title ?? String(issue);
+        const desc = String(issue.description ?? issue.title ?? issue);
         const severity = issue.severity ?? issue.impact ?? "";
         const sevColor =
           severity === "critical" || severity === "high"
@@ -747,6 +771,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
     doc.moveDown(0.5);
 
     // CTA box
+    ensureSpace(doc, 84);
     const ctaY = doc.y;
     doc.rect(MARGIN, ctaY, CONTENT_W, 52).fillColor("#eff6ff").fill();
     doc
@@ -794,17 +819,25 @@ export async function GET(req: NextRequest, context: RequestContext) {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="rankedceo-audit-${targetDomain}-${new Date().toISOString().split("T")[0]}.pdf"`,
+        "Content-Disposition": `attachment; filename="rankedceo-audit-${targetDomain.replace(/[^a-zA-Z0-9.-]+/g, "-")}-${new Date().toISOString().split("T")[0]}.pdf"`,
         "Cache-Control": "private, no-cache",
       },
     });
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // VERCEL_ENV is unset outside Vercel, so fall back to NODE_ENV there.
+    const exposeDetail =
+      (process.env.VERCEL_ENV ?? process.env.NODE_ENV) !== "production";
     console.error("PDF generation error:", {
-      message: err instanceof Error ? err.message : String(err),
+      auditId,
+      message,
       stack: err instanceof Error ? err.stack : undefined,
     });
     return NextResponse.json(
-      { error: "Failed to generate PDF" },
+      {
+        error: "Failed to generate PDF",
+        ...(exposeDetail ? { detail: message } : {}),
+      },
       { status: 500 },
     );
   }
