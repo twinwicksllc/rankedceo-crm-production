@@ -33,6 +33,7 @@ import {
   humanizeFindingType,
   rankOpportunities,
 } from "@/lib/waas/services/audit-engine/findings";
+import { gbpStatusLabel } from "@/lib/waas/services/audit-engine/gbp-summary";
 import {
   OnboardingThemeProvider,
   useOnboardingTheme,
@@ -161,6 +162,62 @@ function extractDomain(url: string): string {
   } catch {
     return url;
   }
+}
+
+/**
+ * Determine whether the real on-page crawl confirmed a meta description exists.
+ * Used to suppress contradictory Lighthouse/stale "No meta description found"
+ * items when the crawl result populated a meta description elsewhere in the report.
+ */
+function hasCrawlMetaDescription(report: ExtendedReportData): boolean {
+  const onPage = (report as unknown as Record<string, unknown>).on_page as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  if (onPage && typeof onPage === "object") {
+    const raw = onPage.meta_description ?? onPage.metaDescription;
+    if (typeof raw === "string" && raw.trim().length > 0) {
+      return true;
+    }
+    const home = onPage.homepage as Record<string, unknown> | undefined;
+    if (home && typeof home === "object") {
+      const homeMeta = home.meta_description ?? home.metaDescription;
+      if (typeof homeMeta === "string" && homeMeta.trim().length > 0) {
+        return true;
+      }
+    }
+  }
+  const hasLengthFinding = (
+    items: Array<{ type?: string }> | undefined,
+  ): boolean =>
+    Array.isArray(items) &&
+    items.some((item) => item.type === "on_page_meta_description_length");
+  return (
+    hasLengthFinding(report.opportunities) ||
+    hasLengthFinding(report.technical_issues)
+  );
+}
+
+function isMissingMetaDescriptionClaim(
+  type: string | undefined,
+  description: string | undefined,
+): boolean {
+  const normalizedType = (type ?? "").toLowerCase().replace(/[_\s-]+/g, "-");
+  if (normalizedType === "on-page-missing-meta-description") return true;
+  if (normalizedType === "meta-description") {
+    const desc = (description ?? "").toLowerCase();
+    return (
+      desc.includes("no meta description") ||
+      desc.includes("missing meta description") ||
+      desc.includes("does not have a meta description") ||
+      desc.length === 0
+    );
+  }
+  const desc = (description ?? "").toLowerCase();
+  return (
+    desc.includes("no meta description found") ||
+    desc.includes("does not have a meta description")
+  );
 }
 
 function formatMs(ms: number): string {
@@ -472,6 +529,22 @@ function FullReport({
     providerMeta?.keyword_unranked_position_value ??
     maxTrackedPosition + 1;
 
+  const crawlHasMetaDescription = hasCrawlMetaDescription(report);
+  const reconciledTechnicalIssues = (report.technical_issues ?? []).filter(
+    (issue) =>
+      !(
+        crawlHasMetaDescription &&
+        isMissingMetaDescriptionClaim(issue.type, issue.description)
+      ),
+  );
+  const reconciledOpportunities = (report.opportunities ?? []).filter(
+    (opp) =>
+      !(
+        crawlHasMetaDescription &&
+        isMissingMetaDescriptionClaim(opp.type, opp.description)
+      ),
+  );
+
   return (
     <div
       style={{
@@ -535,7 +608,7 @@ function FullReport({
           title="📊 SEO Score Breakdown"
           subtitle="How your site performs across key ranking factors"
         >
-          <ScoreBreakdown summary={summary} grade={grade} />
+          <ScoreBreakdown summary={summary} grade={grade} gbp={report.gbp} />
         </Section>
       )}
 
@@ -645,22 +718,22 @@ function FullReport({
       )}
 
       {/* ── TECHNICAL ISSUES ──────────────────────────────────────────────── */}
-      {report.technical_issues && report.technical_issues.length > 0 && (
+      {reconciledTechnicalIssues.length > 0 && (
         <Section
           title="🔧 Technical Issues"
           subtitle="Issues found that impact your search rankings"
         >
-          <TechnicalIssues issues={report.technical_issues} />
+          <TechnicalIssues issues={reconciledTechnicalIssues} />
         </Section>
       )}
 
       {/* ── OPPORTUNITIES ─────────────────────────────────────────────────── */}
-      {report.opportunities && report.opportunities.length > 0 && (
+      {reconciledOpportunities.length > 0 && (
         <Section
           title="💡 Top Opportunities"
           subtitle="Highest-impact actions to improve your rankings fast"
         >
-          <Opportunities opportunities={report.opportunities} />
+          <Opportunities opportunities={reconciledOpportunities} />
         </Section>
       )}
 
@@ -899,6 +972,7 @@ function HeroSection({
       <div
         style={{
           marginTop: 14,
+          marginBottom: 18,
           padding: "10px 12px",
           borderRadius: 10,
           border: isLight
@@ -924,7 +998,11 @@ function HeroSection({
         <div
           style={{
             fontSize: "0.82rem",
-            lineHeight: 1.45,
+            lineHeight: 1.5,
+            whiteSpace: "normal",
+            overflowWrap: "break-word",
+            overflow: "visible",
+            textOverflow: "clip",
             color: isLight ? "rgba(15,23,42,0.82)" : "rgba(255,255,255,0.78)",
           }}
         >
@@ -1098,9 +1176,11 @@ function HeroSection({
 
 function ScoreBreakdown({
   summary,
+  gbp,
 }: {
   summary: NonNullable<AuditReportData["summary"]>;
   grade: string;
+  gbp?: AuditReportData["gbp"];
 }) {
   const { theme } = useOnboardingTheme();
   const isLight = theme === "light";
@@ -1109,6 +1189,7 @@ function ScoreBreakdown({
     "Google search visibility": "🔎",
     "Competitive position": "🏁",
     "Google Maps (local pack)": "📍",
+    "Google Business Profile": "🏢",
     "Site speed (mobile)": "⚡",
     "On-page SEO": "🔍",
     "Lighthouse SEO": "🔍",
@@ -1134,7 +1215,9 @@ function ScoreBreakdown({
       icon: icons[c.label] ?? "•",
       weight: c.measured
         ? `${Math.round(c.weight * 100)}% × ${c.score} = ${c.contribution.toFixed(1)} pts`
-        : "Not measured in this audit",
+        : c.label === "Google Business Profile"
+          ? gbpStatusLabel(gbp)
+          : "Not measured in this audit",
     })),
   ];
 
@@ -1198,6 +1281,10 @@ function ScoreBreakdown({
             <div
               style={{
                 fontSize: "0.72rem",
+                whiteSpace: "normal",
+                overflowWrap: "break-word",
+                overflow: "visible",
+                textOverflow: "clip",
                 color: isLight
                   ? "rgba(15,23,42,0.58)"
                   : "rgba(255,255,255,0.3)",
