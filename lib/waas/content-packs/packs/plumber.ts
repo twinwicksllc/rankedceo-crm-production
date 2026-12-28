@@ -79,7 +79,7 @@ const plumber: IndustryContentPack = {
     {
       question: "What areas do you serve for plumbing repairs and installations?",
       answer:
-        "We serve local residential and commercial customers across our service area. Call us with your address to confirm scheduling and current availability.",
+        "We serve customers across our local service area. Call us with your address to confirm scheduling and current availability.",
     },
   ],
 
@@ -102,7 +102,7 @@ const plumber: IndustryContentPack = {
       eyebrow: "Local Plumbing Services",
       headline: "Quality Plumbing, No Surprises",
       subheadline:
-        "Clear scope, straightforward pricing, and dependable plumbing service for your home or business.",
+        "Clear scope, straightforward pricing, and dependable local plumbing service.",
       ctaLabel: "Request a Quote",
     },
     consultative: {
@@ -157,7 +157,7 @@ const plumber: IndustryContentPack = {
   trustSignals: [
     "Local Plumbing Team",
     "Clear Scope & Pricing",
-    "Residential & Commercial Service",
+    "Practical Plumbing Support",
     "Call for Current Availability",
   ],
 
