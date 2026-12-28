@@ -19,10 +19,78 @@ import {
   generateSeoKeywords,
   updateTenantAnalytics,
 } from "@/lib/waas/actions/admin";
+import { getContentPack } from "@/lib/waas/content-packs";
 import { LocalTime } from "../local-time";
+
+const DEFAULT_SEO_KEYWORDS_PLACEHOLDER =
+  "your services + your city, core services, service area…";
+
+const GENERIC_TRADE_LABELS = new Set(["other", "general", "default"]);
+
+function normalizeCityLabel(city?: string | null): string {
+  if (!city) return "";
+  const firstSegment = city.split(",")[0] ?? "";
+  return firstSegment.trim();
+}
+
+export function buildSeoKeywordsPlaceholder(
+  trade?: string | null,
+  city?: string | null,
+): string {
+  const cleanTrade = trade?.trim() ?? "";
+  const cleanCity = normalizeCityLabel(city);
+
+  if (!cleanTrade || !cleanCity) {
+    return DEFAULT_SEO_KEYWORDS_PLACEHOLDER;
+  }
+
+  const tradeLower = cleanTrade.toLowerCase();
+  if (GENERIC_TRADE_LABELS.has(tradeLower)) {
+    return DEFAULT_SEO_KEYWORDS_PLACEHOLDER;
+  }
+
+  const cityLower = cleanCity.toLowerCase();
+  const primaryPhrase = tradeLower.includes(cityLower)
+    ? tradeLower
+    : `${tradeLower} ${cityLower}`;
+
+  const pack = getContentPack(cleanTrade);
+  const servicePhrases: string[] = [];
+
+  if (pack.trade !== "general") {
+    for (const kw of pack.seoKeywords.midTail) {
+      const normalized = kw.trim().toLowerCase();
+      if (
+        !normalized ||
+        normalized === primaryPhrase ||
+        normalized.includes("near me") ||
+        servicePhrases.includes(normalized)
+      ) {
+        continue;
+      }
+      servicePhrases.push(normalized);
+      if (servicePhrases.length === 2) break;
+    }
+  }
+
+  const fallbackPhrases = /\bservices?$/i.test(tradeLower)
+    ? [`local ${tradeLower}`, `${cityLower} ${tradeLower}`]
+    : [`${tradeLower} services`, `local ${tradeLower}`];
+
+  for (const phrase of fallbackPhrases) {
+    if (servicePhrases.length >= 2) break;
+    if (phrase !== primaryPhrase && !servicePhrases.includes(phrase)) {
+      servicePhrases.push(phrase);
+    }
+  }
+
+  return `${primaryPhrase}, ${servicePhrases.join(", ")}…`;
+}
 
 interface SiteSettingsFormProps {
   tenantId: string;
+  tenantTrade?: string | null;
+  tenantCity?: string | null;
   initialMetaTitle: string;
   initialMetaDescription: string;
   initialOgImageUrl: string;
@@ -38,6 +106,8 @@ interface SiteSettingsFormProps {
 
 export function SiteSettingsForm({
   tenantId,
+  tenantTrade = null,
+  tenantCity = null,
   initialMetaTitle,
   initialMetaDescription,
   initialOgImageUrl,
@@ -231,6 +301,11 @@ export function SiteSettingsForm({
   };
 
   // ── Helpers ────────────────────────────────────────────────────────────────
+
+  const seoKeywordsPlaceholder = buildSeoKeywordsPlaceholder(
+    tenantTrade,
+    tenantCity,
+  );
 
   const providerLabel = (p: string | null) => {
     if (p === "gemini")
@@ -526,7 +601,7 @@ export function SiteSettingsForm({
               value={keywordsEdit}
               onChange={(e) => setKeywordsEdit(e.target.value)}
               rows={3}
-              placeholder="your services + your city, core services, service area…"
+              placeholder={seoKeywordsPlaceholder}
               className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs text-white placeholder:text-white/30 outline-none focus:border-violet-500/60"
             />
           </div>
