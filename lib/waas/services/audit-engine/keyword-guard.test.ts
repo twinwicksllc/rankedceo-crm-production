@@ -126,4 +126,79 @@ describe("sanitizeIndustryKeywords", () => {
     assert.equal(result.rejectedKeywords.length, 2);
     assert.ok(result.keywords.every((k) => /plumbing/i.test(k)));
   });
+
+  it("keeps legitimate queries for Electrical, Legal Services, Dentistry, and Tree Service labels", () => {
+    const cases: Array<{
+      industry: string;
+      legitKeywords: string[];
+      offIndustry: string;
+    }> = [
+      {
+        industry: "Electrical",
+        legitKeywords: [
+          "electrician lake villa",
+          "electrical repair lake villa",
+          "panel upgrade lake villa",
+        ],
+        offIndustry: "hvac repair lake villa",
+      },
+      {
+        industry: "Legal Services",
+        legitKeywords: [
+          "personal injury attorney lake villa",
+          "law firm lake villa",
+          "lawyer lake villa",
+        ],
+        offIndustry: "ac repair lake villa",
+      },
+      {
+        industry: "Dentistry",
+        legitKeywords: [
+          "dentist lake villa",
+          "dental implants lake villa",
+          "orthodontist lake villa",
+        ],
+        offIndustry: "plumber lake villa",
+      },
+      {
+        industry: "Tree Service",
+        legitKeywords: [
+          "tree removal lake villa",
+          "tree service lake villa",
+          "landscaping lake villa",
+        ],
+        offIndustry: "furnace repair lake villa",
+      },
+    ];
+
+    for (const { industry, legitKeywords, offIndustry } of cases) {
+      const clean = sanitizeIndustryKeywords({
+        keywords: legitKeywords,
+        explicitIndustry: industry,
+        targetUrl: "https://example.com",
+        searchLocation: "Lake Villa, IL",
+        targetCount: legitKeywords.length,
+      });
+      assert.equal(
+        clean.sanitized,
+        false,
+        `expected ${industry} legitimate keywords to be kept`,
+      );
+      assert.deepEqual(clean.keywords, legitKeywords);
+
+      const mixed = sanitizeIndustryKeywords({
+        keywords: [...legitKeywords, offIndustry],
+        explicitIndustry: industry,
+        targetUrl: "https://example.com",
+        searchLocation: "Lake Villa, IL",
+        targetCount: legitKeywords.length + 1,
+      });
+      assert.equal(mixed.sanitized, true);
+      assert.deepEqual(mixed.rejectedKeywords, [offIndustry]);
+      for (const kw of legitKeywords) {
+        assert.ok(mixed.keywords.includes(kw));
+      }
+      assert.ok(!mixed.keywords.includes(offIndustry));
+    }
+  });
 });
