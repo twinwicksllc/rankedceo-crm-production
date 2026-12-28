@@ -128,3 +128,17 @@ export function buildLeaderboard(
 
   return entries;
 }
+
+/**
+ * Returns true only when the leaderboard contains at least one non-target
+ * competitor entry, meaning a competitor comparison was actually performed.
+ * When no competitors were entered or discovered, `buildLeaderboard` still
+ * includes the target site on its own — callers should use this helper to
+ * avoid rendering "vs. Competitors" or leaderboard framing for a target-only list.
+ */
+export function hasCompetitorComparison(
+  entries: readonly Pick<LeaderboardEntry, "isTarget">[] | null | undefined,
+): boolean {
+  if (!Array.isArray(entries)) return false;
+  return entries.some((entry) => !entry.isTarget);
+}
