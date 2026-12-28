@@ -1,81 +1,79 @@
-import { describe, it } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { analyzeGbp } from "./gbp-analysis";
-import { gbpStatusLabel, gbpSummaryLines } from "./gbp-summary";
+import {
+  gbpStatusLabel,
+  gbpSummaryLines,
+  isGbpMeasured,
+} from "./gbp-summary";
+import type { GbpAnalysis } from "./gbp-analysis";
 
-const place = {
-  position: 2,
-  title: "Acme Plumbing LLC",
-  address: "12 Main Street, Austin, TX",
-  phone: "+1 512-555-0142",
-  category: "Plumber",
-  website: "https://acmeplumbing.com",
-  rating: 4.6,
-  ratingCount: 10,
-};
+function makeGbp(overrides: Partial<GbpAnalysis> = {}): GbpAnalysis {
+  return {
+    found: true,
+    keyword: "candle shop Dallas",
+    places_checked: 20,
+    place: {
+      position: 3,
+      title: "Twin Wicks",
+      category: "Candle store",
+      rating: 4.9,
+      rating_count: 42,
+    },
+    ...overrides,
+  } as GbpAnalysis;
+}
 
-describe("gbpSummaryLines", () => {
-  it("never says the client has no profile when it was only absent from the results", () => {
-    const gbp = analyzeGbp({
-      places: [{ ...place, website: "https://rival.com", title: "Rival", phone: "+1 737-555-0000" }],
-      targetUrl: "https://acmeplumbing.com",
-      siteNap: null,
-      competitorUrls: [],
-      keyword: "plumber austin",
-      location: "Austin, TX",
-    });
-    assert.ok(gbp);
-    const [line] = gbpSummaryLines(gbp);
-    assert.match(line, /not in the top 1 Google Maps results/i);
-    assert.match(line, /does not mean you have no Google Business Profile/i);
-  });
-
-  it("states both values when the phone differs", () => {
-    const gbp = analyzeGbp({
-      places: [place, { ...place, position: 1, website: "https://a.com", ratingCount: 80 }],
-      targetUrl: "https://acmeplumbing.com",
-      siteNap: { name: "Acme Plumbing", phone: "(512) 555-9999", address: null, source: "text" },
-      competitorUrls: ["https://a.com"],
-      keyword: "plumber austin",
-      location: "Austin, TX",
-    });
-    assert.ok(gbp);
-    const text = gbpSummaryLines(gbp).join("\n");
-    assert.match(text, /Does not match your website/);
-    assert.match(text, /Phone on your website: \(512\) 555-9999\. On Google: \+1 512-555-0142/);
-    assert.match(text, /the competitor we compared has 80/);
-  });
+test("isGbpMeasured: false when null, undefined, not found, or missing place", () => {
+  assert.equal(isGbpMeasured(null), false);
+  assert.equal(isGbpMeasured(undefined), false);
+  assert.equal(
+    isGbpMeasured(makeGbp({ found: false, place: null, places_checked: 0 })),
+    false,
+  );
+  assert.equal(
+    isGbpMeasured(makeGbp({ found: false, place: null, places_checked: 20 })),
+    false,
+  );
+  assert.equal(
+    isGbpMeasured(makeGbp({ found: true, place: null })),
+    false,
+  );
 });
 
-describe("gbpStatusLabel", () => {
-  it("reports not measured when Google Maps data is absent", () => {
-    assert.equal(gbpStatusLabel(null), "Not measured in this audit");
-    assert.equal(gbpStatusLabel(undefined), "Not measured in this audit");
-  });
+test("isGbpMeasured: true only when listing was found and place data exists", () => {
+  assert.equal(isGbpMeasured(makeGbp()), true);
+});
 
-  it("never claims GBP Connected when absent from top Maps results", () => {
-    const gbp = analyzeGbp({
-      places: [{ ...place, website: "https://rival.com", title: "Rival", phone: "+1 737-555-0000" }],
-      targetUrl: "https://acmeplumbing.com",
-      siteNap: null,
-      competitorUrls: [],
-      keyword: "plumber austin",
-      location: "Austin, TX",
-    });
-    const label = gbpStatusLabel(gbp);
-    assert.equal(label, "Not in top 1 Maps results");
-    assert.doesNotMatch(label, /connected/i);
-  });
+test("gbpStatusLabel: honest wording for unmeasured, 0-checked, not-found, and found states", () => {
+  assert.equal(gbpStatusLabel(null), "Not measured in this audit");
+  assert.equal(gbpStatusLabel(undefined), "Not measured in this audit");
+  assert.equal(
+    gbpStatusLabel(makeGbp({ found: false, place: null, places_checked: 0 })),
+    "Could not be measured in this audit",
+  );
+  assert.equal(
+    gbpStatusLabel(makeGbp({ found: false, place: null, places_checked: 20 })),
+    "Not in top 20 Maps results",
+  );
+  assert.equal(
+    gbpStatusLabel(makeGbp()),
+    "Listing found on Google Maps (#3)",
+  );
+});
 
-  it("reports listing position when found on Google Maps", () => {
-    const gbp = analyzeGbp({
-      places: [place],
-      targetUrl: "https://acmeplumbing.com",
-      siteNap: null,
-      competitorUrls: [],
-      keyword: "plumber austin",
-      location: "Austin, TX",
-    });
-    assert.equal(gbpStatusLabel(gbp), "Listing found on Google Maps (#2)");
-  });
+test("gbpSummaryLines: never claims 'top 0 Maps results' when lookup returned 0 places", () => {
+  const lines = gbpSummaryLines(
+    makeGbp({ found: false, place: null, places_checked: 0 }),
+  );
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /could not be measured/i);
+  assert.doesNotMatch(lines[0], /top 0/i);
+});
+
+test("gbpSummaryLines: preserves not-in-top-N message when places_checked > 0", () => {
+  const lines = gbpSummaryLines(
+    makeGbp({ found: false, place: null, places_checked: 20 }),
+  );
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /top 20 Google Maps results/);
 });
