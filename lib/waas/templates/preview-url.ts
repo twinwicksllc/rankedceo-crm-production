@@ -53,7 +53,7 @@ export function buildAdminPreviewUrl(input: {
 }
 
 export function parsePreviewVariantParam(
-  raw: string | undefined | null,
+  raw: string | string[] | undefined | null,
 ): number | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
