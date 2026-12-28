@@ -199,6 +199,7 @@ export function OnboardingFlow({
   const [auditedIdentity, setAuditedIdentity] = useState<{
     auditedName?: string | null;
     targetUrl?: string | null;
+    location?: string | null;
   } | null>(null);
   const [tenantId, setTenantId] = useState<string | null>(null);
   // Issued by step 1 with the new tenant; the server requires it from step 4 on.
