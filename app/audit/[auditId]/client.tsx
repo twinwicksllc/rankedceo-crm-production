@@ -30,7 +30,9 @@ import { FixRankingsModal } from "@/components/audit/fix-rankings-modal";
 import { AdvantagePointHeader } from "@/components/advantagepoint/header";
 import {
   EFFORT_LABEL,
+  hasPersistedHomepageMetaDescription,
   humanizeFindingType,
+  isMissingMetaDescriptionFinding,
   rankOpportunities,
 } from "@/lib/waas/services/audit-engine/findings";
 import { gbpStatusLabel } from "@/lib/waas/services/audit-engine/gbp-summary";
@@ -162,62 +164,6 @@ function extractDomain(url: string): string {
   } catch {
     return url;
   }
-}
-
-/**
- * Determine whether the real on-page crawl confirmed a meta description exists.
- * Used to suppress contradictory Lighthouse/stale "No meta description found"
- * items when the crawl result populated a meta description elsewhere in the report.
- */
-function hasCrawlMetaDescription(report: ExtendedReportData): boolean {
-  const onPage = (report as unknown as Record<string, unknown>).on_page as
-    | Record<string, unknown>
-    | null
-    | undefined;
-  if (onPage && typeof onPage === "object") {
-    const raw = onPage.meta_description ?? onPage.metaDescription;
-    if (typeof raw === "string" && raw.trim().length > 0) {
-      return true;
-    }
-    const home = onPage.homepage as Record<string, unknown> | undefined;
-    if (home && typeof home === "object") {
-      const homeMeta = home.meta_description ?? home.metaDescription;
-      if (typeof homeMeta === "string" && homeMeta.trim().length > 0) {
-        return true;
-      }
-    }
-  }
-  const hasLengthFinding = (
-    items: Array<{ type?: string }> | undefined,
-  ): boolean =>
-    Array.isArray(items) &&
-    items.some((item) => item.type === "on_page_meta_description_length");
-  return (
-    hasLengthFinding(report.opportunities) ||
-    hasLengthFinding(report.technical_issues)
-  );
-}
-
-function isMissingMetaDescriptionClaim(
-  type: string | undefined,
-  description: string | undefined,
-): boolean {
-  const normalizedType = (type ?? "").toLowerCase().replace(/[_\s-]+/g, "-");
-  if (normalizedType === "on-page-missing-meta-description") return true;
-  if (normalizedType === "meta-description") {
-    const desc = (description ?? "").toLowerCase();
-    return (
-      desc.includes("no meta description") ||
-      desc.includes("missing meta description") ||
-      desc.includes("does not have a meta description") ||
-      desc.length === 0
-    );
-  }
-  const desc = (description ?? "").toLowerCase();
-  return (
-    desc.includes("no meta description found") ||
-    desc.includes("does not have a meta description")
-  );
 }
 
 function formatMs(ms: number): string {
@@ -529,19 +475,23 @@ function FullReport({
     providerMeta?.keyword_unranked_position_value ??
     maxTrackedPosition + 1;
 
-  const crawlHasMetaDescription = hasCrawlMetaDescription(report);
+  const crawlHasMetaDescription = hasPersistedHomepageMetaDescription(
+    report as unknown as Parameters<
+      typeof hasPersistedHomepageMetaDescription
+    >[0],
+  );
   const reconciledTechnicalIssues = (report.technical_issues ?? []).filter(
     (issue) =>
       !(
         crawlHasMetaDescription &&
-        isMissingMetaDescriptionClaim(issue.type, issue.description)
+        isMissingMetaDescriptionFinding(issue.type, issue.description)
       ),
   );
   const reconciledOpportunities = (report.opportunities ?? []).filter(
     (opp) =>
       !(
         crawlHasMetaDescription &&
-        isMissingMetaDescriptionClaim(opp.type, opp.description)
+        isMissingMetaDescriptionFinding(opp.type, opp.description)
       ),
   );
 
@@ -649,7 +599,7 @@ function FullReport({
       )}
 
       {/* ── GAP ANALYSIS ──────────────────────────────────────────────────── */}
-      {gapAnalysis && (
+      {gapAnalysis && competitors.length > 0 && (
         <Section
           title="🎯 Competitor Gap Analysis"
           subtitle="Keywords your competitors are using to steal your leads"
