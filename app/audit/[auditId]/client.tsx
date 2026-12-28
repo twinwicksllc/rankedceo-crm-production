@@ -701,6 +701,7 @@ function FullReport({
           grade={grade}
           userEmail={userEmail}
           userName={userName}
+          shareToken={shareToken}
         />
       </div>
 
