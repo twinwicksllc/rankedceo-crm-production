@@ -1607,17 +1607,25 @@ export function isSameDayClaim(text: string | null | undefined): boolean {
 }
 
 /**
- * True iff the tenant's entered hours or explicit claims assert 24/7 service.
+ * True iff the tenant's authoritative entered hours (or explicit claims when
+ * no hours were entered) assert 24/7 service.
+ *
+ * Precedence: authoritative `operatingHours` win over secondary claim text so
+ * an ordinary business-hours tenant cannot have 24/7 unlocked by stray copy.
  */
 export function tenantClaims247(
   context?: TenantSectionContext | null,
 ): boolean {
   if (!context) return false;
+  const enteredHours = cleanAuthoritativeHours(context.operatingHours);
+  if (enteredHours) {
+    if (!isRoundTheClockHoursOrClaim(enteredHours)) {
+      return false;
+    }
+    return typeof context.claims247 === "boolean" ? context.claims247 : true;
+  }
   if (typeof context.claims247 === "boolean") return context.claims247;
-  return (
-    isRoundTheClockHoursOrClaim(context.operatingHours) ||
-    isRoundTheClockHoursOrClaim(context.tenantClaimText)
-  );
+  return isRoundTheClockHoursOrClaim(context.tenantClaimText);
 }
 
 /**
@@ -1755,6 +1763,65 @@ function firstOptionalText(...values: unknown[]): string | null {
 }
 
 /**
+ * Returns non-empty entered operating hours, ignoring legacy template
+ * placeholders (`LEGACY_BENTO_OPERATING_HOURS_DEFAULTS`) at every tier.
+ */
+function cleanAuthoritativeHours(value: unknown): string | null {
+  const cleaned = cleanOptionalText(value);
+  if (!cleaned || LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+/**
+ * Resolve authoritative operating hours using explicit precedence tiers
+ * (highest to lowest) so entered/top-level hours always win over nested
+ * legacy copies:
+ *   1. Top-level tenant/session fields (`operatingHours`, `operating_hours`,
+ *      `businessHours`, `business_hours`, `hours`)
+ *   2. Onboarding data (`onboarding_data.*`)
+ *   3. Brand config top-level (`brand_config.*`)
+ *   4. Nested contact copy (`brand_config.contact.*`)
+ *   5. Nested intake profile copy (`brand_config.intake_profile.*`)
+ *   6. Section-stored `bento-emergency.config.operatingHours` (evaluated only
+ *      in `applyTenantContextToSections` when tiers 1–5 are all absent)
+ */
+function resolveAuthoritativeOperatingHours(
+  src: Record<string, unknown>,
+  onboarding: Record<string, unknown> | null,
+  brand: Record<string, unknown> | null,
+  contact: Record<string, unknown> | null,
+  intake: Record<string, unknown> | null,
+): string | null {
+  const tiers: unknown[][] = [
+    [
+      src.operatingHours,
+      src.operating_hours,
+      src.businessHours,
+      src.business_hours,
+      src.hours,
+    ],
+    [
+      onboarding?.operating_hours,
+      onboarding?.business_hours,
+      onboarding?.hours,
+    ],
+    [brand?.operating_hours, brand?.business_hours, brand?.hours],
+    [contact?.operating_hours, contact?.business_hours, contact?.hours],
+    [intake?.operating_hours, intake?.business_hours, intake?.hours],
+  ];
+
+  for (const tier of tiers) {
+    for (const candidate of tier) {
+      const cleaned = cleanAuthoritativeHours(candidate);
+      if (cleaned) return cleaned;
+    }
+  }
+  return null;
+}
+
+/**
  * Extract `{ operatingHours, serviceArea, targetLocation, claims247, claimsSameDay }`
  * from a tenant row or brand_config/session object without issuing any extra queries.
  * Only accepts non-empty string values for hours so structured JSON-LD
@@ -1784,24 +1851,12 @@ export function extractTenantSectionContext(
   const content = asPlainRecord(brand?.content);
   const onboarding = asPlainRecord(src.onboarding_data);
 
-  const operatingHours = firstOptionalText(
-    src.operatingHours,
-    src.operating_hours,
-    src.businessHours,
-    src.business_hours,
-    src.hours,
-    onboarding?.operating_hours,
-    onboarding?.business_hours,
-    onboarding?.hours,
-    brand?.operating_hours,
-    brand?.business_hours,
-    brand?.hours,
-    contact?.operating_hours,
-    contact?.business_hours,
-    contact?.hours,
-    intake?.operating_hours,
-    intake?.business_hours,
-    intake?.hours,
+  const operatingHours = resolveAuthoritativeOperatingHours(
+    src,
+    onboarding,
+    brand,
+    contact,
+    intake,
   );
 
   const serviceArea = firstOptionalText(
@@ -1837,9 +1892,13 @@ export function extractTenantSectionContext(
       seo?.target_keywords,
     ]) || null;
 
-  const claims247 =
-    isRoundTheClockHoursOrClaim(operatingHours) ||
-    isRoundTheClockHoursOrClaim(tenantClaimText);
+  // Authoritative entered hours decide the 24/7 gate whenever present: if an
+  // authoritative hours source states ordinary business hours (not 24/7),
+  // claims247 is false even if nested legacy hours or secondary text disagree.
+  // Only fall back to tenantClaimText when no authoritative hours exist.
+  const claims247 = operatingHours
+    ? isRoundTheClockHoursOrClaim(operatingHours)
+    : isRoundTheClockHoursOrClaim(tenantClaimText);
   const claimsSameDay =
     isSameDayClaim(operatingHours) || isSameDayClaim(tenantClaimText);
 
@@ -2003,28 +2062,39 @@ export function applyTenantContextToSections(
   sections: SectionConfig[],
   tenantContext?: TenantSectionContext,
 ): SectionConfig[] {
-  const enteredHours = cleanOptionalText(tenantContext?.operatingHours);
+  const enteredHours = cleanAuthoritativeHours(tenantContext?.operatingHours);
   const enteredServiceArea = cleanOptionalText(tenantContext?.serviceArea);
   const targetLocation = cleanOptionalText(tenantContext?.targetLocation);
 
-  // Also honor explicit non-legacy hours stored on bento-emergency (e.g.
-  // updated by the owner in the Portal Edit tab).
+  // Only consult non-legacy hours stored on bento-emergency when no higher-
+  // precedence entered/top-level operatingHours were provided on tenantContext.
   let bentoStoredHours: string | null = null;
   for (const section of sections) {
     if (section.section !== "bento-emergency") continue;
-    const rawHours = cleanOptionalText(section.config?.operatingHours);
-    if (rawHours && !LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(rawHours)) {
+    const rawHours = cleanAuthoritativeHours(section.config?.operatingHours);
+    if (rawHours) {
       bentoStoredHours = rawHours;
       break;
     }
   }
 
   const effectiveHours = enteredHours ?? bentoStoredHours;
-  const allow247 =
-    typeof tenantContext?.claims247 === "boolean"
-      ? tenantContext.claims247 || isRoundTheClockHoursOrClaim(bentoStoredHours)
-      : isRoundTheClockHoursOrClaim(effectiveHours) ||
-        isRoundTheClockHoursOrClaim(tenantContext?.tenantClaimText);
+  // Precedence for the 24/7 gate:
+  //   1. Authoritative entered/top-level hours (`enteredHours`): when present,
+  //      they win over nested `bentoStoredHours` and secondary claim text.
+  //   2. Non-legacy `bentoStoredHours` fallback (only when `enteredHours` is absent).
+  //   3. Explicit `tenantContext.claims247` / `tenantContext.tenantClaimText`
+  //      (only when no authoritative hours source exists).
+  const allow247 = enteredHours
+    ? isRoundTheClockHoursOrClaim(enteredHours) &&
+      (typeof tenantContext?.claims247 === "boolean"
+        ? tenantContext.claims247
+        : true)
+    : bentoStoredHours
+      ? isRoundTheClockHoursOrClaim(bentoStoredHours)
+      : typeof tenantContext?.claims247 === "boolean"
+        ? tenantContext.claims247
+        : isRoundTheClockHoursOrClaim(tenantContext?.tenantClaimText);
   const allowSameDay =
     typeof tenantContext?.claimsSameDay === "boolean"
       ? tenantContext.claimsSameDay
