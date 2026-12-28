@@ -28,7 +28,11 @@ import {
 import type { BrandConfigLike } from "@/lib/waas/client-edit/editable-fields";
 import { getContentPack } from "@/lib/waas/content-packs";
 import { TRADE_SERVICES } from "@/lib/waas/trade-services";
-import { resolveBentoBrands } from "@/components/waas/sections/BentoEmergencySection";
+import {
+  resolveBentoBrands,
+  resolveBentoOperatingHours,
+  resolveBentoServiceArea,
+} from "@/components/waas/sections/BentoEmergencySection";
 import { resolveServiceGridItems } from "@/components/waas/sections/ServiceGrid";
 import type {
   AnswerFirstAEOSectionContent,
@@ -800,6 +804,41 @@ test("PR #381 (5079402884): deterministic rebuild carries forward stored bento-e
       assert.deepEqual(bento.config.brands, ["Rheem", "Navien"]);
       assert.equal(bento.config.responseMinutes, 30);
       assert.equal(bento.config.dispatchFee, 65);
+      // Authoritative tenant-entered operatingHours and serviceArea win over
+      // older stored section values (PR #381 R3 / 5079842383).
+      assert.equal(
+        bento.config.operatingHours,
+        "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+      );
+      assert.equal(
+        bento.config.serviceArea,
+        "Gurnee and surrounding Lake County",
+      );
+    }
+
+    // When the tenant has NO authoritative entered operatingHours or
+    // serviceArea, stored section operatingHours and serviceArea carry forward
+    // untouched across deterministic rebuilds.
+    const blankHoursAndAreaTenant = makeFinalCheckPlumber({
+      operatingHours: null,
+    });
+    delete (
+      blankHoursAndAreaTenant.brand_config as unknown as Record<string, unknown>
+    ).service_area;
+    const carriedBlankVariants = await generateSiteVariants(
+      blankHoursAndAreaTenant,
+      undefined,
+      "emergency",
+      existingSections,
+    );
+    for (const variant of carriedBlankVariants) {
+      const bento = variant.sections.find(
+        (s) => s.section === "bento-emergency",
+      );
+      assert.ok(bento, "bento-emergency section should exist");
+      assert.deepEqual(bento.config.brands, ["Rheem", "Navien"]);
+      assert.equal(bento.config.responseMinutes, 30);
+      assert.equal(bento.config.dispatchFee, 65);
       assert.equal(bento.config.operatingHours, "Mon-Sat 7AM-6PM");
       assert.equal(bento.config.serviceArea, "Lake County & Kenosha");
     }
@@ -1131,6 +1170,40 @@ test("PR #381 (5079499965): AI stripping scopes to pack defaults while preservin
       storedCustom,
     );
     for (const v of preservedCustom) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.deepEqual(bento?.config.brands, ["Rheem", "Navien"]);
+      assert.equal(bento?.config.responseMinutes, 30);
+      assert.equal(bento?.config.dispatchFee, 65);
+      // Authoritative tenant-entered operatingHours and serviceArea win over
+      // older stored section values (PR #381 R3 / 5079842383).
+      assert.equal(
+        bento?.config.operatingHours,
+        "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+      );
+      assert.equal(
+        bento?.config.serviceArea,
+        "Gurnee and surrounding Lake County",
+      );
+    }
+
+    // When the tenant has no authoritative entered hours/serviceArea, stored
+    // custom operatingHours and serviceArea also stay preserved over AI output.
+    const noEnteredHoursAreaTenant = makeFinalCheckPlumber({
+      operatingHours: null,
+    });
+    delete (
+      noEnteredHoursAreaTenant.brand_config as unknown as Record<
+        string,
+        unknown
+      >
+    ).service_area;
+    const preservedCustomNoEntered = await generateSiteVariants(
+      noEnteredHoursAreaTenant,
+      undefined,
+      "emergency",
+      storedCustom,
+    );
+    for (const v of preservedCustomNoEntered) {
       const bento = v.sections.find((s) => s.section === "bento-emergency");
       assert.deepEqual(bento?.config.brands, ["Rheem", "Navien"]);
       assert.equal(bento?.config.responseMinutes, 30);
@@ -1617,4 +1690,159 @@ test("PR #381 R2 (5079748093): SEO keyword '24/7 plumber' alone does NOT unlock 
   );
   assert.equal(explicitClaimCtx.claims247, true);
   assert.equal(tenantClaims247(explicitClaimCtx), true);
+});
+
+// ---------------------------------------------------------------------------
+// PR #381 Copilot Review Fix Round 3 (5079842383)
+// ---------------------------------------------------------------------------
+
+test("PR #381 R3 (5079842383): authoritative entered hours and serviceArea override stored non-legacy bento values; stored values stay untouched when none entered", () => {
+  const storedSectionsWithStaleValues: SectionConfig[] = [
+    {
+      section: "bento-emergency",
+      enabled: true,
+      order: 1,
+      config: {
+        operatingHours: "Open 24 hours",
+        serviceArea: "Old Snapshotted Metro Area",
+        brands: ["Rheem"],
+      },
+    },
+    {
+      section: "hero",
+      enabled: true,
+      order: 2,
+      config: { variant: "emergency" },
+      content: {
+        headline: "24/7 Plumbing — Gurnee, IL",
+        primaryCtaLabel: "Book Now — Available 24/7",
+      },
+    },
+    {
+      section: "trust",
+      enabled: true,
+      order: 3,
+      config: { variant: "full-width", urgencyBadge: true },
+    },
+  ];
+
+  // 1. Stored "Open 24 hours" + authoritative entered "Mon-Fri 8AM-5PM" ->
+  //    entered hours WIN on the resolved section and rendered bento helper,
+  //    and authoritative entered serviceArea overrides stale stored serviceArea.
+  const enteredTenant = makeFinalCheckPlumber({
+    operatingHours: "Mon-Fri 8AM-5PM",
+  });
+  const enteredCtx = extractTenantSectionContext(enteredTenant);
+  assert.equal(enteredCtx.operatingHours, "Mon-Fri 8AM-5PM");
+  assert.equal(enteredCtx.serviceArea, "Gurnee and surrounding Lake County");
+
+  const applied = applyTenantContextToSections(
+    storedSectionsWithStaleValues,
+    enteredCtx,
+  );
+  const appliedBento = applied.find((s) => s.section === "bento-emergency");
+  assert.ok(appliedBento, "bento-emergency section should exist");
+  assert.equal(appliedBento.config.operatingHours, "Mon-Fri 8AM-5PM");
+  assert.equal(
+    appliedBento.config.serviceArea,
+    "Gurnee and surrounding Lake County",
+  );
+  assert.deepEqual(appliedBento.config.brands, ["Rheem"]);
+  assert.equal(
+    resolveBentoOperatingHours(
+      enteredTenant as unknown as ResolvedTenant,
+      appliedBento.config,
+    ),
+    "Mon-Fri 8AM-5PM",
+  );
+  assert.equal(
+    resolveBentoServiceArea(
+      enteredTenant as unknown as ResolvedTenant,
+      appliedBento.config,
+    ),
+    "Gurnee and surrounding Lake County",
+  );
+  assert.equal(
+    heroContent(applied.find((s) => s.section === "hero"))?.headline,
+    "Plumbing — Gurnee, IL",
+  );
+  assert.equal(
+    applied.find((s) => s.section === "trust")?.config.urgencyBadge,
+    false,
+  );
+
+  // Also verify through resolveSections (live site / preview path)
+  const resolved = resolveSections(
+    getTemplate("emergency").default_layout_json,
+    storedSectionsWithStaleValues,
+    enteredCtx,
+  );
+  const resolvedBento = resolved.find((s) => s.section === "bento-emergency");
+  assert.equal(resolvedBento?.config.operatingHours, "Mon-Fri 8AM-5PM");
+  assert.equal(
+    resolvedBento?.config.serviceArea,
+    "Gurnee and surrounding Lake County",
+  );
+
+  // 2. Stored non-legacy value + NO entered hours/serviceArea -> stored values
+  //    remain untouched (even when targetLocation is present).
+  const noEnteredTenant = makeFinalCheckPlumber({ operatingHours: null });
+  delete (noEnteredTenant.brand_config as unknown as Record<string, unknown>)
+    .service_area;
+  const noEnteredCtx = extractTenantSectionContext(noEnteredTenant);
+  assert.equal(noEnteredCtx.operatingHours, null);
+  assert.equal(noEnteredCtx.serviceArea, null);
+  assert.equal(noEnteredCtx.targetLocation, "Gurnee, IL");
+
+  const untouched = applyTenantContextToSections(
+    storedSectionsWithStaleValues,
+    noEnteredCtx,
+  );
+  const untouchedBento = untouched.find((s) => s.section === "bento-emergency");
+  assert.equal(untouchedBento?.config.operatingHours, "Open 24 hours");
+  assert.equal(
+    untouchedBento?.config.serviceArea,
+    "Old Snapshotted Metro Area",
+  );
+
+  // 3. Missing stored hours/serviceArea + NO entered hours/serviceArea/location
+  //    -> stays undefined (no fabrication).
+  const emptyBentoSections: SectionConfig[] = [
+    {
+      section: "bento-emergency",
+      enabled: true,
+      order: 1,
+      config: {},
+    },
+  ];
+  const noContextApplied = applyTenantContextToSections(emptyBentoSections, {
+    operatingHours: null,
+    serviceArea: null,
+    targetLocation: null,
+  });
+  const noContextBento = noContextApplied.find(
+    (s) => s.section === "bento-emergency",
+  );
+  assert.equal(noContextBento?.config.operatingHours, undefined);
+  assert.equal(noContextBento?.config.serviceArea, undefined);
+
+  // 4. Legacy stored serviceArea + NO entered serviceArea + targetLocation ->
+  //    still fills from targetLocation ("Serving Gurnee, IL").
+  const legacyAreaSections: SectionConfig[] = [
+    {
+      section: "bento-emergency",
+      enabled: true,
+      order: 1,
+      config: { serviceArea: "Serving your local area" },
+    },
+  ];
+  const legacyAreaApplied = applyTenantContextToSections(
+    legacyAreaSections,
+    noEnteredCtx,
+  );
+  assert.equal(
+    legacyAreaApplied.find((s) => s.section === "bento-emergency")?.config
+      .serviceArea,
+    "Serving Gurnee, IL",
+  );
 });
