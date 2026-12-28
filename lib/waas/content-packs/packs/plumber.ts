@@ -8,7 +8,7 @@ const plumber: IndustryContentPack = {
     {
       title: "Emergency Leak Repair",
       description:
-        "Rapid response to burst pipes, active leaks, and water damage — day or night.",
+        "Prompt help for burst pipes, active leaks, and water-line issues — call for current availability.",
       icon: "🚨",
     },
     {
@@ -20,7 +20,7 @@ const plumber: IndustryContentPack = {
     {
       title: "Water Heater Installation & Repair",
       description:
-        "Same-day water heater replacement, tank and tankless systems, all brands.",
+        "Water heater repair and replacement for tank and tankless systems.",
       icon: "🔥",
     },
     {
@@ -57,53 +57,53 @@ const plumber: IndustryContentPack = {
 
   defaultFaqs: [
     {
-      question: "How quickly can you respond to a plumbing emergency?",
+      question: "How quickly can you respond to an urgent plumbing issue?",
       answer:
-        "We offer same-day and 24/7 emergency response. Call us and we'll confirm the earliest available arrival window for your location.",
+        "Call us directly for current availability. We'll let you know our earliest available appointment window for your location.",
     },
     {
-      question: "Are your plumbers licensed and insured?",
+      question: "What should I expect during a plumbing service visit?",
       answer:
-        "Yes — all our plumbers are fully licensed, bonded, and carry liability insurance for your protection.",
+        "We inspect the issue, explain the cause and your repair options clearly, and review pricing with you before any work begins.",
     },
     {
       question: "How much does a drain cleaning service cost?",
       answer:
-        "Pricing depends on the blockage and access point. We provide a clear quote before any work begins — no hidden fees.",
+        "Pricing depends on the blockage, line length, and access point. We review the scope and cost with you before any work begins.",
     },
     {
-      question: "Can you replace my water heater the same day?",
+      question: "Do you repair and replace both tank and tankless water heaters?",
       answer:
-        "In most cases, yes. We carry common tank and tankless units on our trucks for same-day replacement.",
+        "Yes — we service and replace standard tank and tankless water heaters. Call us for current availability and unit options for your home.",
     },
     {
-      question: "Do you offer a warranty on plumbing repairs?",
+      question: "What areas do you serve for plumbing repairs and installations?",
       answer:
-        "All our repairs and installations come with a workmanship warranty. Parts carry manufacturer warranties.",
+        "We serve local residential and commercial customers across our service area. Call us with your address to confirm scheduling and current availability.",
     },
   ],
 
   heroCopyPatterns: {
     emergency: {
-      eyebrow: "24/7 Emergency Plumber",
-      headline: "Fast Plumbing Fixes — Day or Night",
+      eyebrow: "Urgent Plumbing Help",
+      headline: "Prompt Plumbing Repairs When You Need Them",
       subheadline:
-        "Burst pipes, blocked drains, no hot water — we respond fast and fix it right the first time.",
-      ctaLabel: "Call Now — We're Available 24/7",
+        "Burst pipes, blocked drains, or no hot water — call for current availability and direct dispatch.",
+      ctaLabel: "Call Now for Availability",
     },
     standard: {
-      eyebrow: "Licensed Local Plumber",
+      eyebrow: "Local Plumbing Services",
       headline: "Reliable Plumbing You Can Count On",
       subheadline:
-        "From small repairs to full installations, we deliver quality plumbing work with upfront pricing.",
-      ctaLabel: "Book a Free Estimate",
+        "From small repairs to full installations, we deliver quality plumbing work with clear pricing.",
+      ctaLabel: "Request Service",
     },
     conversion: {
-      eyebrow: "Plumbing Services — Upfront Pricing",
+      eyebrow: "Local Plumbing Services",
       headline: "Quality Plumbing, No Surprises",
       subheadline:
-        "Transparent quotes, licensed technicians, and guaranteed workmanship on every job.",
-      ctaLabel: "Get a Free Quote",
+        "Clear scope, straightforward pricing, and dependable plumbing service for your home or business.",
+      ctaLabel: "Request a Quote",
     },
     consultative: {
       eyebrow: "Expert Plumbing Advice & Service",
@@ -132,7 +132,7 @@ const plumber: IndustryContentPack = {
     headTerms: ["plumber", "plumbing services", "plumbing company"],
     midTail: [
       "emergency plumber",
-      "licensed plumber",
+      "residential plumber",
       "local plumbing services",
       "drain cleaning service",
       "water heater repair",
@@ -140,8 +140,8 @@ const plumber: IndustryContentPack = {
     ],
     longTail: [
       "burst pipe repair near me",
-      "same day water heater replacement",
-      "24 hour plumber emergency",
+      "water heater replacement near me",
+      "urgent plumbing repair near me",
       "blocked drain plumber cost",
       "best plumber in area",
     ],
@@ -155,10 +155,10 @@ const plumber: IndustryContentPack = {
   },
 
   trustSignals: [
-    "Licensed & Fully Insured",
-    "24/7 Emergency Response",
-    "Upfront Pricing",
-    "Satisfaction Guaranteed",
+    "Local Plumbing Team",
+    "Clear Scope & Pricing",
+    "Residential & Commercial Service",
+    "Call for Current Availability",
   ],
 
   defaultBrands: ["Kohler", "Moen", "Delta", "Bradford White"],
