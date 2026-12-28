@@ -19,8 +19,9 @@ import { useRouter } from "next/navigation";
 import type { ClientEditPermissions } from "@/lib/waas/client-edit/edit-session";
 import type { TenantPortalData } from "@/lib/waas/actions/client-edit";
 import type { EditableField } from "@/lib/waas/client-edit/editable-fields";
-import type { WaasFunnelStage } from "@/lib/waas/types";
+import type { WaasFunnelStage, WaasPackageTier } from "@/lib/waas/types";
 import type { TenantBillingStatus } from "@/lib/waas/actions/billing";
+import { WAAS_PLAN_DISPLAY } from "@/lib/waas/billing-config";
 import type { TenantAuditHistoryItem } from "@/lib/waas/actions/client-edit";
 import { PortalHome, PendingReviewCard } from "./portal-home";
 import { isStarterBuildReady } from "./status-strip";
@@ -137,6 +138,24 @@ export function PortalShell({
     },
     [router, session.reviewToken],
   );
+
+  const resolvedBillingStatus: TenantBillingStatus | null =
+    billingStatus ??
+    (portalData?.billingStatus
+      ? {
+          packageTier: portalData.billingStatus.packageTier as WaasPackageTier,
+          planInterval: portalData.billingStatus.planInterval,
+          stripeCustomerId: null,
+          stripeSubscriptionId: null,
+          hasActiveSubscription:
+            portalData.billingStatus.hasActiveSubscription,
+          launchPayment: null,
+          planDisplay:
+            WAAS_PLAN_DISPLAY[
+              portalData.billingStatus.packageTier as WaasPackageTier
+            ],
+        }
+      : null);
 
   return (
     <div
@@ -371,7 +390,7 @@ export function PortalShell({
             <BillingTab
               tenantId={session.tenantId}
               reviewToken={session.reviewToken}
-              billingStatus={billingStatus ?? null}
+              billingStatus={resolvedBillingStatus}
               checkoutSuccess={checkoutSuccess}
               funnelStage={launchState?.funnelStage ?? portalData?.siteStatus.funnelStage ?? null}
               launchHeld={launchState?.held ?? portalData?.siteStatus.launchHeld ?? false}
