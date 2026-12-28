@@ -23,6 +23,8 @@ import type { WaasFunnelStage } from "@/lib/waas/types";
 import type { TenantBillingStatus } from "@/lib/waas/actions/billing";
 import type { TenantAuditHistoryItem } from "@/lib/waas/actions/client-edit";
 import { PortalHome, PendingReviewCard } from "./portal-home";
+import { isStarterBuildReady } from "./status-strip";
+import { buildClientPreviewUrl } from "@/lib/waas/templates/preview-url";
 import { isAwaitingBuild, isEditorTab } from "@/lib/waas/portal-state";
 import { EditorShell } from "./editor-shell";
 import { BillingTab } from "./billing-tab";
@@ -105,10 +107,12 @@ export function PortalShell({
   editorProps,
 }: PortalShellProps) {
   const router = useRouter();
-  const awaitingBuild = isAwaitingBuild(session);
+  const buildReady = isStarterBuildReady(portalData?.siteStatus);
+  const awaitingBuild = isAwaitingBuild(session) && !buildReady;
   const visibleTabs = awaitingBuild
     ? TABS.filter((t) => !isEditorTab(t.id))
     : TABS;
+  const previewUrl = buildClientPreviewUrl(session.reviewToken);
 
   // Track whether the history panel is open in editor mode
   const [historyOpenOnMount, setHistoryOpenOnMount] = useState(
@@ -155,11 +159,11 @@ export function PortalShell({
                 Deploying
               </span>
             )}
-            {/* Build-in-progress badge — shown when tenant is onboarding and no approval yet */}
+            {/* Build-in-progress badge — shown only before starter build completes */}
             {!session.approvalLocked &&
               !session.approvalAt &&
               portalData?.siteStatus &&
-              !portalData.siteStatus.initialBuildCompletedAt && (
+              !buildReady && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 border border-sky-200 px-2 py-0.5 text-[10px] font-medium text-sky-700">
                   <svg
                     className="h-2.5 w-2.5 text-sky-500 animate-spin"
@@ -187,8 +191,8 @@ export function PortalShell({
             {/* AI Enhancing badge — Tier 1 done, Tier 2 in progress */}
             {!session.approvalLocked &&
               !session.approvalAt &&
-              portalData?.siteStatus?.initialBuildCompletedAt &&
-              portalData.siteStatus.aiEnhancementStatus === "in_progress" && (
+              buildReady &&
+              portalData?.siteStatus?.aiEnhancementStatus === "in_progress" && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 border border-violet-200 px-2 py-0.5 text-[10px] font-medium text-violet-600">
                   <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse" />
                   AI Enhancing
@@ -220,18 +224,31 @@ export function PortalShell({
                 </span>
               )}
           </div>
-          {/* Logout: the route only accepts POST, so this is a form submit
-              (same pattern as the dashboard and audit logout buttons). */}
-          <form action="/api/auth/logout" method="post">
-            <button
-              type="submit"
-              data-testid="logout"
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded transition-colors whitespace-nowrap"
-              title="Exit the portal"
-            >
-              Exit
-            </button>
-          </form>
+          <div className="flex items-center gap-2 shrink-0">
+            {!awaitingBuild && (
+              <a
+                href={previewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="portal-header-preview-link"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap"
+              >
+                Preview Site ↗
+              </a>
+            )}
+            {/* Logout: the route only accepts POST, so this is a form submit
+                (same pattern as the dashboard and audit logout buttons). */}
+            <form action="/api/auth/logout" method="post">
+              <button
+                type="submit"
+                data-testid="logout"
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded transition-colors whitespace-nowrap"
+                title="Exit the portal"
+              >
+                Exit
+              </button>
+            </form>
+          </div>
         </div>
 
         {/* Tab nav row */}
