@@ -19,6 +19,11 @@ import {
   SECTION_ID_PATTERN,
   isValidSectionId,
 } from "@/lib/waas/sections/section-ids";
+import { getContentPack } from "@/lib/waas/content-packs";
+import {
+  LEGACY_BENTO_OPERATING_HOURS_DEFAULTS,
+  LEGACY_BENTO_SERVICE_AREA_DEFAULTS,
+} from "@/lib/waas/templates/registry";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -82,6 +87,18 @@ export interface BrandConfigLike {
   tagline?: string | null;
   logo_url?: string | null;
   hero_image_url?: string | null; // Phase 7.2
+  operating_hours?: string | null;
+  business_hours?: string | null;
+  hours?: string | null;
+  service_area?: string | null;
+  intake_profile?: {
+    operating_hours?: string | null;
+    business_hours?: string | null;
+    hours?: string | null;
+  };
+  seo?: {
+    service_area?: string | null;
+  };
   fonts?: {
     heading?: string | null;
     body?: string | null;
@@ -100,6 +117,10 @@ export interface BrandConfigLike {
     city?: string | null;
     state?: string | null;
     zip?: string | null;
+    hours?: string | null;
+    business_hours?: string | null;
+    operating_hours?: string | null;
+    service_area?: string | null;
   };
   social?: {
     facebook?: string | null;
@@ -310,19 +331,21 @@ const SECTION_CONFIG_FIELDS: Partial<Record<SectionId, ConfigFieldDef[]>> = {
       key: "responseMinutes",
       label: "Response Window (minutes)",
       kind: "number",
-      defaultValue: "45",
+      defaultValue: "",
       min: 1,
       max: 999,
-      helpText: "Estimated dispatch response time shown to visitors.",
+      helpText:
+        "Optional. Estimated dispatch response time in minutes. Leave blank to show 'Call for current availability'.",
     },
     {
       key: "dispatchFee",
       label: "Dispatch Fee ($)",
       kind: "number",
-      defaultValue: "89",
+      defaultValue: "",
       min: 0,
       max: 9999,
-      helpText: "Flat dispatch/trip fee shown in the emergency toggle.",
+      helpText:
+        "Optional. Flat dispatch/trip fee ($). Leave blank to show 'Upfront pricing — call for details'.",
     },
     {
       key: "visualDirection",
@@ -350,20 +373,25 @@ const SECTION_CONFIG_FIELDS: Partial<Record<SectionId, ConfigFieldDef[]>> = {
       key: "operatingHours",
       label: "Operating Hours",
       kind: "text",
-      defaultValue: "24/7 Priority Support",
+      defaultValue: "",
+      helpText:
+        "Your operating hours (e.g. Mon-Fri 8AM-6PM, Sat 9AM-2PM). Leave blank to show 'Call for current availability'.",
     },
     {
       key: "serviceArea",
       label: "Service Area",
       kind: "text",
-      defaultValue: "Serving your local area",
+      defaultValue: "",
+      helpText:
+        "Cities, counties, or neighborhoods you serve. Leave blank to fall back to your business location.",
     },
     {
       key: "brands",
       label: "Brands Serviced",
       kind: "string_list",
-      defaultValue: "Carrier, Trane, Rheem, Lennox",
-      helpText: "Comma-separated list of brand names shown as trust chips.",
+      defaultValue: "",
+      helpText:
+        "Optional. Comma-separated list of brand names shown as trust chips. Leave blank to hide.",
     },
   ],
   // B5: the lead form inside the booking section. Stored in config so these
@@ -650,6 +678,74 @@ function fieldsForReviews(
 }
 
 // ---------------------------------------------------------------------------
+// Trade- and tenant-aware defaults for Bento Emergency config fields.
+// Never fabricates responseMinutes, dispatchFee, or cross-trade brands.
+// ---------------------------------------------------------------------------
+
+export interface BentoConfigDefaultsContext {
+  primaryTrade?: string | null;
+  operatingHours?: string | null;
+  serviceArea?: string | null;
+  targetLocation?: string | null;
+  brandConfig?: BrandConfigLike;
+}
+
+function firstNonEmptyString(
+  ...candidates: Array<string | null | undefined>
+): string {
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return "";
+}
+
+function formatBrandCityState(brand?: BrandConfigLike): string {
+  const city = brand?.contact?.city?.trim() ?? "";
+  const state = brand?.contact?.state?.trim() ?? "";
+  if (city && state) return `${city}, ${state}`;
+  return city || state;
+}
+
+export function getBentoConfigDefaults(
+  context?: BentoConfigDefaultsContext,
+): Record<string, string> {
+  const trade = context?.primaryTrade?.trim();
+  const packBrands = trade ? (getContentPack(trade)?.defaultBrands ?? []) : [];
+
+  const brand = context?.brandConfig;
+  const operatingHours = firstNonEmptyString(
+    context?.operatingHours,
+    brand?.operating_hours,
+    brand?.business_hours,
+    brand?.hours,
+    brand?.contact?.operating_hours,
+    brand?.contact?.business_hours,
+    brand?.contact?.hours,
+    brand?.intake_profile?.operating_hours,
+    brand?.intake_profile?.business_hours,
+    brand?.intake_profile?.hours,
+  );
+  const serviceArea = firstNonEmptyString(
+    context?.serviceArea,
+    brand?.service_area,
+    brand?.seo?.service_area,
+    brand?.contact?.service_area,
+    context?.targetLocation,
+    formatBrandCityState(brand),
+  );
+
+  return {
+    responseMinutes: "",
+    dispatchFee: "",
+    operatingHours,
+    serviceArea,
+    brands: packBrands.join(", "),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Build editable fields for a single section
 // ---------------------------------------------------------------------------
 
@@ -664,6 +760,7 @@ function fieldsForSection(
   section: SectionConfig,
   index: number,
   position: number,
+  bentoDefaults?: Record<string, string>,
 ): EditableField[] {
   const out: EditableField[] = [];
   const order = index; // array index; reported as `sectionOrder`
@@ -717,12 +814,35 @@ function fieldsForSection(
   const config = (section.config ?? {}) as Record<string, unknown>;
   for (const def of configDefs) {
     const current = config[def.key];
-    const value =
-      current === undefined || current === null
-        ? def.defaultValue
-        : Array.isArray(current)
-          ? current.join(", ")
-          : String(current);
+    const resolvedDefault =
+      sid === "bento-emergency" && bentoDefaults && def.key in bentoDefaults
+        ? bentoDefaults[def.key]
+        : def.defaultValue;
+
+    let value: string;
+    if (current === undefined || current === null) {
+      value = resolvedDefault;
+    } else if (Array.isArray(current)) {
+      value = current.join(", ");
+    } else {
+      const asString = String(current);
+      const trimmed = asString.trim();
+      if (
+        sid === "bento-emergency" &&
+        def.key === "operatingHours" &&
+        (trimmed === "" || LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(trimmed))
+      ) {
+        value = resolvedDefault;
+      } else if (
+        sid === "bento-emergency" &&
+        def.key === "serviceArea" &&
+        (trimmed === "" || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(trimmed))
+      ) {
+        value = resolvedDefault;
+      } else {
+        value = asString;
+      }
+    }
     out.push({
       id: `sec-${keyRef}-config-${def.key}`,
       path: `sections[${pathRef}].config.${def.key}`,
@@ -984,12 +1104,23 @@ function fieldsForBrandConfig(brand: BrandConfigLike): EditableField[] {
 export interface BuildEditableFieldsInput {
   sections: SectionConfig[];
   brandConfig: BrandConfigLike;
+  primaryTrade?: string | null;
+  operatingHours?: string | null;
+  serviceArea?: string | null;
+  targetLocation?: string | null;
 }
 
 export function buildEditableFields(
   input: BuildEditableFieldsInput,
 ): EditableField[] {
   const out: EditableField[] = [];
+  const bentoDefaults = getBentoConfigDefaults({
+    primaryTrade: input.primaryTrade,
+    operatingHours: input.operatingHours,
+    serviceArea: input.serviceArea,
+    targetLocation: input.targetLocation,
+    brandConfig: input.brandConfig,
+  });
 
   // ---- Section visibility toggles (first group — always at the top) ----
   // Keep each section's index in the stored array: edit paths address that
@@ -1031,7 +1162,7 @@ export function buildEditableFields(
   // ---- Per-section editable fields (only for enabled sections) ----
   allSections.forEach(({ section, index }, position) => {
     if (section.enabled === false) return;
-    out.push(...fieldsForSection(section, index, position));
+    out.push(...fieldsForSection(section, index, position, bentoDefaults));
   });
 
   return out;
