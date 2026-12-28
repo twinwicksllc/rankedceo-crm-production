@@ -1,22 +1,31 @@
 "use client";
 
 // =============================================================================
-// Step 4: Integrations & Sales Hooks
+// Step 5: Integrations & Sales Hooks
 // Calendly URL, Financing toggle, USP textarea
 // =============================================================================
 
 import React from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type { Step4FormData } from "../onboarding-flow";
+import { getTradePlaceholders } from "../trade-placeholders";
 
 interface Props {
   form: UseFormReturn<Step4FormData>;
+  primaryTrade?: string | null;
   onSubmit: (data: Step4FormData) => void;
   onBack: () => void;
   isLoading: boolean;
 }
 
-export function StepIntegrations({ form, onSubmit, onBack, isLoading }: Props) {
+export function StepIntegrations({
+  form,
+  primaryTrade,
+  onSubmit,
+  onBack,
+  isLoading,
+}: Props) {
+  const placeholders = getTradePlaceholders(primaryTrade);
   const {
     register,
     handleSubmit,
@@ -40,7 +49,7 @@ export function StepIntegrations({ form, onSubmit, onBack, isLoading }: Props) {
       <div className="mb-8">
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/20 mb-4">
           <span className="text-blue-400 text-xs font-semibold uppercase tracking-wider">
-            Step 5 of 5
+            Step 5 of 5 · Integrations
           </span>
         </div>
         <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight">
@@ -169,7 +178,7 @@ export function StepIntegrations({ form, onSubmit, onBack, isLoading }: Props) {
             {...register("usp")}
             id="integrations-usp"
             rows={4}
-            placeholder="e.g. We're the only HVAC company in Chicago that offers same-day service with a 100% satisfaction guarantee. Our technicians are NATE-certified and we've never missed an appointment in 12 years."
+            placeholder={placeholders.usp}
             className={`w-full px-4 py-3 rounded-xl bg-slate-100 dark:bg-white/5 border ${
               errors.usp
                 ? "border-red-500/50 focus:border-red-500"
@@ -267,7 +276,7 @@ export function StepIntegrations({ form, onSubmit, onBack, isLoading }: Props) {
               {...register("service_area")}
               id="integrations-service-area"
               type="text"
-              placeholder="Chicago, Evanston, Oak Park"
+              placeholder={placeholders.serviceArea}
               className="w-full h-12 px-4 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-300 dark:border-white/10 focus:border-blue-500/60 text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-white/25 text-sm outline-none focus:ring-2 focus:ring-blue-500/20 transition-all"
             />
           </div>
@@ -375,7 +384,7 @@ export function StepIntegrations({ form, onSubmit, onBack, isLoading }: Props) {
             {...register("target_keywords")}
             id="integrations-target-keywords"
             type="text"
-            placeholder="emergency plumber chicago, sewer repair, water heater replacement"
+            placeholder={placeholders.targetKeywords}
             className="w-full h-12 px-4 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-300 dark:border-white/10 focus:border-blue-500/60 text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-white/25 text-sm outline-none focus:ring-2 focus:ring-blue-500/20 transition-all"
           />
         </div>
