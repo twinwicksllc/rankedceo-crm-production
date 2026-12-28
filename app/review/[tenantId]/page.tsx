@@ -40,6 +40,7 @@ export default async function ReviewPage({
       businessName={session.businessName}
       reviewToken={session.reviewToken}
       initialSelectedTemplate={session.selectedTemplateSlug}
+      initialSelectedVariantIndex={session.selectedVariantIndex}
       initialFeedback={session.feedback}
       initialMix={session.mix}
       versions={session.versions}
