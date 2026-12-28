@@ -47,7 +47,8 @@ export interface DeployReadinessReport {
 // Required columns on configRow: meta_title, meta_description, og_image_url,
 // custom_css, active_sections_json, template_id, client_selected_template_slug,
 // client_selected_at, client_feedback_submitted_at, client_mix_submitted_at,
-// site_templates(slug, default_layout_json).
+// site_templates(slug) — default_layout_json is optional (absent on the
+// consolidated schema per migration 008; registry fallback covers it).
 // ---------------------------------------------------------------------------
 export function computeDeployReadiness(
   tenantRow: Record<string, unknown>,
@@ -90,9 +91,7 @@ export function computeDeployReadiness(
   const enabledSections = resolvedSections
     .filter((s) => s.enabled)
     .map((s) => s.section);
-  const hasTemplateLinked =
-    Boolean(configRow.template_id) ||
-    (activeSections.length > 0 && Boolean(registryTemplate));
+  const hasTemplateLinked = Boolean(configRow.template_id);
   const metaTitle =
     typeof configRow.meta_title === "string"
       ? configRow.meta_title.trim()
