@@ -35,6 +35,7 @@ import {
   CompleteProfileCard,
   getMissingProfileFields,
 } from "./complete-profile-card";
+import { normalizeBrandConfigForProfileCheck } from "@/lib/waas/portal-state";
 import { PlanCard } from "./plan-card";
 import { StatusStrip, isStarterBuildReady } from "./status-strip";
 import { AuditScoreComparisonCard } from "./audit-score-card";
@@ -585,7 +586,9 @@ export function PortalHome({
     !buildDone && siteStatus.tenantStatus === "onboarding";
 
   // Get missing optional profile fields for the complete-profile card
-  const missingProfileFields = getMissingProfileFields(data.brandConfig ?? {});
+  const missingProfileFields = getMissingProfileFields({
+    brand_config: normalizeBrandConfigForProfileCheck(data.brandConfig ?? {}),
+  });
 
   const handleCopyUrl = async () => {
     if (!liveUrl) return;
