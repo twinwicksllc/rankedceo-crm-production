@@ -4,6 +4,9 @@ import Module from "node:module";
 
 type Row = Record<string, unknown>;
 let tenants: Row[] = [];
+// Set to fail only the launch-count (head) query, or the subscription query.
+let launchError: { message: string; code?: string } | null = null;
+let subscriptionError: { message: string } | null = null;
 
 // Minimal in-memory query builder covering the filters getWaasRevenueStats uses.
 function query() {
@@ -24,6 +27,8 @@ function query() {
     },
     order: () => q,
     then(resolve: (v: unknown) => unknown) {
+      const error = head ? launchError : subscriptionError;
+      if (error) return resolve({ data: null, count: null, error });
       return resolve({ data: head ? null : rows, count: rows.length, error: null });
     },
   };
@@ -83,4 +88,32 @@ test("launch count is all-time and independent of subscriptions", async () => {
   assert.equal(res.data?.activePaidCount, 2);
   assert.equal(res.data?.mrr, 78);
   assert.equal(res.data?.arr, 936);
+});
+
+// A real head request has no error body, so the message can arrive empty.
+for (const [name, error] of [
+  ["missing column", { code: "42703", message: "column tenants.launch_paid_at does not exist" }],
+  ["empty head-request error", { message: "" }],
+] as const) {
+  test(`failed launch count keeps subscription stats: ${name}`, async (t) => {
+    t.mock.method(console, "warn", () => {});
+    launchError = error;
+    t.after(() => (launchError = null));
+    tenants = [row("sub", sub)];
+    const res = await stats();
+    assert.equal(res.success, true);
+    assert.equal(res.data?.launchPaidCount, null);
+    assert.equal(res.data?.mrr, 39);
+    assert.equal(res.data?.arr, 468);
+    assert.equal(res.data?.activePaidCount, 1);
+    assert.equal(res.data?.recentSubscriptions.length, 1);
+  });
+}
+
+test("a failed subscription query still fails the stats", async (t) => {
+  subscriptionError = { message: "boom" };
+  t.after(() => (subscriptionError = null));
+  const res = await stats();
+  assert.equal(res.success, false);
+  assert.equal(res.error, "boom");
 });
