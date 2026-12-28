@@ -22,7 +22,11 @@ import type { AuditReportData, AuditSeoProvider } from "../../types";
 import { computeGapAnalysis } from "./gap-analysis";
 import { buildLeaderboard, computeKeywordPerformance } from "./leaderboard";
 import { crawlOnPage, type OnPageCrawlResult } from "./on-page-crawl";
-import { buildOpportunities } from "./findings";
+import {
+  buildOpportunities,
+  detectHomepageMetaDescriptionPresence,
+  isMissingMetaDescriptionFinding,
+} from "./findings";
 import { sanitizeIndustryKeywords } from "./keyword-guard";
 import {
   computeOverallScoreV2,
@@ -355,11 +359,15 @@ export async function runFullAudit(
   }
 
   const onPage = await onPagePromise;
+  const homepageHasMetaDescription = detectHomepageMetaDescriptionPresence(
+    onPage as Parameters<typeof detectHomepageMetaDescriptionPresence>[0],
+  );
   auditDebug("onpage:complete", {
     available: onPage !== null,
     pagesCrawled: onPage?.pagesCrawled ?? 0,
     findings: onPage?.findings.length ?? 0,
     score: onPage?.score ?? null,
+    homepageHasMetaDescription,
   });
 
   // A3: Google Business Profile / NAP / review analysis from the same shared
@@ -429,11 +437,17 @@ export async function runFullAudit(
     serpResultsReturned.length > 0 ? Math.max(...serpResultsReturned) : 0;
 
   // ── 3. Compute gap analysis ─────────────────────────────────────────────────────────────────
-  const gapAnalysis = computeGapAnalysis(
-    targetUrl,
-    rankReports,
-    competitorLocalityByDomain,
-  );
+  // Omit gap analysis when no competitors were provided or discovered so we
+  // never claim the site "is competitive for the searched keywords" without a
+  // competitor comparison.
+  const gapAnalysis =
+    competitorUrls.length > 0
+      ? computeGapAnalysis(
+          targetUrl,
+          rankReports,
+          competitorLocalityByDomain,
+        )
+      : null;
   const leaderboard = buildLeaderboard(
     targetUrl,
     competitorUrls,
@@ -462,11 +476,15 @@ export async function runFullAudit(
       rankReports.map((r) => r.targetResult.position),
       totalKeywords,
     ),
+    rankedKeywords:
+      rankReports.length > 0 && failedKeywordFetches === 0
+        ? keywordPerformance.measuredKeywords
+        : null,
     // Only meaningful when every keyword was measured and competitors exist.
     competitive:
       rankReports.length > 0 &&
       failedKeywordFetches === 0 &&
-      competitorUrls.length > 0
+      gapAnalysis !== null
         ? 100 - gapAnalysis.opportunityScore
         : null,
     localPack: localPack ? positionToPoints(localPack.target.position) : null,
@@ -511,6 +529,7 @@ export async function runFullAudit(
       on_page_findings: onPage?.findings.length ?? 0,
       on_page_score: onPage?.score ?? null,
       on_page_sitemap_found: onPage?.sitemapFound ?? false,
+      on_page_homepage_has_meta_description: homepageHasMetaDescription,
     } as Record<string, unknown>),
   };
 
@@ -641,7 +660,13 @@ export async function runFullAudit(
           description: o.title,
           url: targetUrl,
         })) ?? []),
-    ],
+    ].filter(
+      (issue) =>
+        !(
+          homepageHasMetaDescription === true &&
+          isMissingMetaDescriptionFinding(issue.type, issue.description)
+        ),
+    ),
     page_speed: pageSpeed
       ? {
           mobile: {
@@ -665,10 +690,11 @@ export async function runFullAudit(
     },
     // Ranked by impact, then effort (quick wins first); see findings.ts.
     opportunities: buildOpportunities({
-      missingKeywords: gapAnalysis.missingKeywords,
+      missingKeywords: gapAnalysis?.missingKeywords ?? [],
       speed: pageSpeed?.opportunities ?? [],
       gbp: gbpFindings,
       onPage: onPage?.findings ?? [],
+      homepageHasMetaDescription,
     }),
     ...(gbp ? { gbp } : {}),
     provider_meta: providerMeta,
@@ -684,7 +710,7 @@ export async function runFullAudit(
     // Extended data stored in report_data for the UI
     ...({
       leaderboard,
-      gap_analysis: gapAnalysis,
+      ...(gapAnalysis ? { gap_analysis: gapAnalysis } : {}),
       grade,
       page_speed_full: pageSpeed,
       keywords_used: keywords,
