@@ -93,6 +93,59 @@ const GENERIC_INDUSTRY_LABELS = new Set([
 const BROAD_HOME_UMBRELLA_PATTERN =
   /\b(home\s+services?|general\s+contract(?:or|ing)|property\s+maintenance|facility\s+maintenance|handyman|mechanical\s+contract(?:or|ing)|building\s+maintenance)\b/i;
 
+const INDUSTRY_LABEL_PATTERNS: Record<TradeBucket, RegExp[]> = {
+  hvac: [
+    /\bhvac\b/i,
+    /\bheating\b/i,
+    /\bcooling\b/i,
+    /\bair\s+conditioning\b/i,
+    /\bclimate\s+control\b/i,
+    /\bfurnace\b/i,
+    /\brefrigeration\b/i,
+  ],
+  plumbing: [
+    /\bplumb(?:er|ing)\b/i,
+    /\bdrain(?:s|\s+cleaning)?\b/i,
+    /\bsewer\b/i,
+    /\bwater\s+heater\b/i,
+  ],
+  roofing: [/\broof(?:er|ing)?\b/i, /\bgutter(?:s)?\b/i],
+  electrical: [
+    /\belectric(?:al|ian|s)?\b/i,
+    /\bwiring\b/i,
+    /\blighting\b/i,
+  ],
+  dental: [
+    /\bdent(?:al|ist|istry)\b/i,
+    /\borthodont(?:ics|ist|y)\b/i,
+    /\bendodont(?:ics|ist)\b/i,
+    /\bperiodont(?:ics|ist)\b/i,
+    /\boral\s+surgery\b/i,
+  ],
+  legal: [
+    /\blegal(?:\s+services?)?\b/i,
+    /\blaw(?:\s+(?:firm|office|practice|group|services?))?\b/i,
+    /\battorney(?:s)?\b/i,
+    /\blawyer(?:s)?\b/i,
+    /\blitigation\b/i,
+  ],
+  landscaping: [
+    /\blandscap(?:e|er|ing)\b/i,
+    /\blawn(?:\s+(?:care|service|maintenance))?\b/i,
+    /\btree(?:\s+(?:service|services|care|removal|trimming|pruning))?\b/i,
+    /\barborist\b/i,
+    /\bhardscap(?:e|ing)\b/i,
+    /\birrigation\b/i,
+    /\byard\s+(?:care|work|maintenance)\b/i,
+  ],
+  pest_control: [
+    /\bpest(?:\s+(?:control|management|services?))?\b/i,
+    /\bexterminat(?:or|ion)\b/i,
+    /\btermite\b/i,
+    /\bwildlife\s+(?:control|removal)\b/i,
+  ],
+};
+
 export function detectTradeBuckets(text: string): Set<TradeBucket> {
   const buckets = new Set<TradeBucket>();
   if (!text) return buckets;
@@ -100,6 +153,26 @@ export function detectTradeBuckets(text: string): Set<TradeBucket> {
     [TradeBucket, RegExp[]]
   >) {
     if (patterns.some((re) => re.test(text))) {
+      buckets.add(bucket);
+    }
+  }
+  return buckets;
+}
+
+/**
+ * Match industry labels and aliases (e.g. "Electrical", "Legal Services",
+ * "Dentistry", "Tree Service") to their trade bucket(s) before comparing
+ * against query-level keyword trade patterns.
+ */
+export function detectTradeBucketsFromIndustryLabel(
+  label: string,
+): Set<TradeBucket> {
+  const buckets = detectTradeBuckets(label);
+  if (!label) return buckets;
+  for (const [bucket, patterns] of Object.entries(
+    INDUSTRY_LABEL_PATTERNS,
+  ) as Array<[TradeBucket, RegExp[]]>) {
+    if (patterns.some((re) => re.test(label))) {
       buckets.add(bucket);
     }
   }
@@ -239,7 +312,7 @@ export function sanitizeIndustryKeywords(
   }
 
   const expectedTrades = expectedIndustry
-    ? detectTradeBuckets(expectedIndustry)
+    ? detectTradeBucketsFromIndustryLabel(expectedIndustry)
     : detectTradeBucketsFromDomain(input.targetUrl);
 
   // If neither an industry label nor a clear domain trade is known, we have no
