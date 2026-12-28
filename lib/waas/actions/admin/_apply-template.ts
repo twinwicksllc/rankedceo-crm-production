@@ -16,6 +16,15 @@ import { getAdminClient } from "./_shared";
 import type { ActionResult } from "./_shared";
 import { saveTenantSiteVersion } from "./_versioning";
 
+function safeRevalidatePath(path: string, type?: "layout" | "page"): void {
+  try {
+    revalidatePath(path, type);
+  } catch {
+    // Best-effort cache invalidation: outside a Next.js request/action context
+    // (e.g. unit tests or background jobs), Next.js throws missing-store errors.
+  }
+}
+
 export async function applyTemplateUnguarded(
   tenantId: string,
   templateSlug: string,
@@ -44,24 +53,43 @@ export async function applyTemplateUnguarded(
     if (!templateId) {
       // Schema-compatible lookup: `default_layout_json` is absent on the
       // consolidated schema (migration 008), so fall back to selecting `id`
-      // only when that column is unavailable.
-      let { data: template, error: tplError } = await supabase
-        .from("site_templates")
-        .select(defaultSections.length > 0 ? "id" : "id, default_layout_json")
-        .eq("slug", templateSlug)
-        .maybeSingle();
-      if (
-        tplError &&
-        /default_layout_json/i.test(tplError.message ?? "")
-      ) {
-        const retry = await supabase
+      // only when that column is unavailable. Two statically-typed `.select()`
+      // calls avoid postgrest-js ParserError on dynamic select strings.
+      type SiteTemplateLookupRow = {
+        id?: unknown;
+        default_layout_json?: unknown;
+      };
+      let template: SiteTemplateLookupRow | null = null;
+      let tplError: { message?: string } | null = null;
+
+      if (defaultSections.length > 0) {
+        const res = await supabase
           .from("site_templates")
           .select("id")
           .eq("slug", templateSlug)
           .maybeSingle();
-        template = retry.data;
-        tplError = retry.error;
+        template = res.data as unknown as SiteTemplateLookupRow | null;
+        tplError = res.error;
+      } else {
+        const res = await supabase
+          .from("site_templates")
+          .select("id, default_layout_json")
+          .eq("slug", templateSlug)
+          .maybeSingle();
+        template = res.data as unknown as SiteTemplateLookupRow | null;
+        tplError = res.error;
+
+        if (tplError && /default_layout_json/i.test(tplError.message ?? "")) {
+          const retry = await supabase
+            .from("site_templates")
+            .select("id")
+            .eq("slug", templateSlug)
+            .maybeSingle();
+          template = retry.data as unknown as SiteTemplateLookupRow | null;
+          tplError = retry.error;
+        }
       }
+
       if (!tplError && template && typeof template.id === "string") {
         templateId = template.id;
         if (
@@ -89,9 +117,9 @@ export async function applyTemplateUnguarded(
     );
     if (upsertError) throw new Error(upsertError.message);
 
-    revalidatePath(`/admin/dashboard/${tenantId}`);
-    revalidatePath("/_sites", "layout");
-    revalidatePath("/edit", "layout");
+    safeRevalidatePath(`/admin/dashboard/${tenantId}`);
+    safeRevalidatePath("/_sites", "layout");
+    safeRevalidatePath("/edit", "layout");
     await saveTenantSiteVersion(
       tenantId,
       "template_applied",
