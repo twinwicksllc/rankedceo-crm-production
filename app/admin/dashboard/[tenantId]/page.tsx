@@ -54,7 +54,14 @@ export default async function TenantDetailPage({
   const result = await getTenantDetail(tenantId);
   if (!result.success || !result.data) notFound();
 
-  const { tenant, domainRequests, audit, versions, deployments } = result.data;
+  const {
+    tenant,
+    domainRequests,
+    audit,
+    auditLinkStatus,
+    versions,
+    deployments,
+  } = result.data;
   const siteConfig = result.data.siteConfig;
   const brand = tenant.brand_config;
   const colors = brand?.colors;
@@ -88,18 +95,29 @@ export default async function TenantDetailPage({
   );
 
   // Build an AdminTenantListItem-compatible object by enriching tenant with the
-  // resolved selected template slug so ReadinessChips can show it accurately.
+  // resolved selected template slug and domain requests so ReadinessChips can
+  // show domain & template readiness accurately without mutating tenants.domain.
   const tenantWithHealth: AdminTenantListItem = {
     ...tenant,
     client_selected_template_slug: effectiveSelectedTemplateSlug,
+    domain_requests: domainRequests,
   };
   const healthChecks = getTenantReadiness(tenantWithHealth);
   const { score: healthScore, total: healthTotal } =
     getReadinessScore(healthChecks);
 
   const funnelStage = parseFunnelStage(tenant.funnel_stage);
+  const brandContact = brand?.contact as
+    | { city?: string | null; state?: string | null; zip?: string | null }
+    | undefined;
+  const resolvedCity = tenant.city?.trim() || brandContact?.city?.trim() || null;
+  const resolvedState =
+    tenant.state?.trim() || brandContact?.state?.trim() || null;
+  const resolvedZip = tenant.zip?.trim() || brandContact?.zip?.trim() || null;
   const locationLabel =
-    [tenant.city, tenant.state].filter(Boolean).join(", ") || "—";
+    [resolvedCity, resolvedState].filter(Boolean).join(", ") ||
+    tenant.target_location?.trim() ||
+    "—";
   const subtitleText = [
     tenant.primary_trade ?? "—",
     locationLabel,
@@ -321,9 +339,16 @@ export default async function TenantDetailPage({
                   {
                     label: "City",
                     value:
-                      tenant.city && tenant.state
-                        ? `${tenant.city}, ${tenant.state} ${tenant.zip ?? ""}`
-                        : null,
+                      resolvedCity || resolvedState
+                        ? [
+                            [resolvedCity, resolvedState]
+                              .filter(Boolean)
+                              .join(", "),
+                            resolvedZip,
+                          ]
+                            .filter(Boolean)
+                            .join(" ")
+                        : tenant.target_location?.trim() || null,
                   },
                   { label: "Trade", value: tenant.primary_trade },
                   { label: "Calendly", value: tenant.calendly_url },
@@ -431,7 +456,16 @@ export default async function TenantDetailPage({
                     No linked audit report.
                   </p>
                 ) : (
-                  <AuditSummaryCard audit={audit} />
+                  <div className="space-y-3">
+                    {auditLinkStatus === "detached_mismatch" && (
+                      <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                        Onboarding started from this audit link, but the
+                        business name differed — audit enhancements were not
+                        applied to this tenant&apos;s site or portal.
+                      </div>
+                    )}
+                    <AuditSummaryCard audit={audit} />
+                  </div>
                 )}
               </div>
             </div>
@@ -576,7 +610,7 @@ export default async function TenantDetailPage({
                           Enabled Sections
                         </p>
                         <p className="text-white/80 text-xs mt-1">
-                          {deployReadiness.packageSummary.sectionCount}
+                          {deployReadiness.packageSummary.enabledSections.length}
                         </p>
                       </div>
                     </div>
