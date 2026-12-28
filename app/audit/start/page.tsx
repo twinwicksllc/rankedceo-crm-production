@@ -13,8 +13,8 @@ export default async function AuditStartPage() {
     redirect("/login?redirectTo=/audit/start");
   }
 
-  // When the local-pack lookup is on, the engine finds competitors itself and
-  // the visitor may leave the competitor fields blank.
+  // Local-pack discovery fills in top local competitors whenever the visitor
+  // leaves the optional competitor fields blank.
   const discoveryAvailable = isPlacesAvailable(
     process.env.WAAS_SEO_PROVIDER ?? "serper",
   );
