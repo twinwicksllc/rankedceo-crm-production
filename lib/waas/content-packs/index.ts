@@ -86,8 +86,8 @@ const GENERIC_FALLBACK: IndustryContentPack = {
       icon: "🏢",
     },
     {
-      title: "Same-Day Availability",
-      description: "Prompt response for urgent and scheduled work.",
+      title: "Prompt Service Support",
+      description: "Responsive scheduling for urgent and planned work.",
       icon: "⚡",
     },
     {
@@ -139,10 +139,10 @@ const GENERIC_FALLBACK: IndustryContentPack = {
       ctaLabel: "Get a Free Estimate",
     },
     emergency: {
-      eyebrow: "24/7 Emergency Service",
+      eyebrow: "Urgent Service Help",
       headline: "Urgent? We Respond Fast",
       subheadline:
-        "Emergency service available — call now and we'll have someone on the way.",
+        "Need urgent help? Call for current availability and scheduling.",
       ctaLabel: "Call Now",
     },
     conversion: {
