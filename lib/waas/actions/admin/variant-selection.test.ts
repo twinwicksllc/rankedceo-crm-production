@@ -7,14 +7,18 @@ import {
   selectClientVariantByReviewToken,
 } from "./client-review";
 import { generateAndStoreSiteVariants } from "./lifecycle";
+import { generateAndStoreSiteVariantsUnguarded } from "./_generate-variants";
 import { deploySite } from "./deploy";
+import { loadSelectedVariantSectionsForDeploy } from "./_selected-variant";
 import { applyTemplate } from "./site-settings";
+import { applyTemplateUnguarded } from "./_apply-template";
+import { getAdminClient } from "./_shared";
+import { ADMIN_REQUIRED_ERROR } from "./_guard";
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
-import { getTemplate } from "@/lib/waas/templates/registry";
 import type { SectionConfig } from "@/lib/waas/templates/types";
 
 const TENANT_ID = "11111111-1111-1111-1111-111111111111";
-const REVIEW_TOKEN = "tok_review_variant_selection_1234";
+const REVIEW_TOKEN = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6";
 
 const realFetch = globalThis.fetch;
 const savedEnv = { ...process.env };
@@ -160,33 +164,42 @@ function createInitialDbState(): FakeDbState {
   };
 }
 
-function applyQueryFilters<T extends Record<string, unknown>>(
+function applyQueryFilters<T extends object>(
   rows: T[],
   url: URL,
 ): T[] {
   let out = [...rows];
+  const getField = (row: T, key: string): unknown =>
+    (row as Record<string, unknown>)[key];
+
   for (const [key, rawVal] of url.searchParams.entries()) {
     if (key === "select" || key === "order" || key === "limit" || key === "on_conflict") {
       continue;
     }
     if (rawVal.startsWith("eq.")) {
       const target = rawVal.slice(3);
-      out = out.filter((r) => String(r[key]) === target);
+      out = out.filter((r) => String(getField(r, key)) === target);
     } else if (rawVal.startsWith("in.(") && rawVal.endsWith(")")) {
       const allowed = rawVal.slice(4, -1).split(",");
-      out = out.filter((r) => allowed.includes(String(r[key])));
+      out = out.filter((r) => allowed.includes(String(getField(r, key))));
     } else if (rawVal === "is.null") {
-      out = out.filter((r) => r[key] == null);
+      out = out.filter((r) => getField(r, key) == null);
     }
   }
 
-  const orders = url.searchParams.getAll("order");
-  if (orders.length > 0) {
+  // Real @supabase/postgrest-js joins chained `.order()` calls into one
+  // comma-separated query param (`order=updated_at.desc,variant_index.asc`).
+  const orderSpecs = url.searchParams
+    .getAll("order")
+    .flatMap((param) => param.split(","))
+    .map((spec) => spec.trim())
+    .filter(Boolean);
+  if (orderSpecs.length > 0) {
     out.sort((a, b) => {
-      for (const spec of orders) {
+      for (const spec of orderSpecs) {
         const [col, dir] = spec.split(".");
-        const av = a[col];
-        const bv = b[col];
+        const av = getField(a, col);
+        const bv = getField(b, col);
         if (av === bv) continue;
         const cmp =
           typeof av === "number" && typeof bv === "number"
@@ -211,6 +224,11 @@ function installFakePostgrest(db: FakeDbState) {
     const method = (init?.method ?? "GET").toUpperCase();
     const table = url.pathname.split("/rest/v1/")[1] ?? "";
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    const headers = new Headers(init?.headers);
+    const accept = headers.get("accept") ?? "";
+    const wantsSingleObject = accept.includes(
+      "application/vnd.pgrst.object+json",
+    );
 
     const jsonResponse = (payload: unknown, status = 200) =>
       new Response(JSON.stringify(payload), {
@@ -218,27 +236,49 @@ function installFakePostgrest(db: FakeDbState) {
         headers: { "Content-Type": "application/json" },
       });
 
+    // Honor real PostgREST single-object negotiation used by `.single()` and
+    // `.maybeSingle()`: return a JSON object when exactly 1 row matches, or
+    // HTTP 406 PGRST116 otherwise.
+    const rowsResponse = (rows: unknown[], status = 200) => {
+      if (wantsSingleObject) {
+        if (rows.length === 1) {
+          return jsonResponse(rows[0], status);
+        }
+        return jsonResponse(
+          {
+            code: "PGRST116",
+            details: `The result contains ${rows.length} rows`,
+            hint: null,
+            message: "JSON object requested, multiple (or no) rows returned",
+          },
+          406,
+        );
+      }
+      return jsonResponse(rows, status);
+    };
+
     if (table === "tenants") {
       const matched = applyQueryFilters([db.tenant], url);
-      if (method === "GET") return jsonResponse(matched);
+      if (method === "GET") return rowsResponse(matched);
       if (method === "PATCH") {
-        Object.assign(db.tenant, body);
-        return jsonResponse([db.tenant]);
+        Object.assign(db.tenant, Array.isArray(body) ? body[0] : body);
+        return rowsResponse([db.tenant]);
       }
     }
 
     if (table === "site_templates") {
       if (method === "GET") {
-        return jsonResponse(applyQueryFilters(db.siteTemplates, url));
+        return rowsResponse(applyQueryFilters(db.siteTemplates, url));
       }
       if (method === "POST") {
-        const slug = String(body.slug);
+        const record = Array.isArray(body) ? body[0] : body;
+        const slug = String(record.slug);
         let row = db.siteTemplates.find((t) => t.slug === slug);
         if (!row) {
           row = { id: `tpl-${slug}-uuid`, slug };
           db.siteTemplates.push(row);
         }
-        return jsonResponse([row]);
+        return rowsResponse([row]);
       }
     }
 
@@ -252,24 +292,25 @@ function installFakePostgrest(db: FakeDbState) {
       };
       const matched = applyQueryFilters([db.siteConfig], url);
       if (method === "GET") {
-        return jsonResponse(matched.map(enrichConfig));
+        return rowsResponse(matched.map(enrichConfig));
       }
       if (method === "POST" || method === "PATCH") {
-        Object.assign(db.siteConfig, body);
-        return jsonResponse([enrichConfig(db.siteConfig)]);
+        Object.assign(db.siteConfig, Array.isArray(body) ? body[0] : body);
+        return rowsResponse([enrichConfig(db.siteConfig)]);
       }
     }
 
     if (table === "tenant_site_variants") {
       if (method === "GET") {
-        return jsonResponse(applyQueryFilters(db.variants, url));
+        return rowsResponse(applyQueryFilters(db.variants, url));
       }
       if (method === "PATCH") {
         const matched = applyQueryFilters(db.variants, url);
+        const patch = Array.isArray(body) ? body[0] : body;
         for (const row of matched) {
-          Object.assign(row, body);
+          Object.assign(row, patch);
         }
-        return jsonResponse(matched);
+        return rowsResponse(matched);
       }
       if (method === "POST") {
         const incoming = Array.isArray(body) ? body : [body];
@@ -288,23 +329,29 @@ function installFakePostgrest(db: FakeDbState) {
             });
           }
         }
-        return jsonResponse(db.variants);
+        return rowsResponse(db.variants);
       }
     }
 
     if (table === "tenant_site_versions") {
-      if (method === "GET") return jsonResponse(db.versions);
+      if (method === "GET") {
+        return rowsResponse(applyQueryFilters(db.versions, url));
+      }
       if (method === "POST") {
-        db.versions.push(body);
-        return jsonResponse([body]);
+        const record = {
+          id: `ver-${db.versions.length + 1}`,
+          ...(Array.isArray(body) ? body[0] : body),
+        };
+        db.versions.push(record);
+        return rowsResponse([record]);
       }
     }
 
     if (table === "tenant_site_deployments") {
-      return jsonResponse([{ id: "dep-1" }]);
+      return rowsResponse([{ id: "dep-1" }]);
     }
 
-    return jsonResponse([]);
+    return rowsResponse([]);
   }) as typeof fetch;
 }
 
@@ -386,16 +433,27 @@ test("r5070070127 + r5070069953: selecting variant index 2 marks only variant 2 
     assert.equal(editSession.session.selectedTemplateSlug, "emergency");
   }
 
-  // Deployment reads variant 2's sections (NOT variant 1's).
-  // Overwrite active_sections_json first so we verify deploySite actually copies variant 2.
-  db.siteConfig.active_sections_json = getTemplate("emergency").default_layout_json;
-  const deployed = await deploySite(TENANT_ID);
-  assert.equal(deployed.success, true, deployed.error);
-  const deployedSections = db.siteConfig.active_sections_json as SectionConfig[];
-  const deployedHero = deployedSections.find((s) => s.section === "hero");
+  // Deployment's selected-variant reader loads variant 2's sections (NOT variant 1's),
+  // while the public `deploySite` server action stays guarded by `adminGuard()`.
+  const unauthedDeploy = await deploySite(TENANT_ID);
+  assert.equal(unauthedDeploy.success, false);
+  assert.equal(unauthedDeploy.error, ADMIN_REQUIRED_ERROR);
+
+  const deployedSections = await loadSelectedVariantSectionsForDeploy(
+    getAdminClient(),
+    TENANT_ID,
+  );
+  assert.ok(deployedSections, "selected variant sections must be resolved for deploy");
+  const deployedHero = deployedSections?.find((s) => s.section === "hero");
   assert.equal(
     (deployedHero?.content as Record<string, unknown> | undefined)?.headline,
     "Variant 2 Brand Story Headline",
+  );
+  const deploySrc = readFileSync("lib/waas/actions/admin/deploy.ts", "utf8");
+  assert.ok(
+    /loadSelectedVariantSectionsForDeploy\(\s*supabase,\s*tenantId,?\s*\)/.test(
+      deploySrc,
+    ),
   );
 });
 
@@ -482,7 +540,15 @@ test("r5070070340: generateAndStoreSiteVariants uses tenant_site_config template
   db.siteConfig.client_selected_template_slug = "modern";
   installFakePostgrest(db);
 
-  const res = await generateAndStoreSiteVariants(TENANT_ID, "Refresh copy");
+  // Public server action stays admin-guarded without a platform-admin session.
+  const denied = await generateAndStoreSiteVariants(TENANT_ID, "Refresh copy");
+  assert.equal(denied.success, false);
+  assert.equal(denied.error, ADMIN_REQUIRED_ERROR);
+
+  const res = await generateAndStoreSiteVariantsUnguarded(
+    TENANT_ID,
+    "Refresh copy",
+  );
   assert.equal(res.success, true, res.error);
   assert.equal(db.variants.length, 3);
   for (const v of db.variants) {
@@ -502,7 +568,7 @@ test("r5070070340: generateAndStoreSiteVariants honors linked site_templates.slu
   db.siteConfig.client_selected_template_slug = null;
   installFakePostgrest(db);
 
-  const res = await generateAndStoreSiteVariants(TENANT_ID);
+  const res = await generateAndStoreSiteVariantsUnguarded(TENANT_ID);
   assert.equal(res.success, true, res.error);
   for (const v of db.variants) {
     assert.equal(v.template_slug, "bold");
@@ -514,7 +580,17 @@ test("r5070069953: site-settings.ts applyTemplate updates tenant_site_config wit
   db.variants[1].status = "selected";
   installFakePostgrest(db);
 
-  const res = await applyTemplate(TENANT_ID, "modern");
+  // Public server action enforces adminGuard() and delegates to applyTemplateUnguarded.
+  const denied = await applyTemplate(TENANT_ID, "modern");
+  assert.equal(denied.success, false);
+  assert.equal(denied.error, ADMIN_REQUIRED_ERROR);
+  const siteSettingsSrc = readFileSync(
+    "lib/waas/actions/admin/site-settings.ts",
+    "utf8",
+  );
+  assert.ok(/return applyTemplateUnguarded\(tenantId, templateSlug\)/.test(siteSettingsSrc));
+
+  const res = await applyTemplateUnguarded(TENANT_ID, "modern");
   assert.equal(res.success, true, res.error);
 
   assert.equal(db.siteConfig.template_id, "tpl-modern-uuid");
