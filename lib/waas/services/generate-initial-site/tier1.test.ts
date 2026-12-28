@@ -15,6 +15,8 @@ import {
   resolveTemplate,
   TIER1_VARIANT_INDEX,
 } from "./tier1";
+import { runGeminiEnhancement } from "./tier2";
+import { buildProfile } from "./profile";
 
 // tenant_site_variants.variant_index has CHECK (variant_index BETWEEN 1 AND 3)
 // (supabase/migrations/waas/015_waas_site_variants.sql). The Tier 1 build used
@@ -314,5 +316,308 @@ test("generateSiteVariants derives deterministic variants from the tenant's sele
     assert.equal(getTemplate("emergency").slug, "emergency");
   } finally {
     if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test("persistTier1Variant propagates tenant_site_config errors instead of swallowing them", async () => {
+  const template = getTemplate("emergency");
+  const variant = buildTier1Variant(tenant, template);
+
+  const failingClient: SiteTemplateDbClient = {
+    from(table: string) {
+      if (table === "tenant_site_variants") {
+        return {
+          async upsert() {
+            return { error: null };
+          },
+        };
+      }
+      if (table === "site_templates") {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  async maybeSingle() {
+                    return {
+                      data: { id: "tpl-emergency-uuid", slug: "emergency" },
+                      error: null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === "tenant_site_config") {
+        return {
+          async upsert() {
+            return { error: { message: "permission denied for table tenant_site_config" } };
+          },
+        };
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    },
+  };
+
+  await assert.rejects(
+    () => persistTier1Variant(tenant.id, variant, failingClient),
+    /permission denied for table tenant_site_config/,
+  );
+});
+
+function createTier2FakeSupabase(opts: {
+  variantRow: Record<string, unknown>;
+  configRow: Record<string, unknown>;
+  failVariantUpdate?: string;
+  failConfigUpdate?: string;
+  mutateConfigBeforeSync?: (configRow: Record<string, unknown>) => void;
+}) {
+  const state = {
+    variantRow: { ...opts.variantRow },
+    configRow: { ...opts.configRow },
+    configSelectCount: 0,
+  };
+
+  const makeFilterChain = (
+    rowRef: () => Record<string, unknown>,
+    onExec: (filters: Array<{ col: string; val: unknown; isNull?: boolean }>) => Promise<{ data: unknown; error: { message: string } | null }>,
+  ) => {
+    const filters: Array<{ col: string; val: unknown; isNull?: boolean }> = [];
+    const chain = {
+      eq(col: string, val: unknown) {
+        filters.push({ col, val });
+        return chain;
+      },
+      is(col: string, val: unknown) {
+        filters.push({ col, val, isNull: true });
+        return chain;
+      },
+      async maybeSingle() {
+        const res = await onExec(filters);
+        return res;
+      },
+      async select() {
+        return onExec(filters);
+      },
+      then(resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) {
+        return onExec(filters).then(resolve, reject);
+      },
+    };
+    void rowRef;
+    return chain;
+  };
+
+  const matchesFilters = (
+    row: Record<string, unknown>,
+    filters: Array<{ col: string; val: unknown; isNull?: boolean }>,
+  ) =>
+    filters.every((f) =>
+      f.isNull ? row[f.col] === null || row[f.col] === undefined : row[f.col] === f.val,
+    );
+
+  const client: SiteTemplateDbClient = {
+    from(table: string) {
+      if (table === "tenant_site_variants") {
+        return {
+          select() {
+            return makeFilterChain(
+              () => state.variantRow,
+              async (filters) => ({
+                data: matchesFilters(state.variantRow, filters)
+                  ? { ...state.variantRow }
+                  : null,
+                error: null,
+              }),
+            );
+          },
+          update(patch: Record<string, unknown>) {
+            return makeFilterChain(
+              () => state.variantRow,
+              async (filters) => {
+                if (opts.failVariantUpdate) {
+                  return { data: null, error: { message: opts.failVariantUpdate } };
+                }
+                if (!matchesFilters(state.variantRow, filters)) {
+                  return { data: [], error: null };
+                }
+                Object.assign(state.variantRow, patch);
+                return { data: [{ id: state.variantRow.id }], error: null };
+              },
+            );
+          },
+        };
+      }
+
+      if (table === "tenant_site_config") {
+        return {
+          select() {
+            return makeFilterChain(
+              () => state.configRow,
+              async (filters) => {
+                state.configSelectCount += 1;
+                if (state.configSelectCount === 2 && opts.mutateConfigBeforeSync) {
+                  opts.mutateConfigBeforeSync(state.configRow);
+                }
+                return {
+                  data: matchesFilters(state.configRow, filters)
+                    ? { ...state.configRow }
+                    : null,
+                  error: null,
+                };
+              },
+            );
+          },
+          update(patch: Record<string, unknown>) {
+            return makeFilterChain(
+              () => state.configRow,
+              async (filters) => {
+                // Allow initial in_progress / failure status writes (single tenant_id filter)
+                const isStatusOnly =
+                  "ai_enhancement_status" in patch &&
+                  !("active_sections_json" in patch);
+                if (!isStatusOnly && opts.failConfigUpdate) {
+                  return { data: null, error: { message: opts.failConfigUpdate } };
+                }
+                if (!matchesFilters(state.configRow, filters)) {
+                  return { data: [], error: null };
+                }
+                Object.assign(state.configRow, patch);
+                return { data: [{ id: state.configRow.id }], error: null };
+              },
+            );
+          },
+        };
+      }
+
+      throw new Error(`Unexpected table: ${table}`);
+    },
+  };
+
+  return { client, state };
+}
+
+test("runGeminiEnhancement enters failure handler and keeps stores in sync when config write fails", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = "test-gemini-key";
+  const template = getTemplate("emergency");
+  const tier1 = buildTier1Variant(tenant, template);
+  const profile = buildProfile(tenant);
+
+  const enhancedPayload = {
+    variantLabel: "Enhanced Label",
+    variantRationale: "Enhanced Rationale",
+    sections: tier1.sections.map((s) =>
+      s.section === "hero"
+        ? { ...s, content: { ...(s.content ?? {}), headline: "AI Enhanced Headline" } }
+        : s,
+    ),
+  };
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: JSON.stringify(enhancedPayload) }] } }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+
+  try {
+    const { client, state } = createTier2FakeSupabase({
+      variantRow: {
+        id: "var-1",
+        tenant_id: tenant.id,
+        variant_index: tier1.variantIndex,
+        status: "selected",
+        template_slug: tier1.templateSlug,
+        sections_json: tier1.sections,
+        generation_notes: "tier1_deterministic",
+        updated_at: "2026-12-27T00:00:00.000Z",
+      },
+      configRow: {
+        id: "cfg-1",
+        tenant_id: tenant.id,
+        template_id: "tpl-emergency",
+        client_selected_template_slug: "emergency",
+        active_sections_json: tier1.sections,
+        updated_at: "2026-12-27T00:00:00.000Z",
+      },
+      failConfigUpdate: "db write failed",
+    });
+
+    await runGeminiEnhancement(tenant.id, tier1, profile, template, client);
+
+    assert.equal(state.configRow.ai_enhancement_status, "failed");
+    assert.equal(state.variantRow.generation_notes, "tier1_deterministic");
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test("runGeminiEnhancement does not overwrite a newer template selected while Gemini was running", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = "test-gemini-key";
+  const template = getTemplate("emergency");
+  const tier1 = buildTier1Variant(tenant, template);
+  const profile = buildProfile(tenant);
+  const newerSections = getTemplate("bold").default_layout_json;
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: JSON.stringify({ sections: tier1.sections }) }],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+
+  try {
+    const { client, state } = createTier2FakeSupabase({
+      variantRow: {
+        id: "var-1",
+        tenant_id: tenant.id,
+        variant_index: tier1.variantIndex,
+        status: "selected",
+        template_slug: tier1.templateSlug,
+        sections_json: tier1.sections,
+        generation_notes: "tier1_deterministic",
+        updated_at: "2026-12-27T00:00:00.000Z",
+      },
+      configRow: {
+        id: "cfg-1",
+        tenant_id: tenant.id,
+        template_id: "tpl-emergency",
+        client_selected_template_slug: "emergency",
+        active_sections_json: tier1.sections,
+        updated_at: "2026-12-27T00:00:00.000Z",
+      },
+      mutateConfigBeforeSync(cfg) {
+        cfg.template_id = "tpl-bold";
+        cfg.client_selected_template_slug = "bold";
+        cfg.active_sections_json = newerSections;
+        cfg.updated_at = "2026-12-27T00:01:00.000Z";
+      },
+    });
+
+    await runGeminiEnhancement(tenant.id, tier1, profile, template, client);
+
+    assert.equal(state.configRow.template_id, "tpl-bold");
+    assert.equal(state.configRow.client_selected_template_slug, "bold");
+    assert.deepEqual(state.configRow.active_sections_json, newerSections);
+    assert.equal(state.variantRow.generation_notes, "tier1_deterministic");
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
   }
 });
