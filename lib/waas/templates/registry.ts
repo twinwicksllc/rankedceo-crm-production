@@ -62,8 +62,6 @@ const modernSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "calm",
-      responseMinutes: 60,
-      dispatchFee: 79,
       operatingHours: "Extended Hours Dispatch",
     },
     content: {
@@ -88,9 +86,9 @@ const modernSections: SectionConfig[] = ordered([
         },
         {
           icon: "Pricing",
-          title: "Upfront Dispatch Fee",
+          title: "Upfront Pricing",
           description:
-            "Clear fee visibility before technician assignment begins.",
+            "Clear pricing visibility before technician assignment begins.",
         },
         {
           icon: "Follow-Up",
@@ -158,8 +156,6 @@ const boldSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "signal",
-      responseMinutes: 35,
-      dispatchFee: 99,
       operatingHours: "24/7 Priority Support",
     },
     content: {
@@ -252,8 +248,6 @@ const trustFirstSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "calm",
-      responseMinutes: 50,
-      dispatchFee: 89,
       operatingHours: "Priority Support Window",
     },
     content: {
@@ -356,8 +350,6 @@ const localProSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "warm",
-      responseMinutes: 55,
-      dispatchFee: 85,
       operatingHours: "Local Priority Dispatch",
     },
     content: {
@@ -456,8 +448,6 @@ const premiumSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "premium",
-      responseMinutes: 50,
-      dispatchFee: 129,
       operatingHours: "Concierge Dispatch Hours",
     },
     content: {
@@ -531,7 +521,7 @@ const premiumSections: SectionConfig[] = ordered([
 ]);
 
 // =============================================================================
-// 6. 24/7 EMERGENCY RESPONSE
+// 6. 24/7 RESPONSE
 // Urgency-first, phone number dominant, fast-response badge.
 // SEO: emergency — "emergency [trade] [city]" keywords, 24/7 schema signals.
 // =============================================================================
@@ -561,12 +551,10 @@ const emergencySections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "signal",
-      responseMinutes: 45,
-      dispatchFee: 89,
       operatingHours: "24/7 Priority Support",
     },
     content: {
-      eyebrow: "24/7 Emergency Desk",
+      eyebrow: "24/7 Response",
       headline: "Urgency-First Response Grid for Critical Service Failures",
       subheadline:
         "Designed for outage and hazard scenarios with immediate triage and direct escalation to available technicians.",
@@ -661,8 +649,6 @@ const showcaseSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "showcase",
-      responseMinutes: 45,
-      dispatchFee: 95,
       operatingHours: "Photo-Verified Dispatch Hours",
     },
     content: {
@@ -760,8 +746,6 @@ const consultativeSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "calm",
-      responseMinutes: 55,
-      dispatchFee: 89,
       operatingHours: "Scheduled Priority Support",
     },
     content: {
@@ -859,8 +843,6 @@ const communitySections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "warm",
-      responseMinutes: 60,
-      dispatchFee: 79,
       operatingHours: "Community Dispatch Hours",
     },
     content: {
@@ -885,9 +867,9 @@ const communitySections: SectionConfig[] = ordered([
         },
         {
           icon: "Transparent",
-          title: "Clear Fee Signals",
+          title: "Clear Pricing",
           description:
-            "Communicate dispatch fee and urgency terms before callout.",
+            "Communicate pricing and scheduling terms before work begins.",
         },
         {
           icon: "Support",
@@ -965,8 +947,6 @@ const conversionSections: SectionConfig[] = ordered([
     order: 0,
     config: {
       visualDirection: "signal",
-      responseMinutes: 30,
-      dispatchFee: 99,
       operatingHours: "24/7 Conversion Priority",
     },
     content: {
@@ -991,8 +971,9 @@ const conversionSections: SectionConfig[] = ordered([
         },
         {
           icon: "Proof",
-          title: "Timing and Fee Clarity",
-          description: "Show response expectations and dispatch fee up front.",
+          title: "Timing and Pricing Clarity",
+          description:
+            "Share scheduling expectations and upfront pricing before work begins.",
         },
         {
           icon: "Close",
