@@ -73,6 +73,87 @@ export interface TenantSearchFilters {
 
 export type BulkTenantAction = "activate" | "suspend";
 
+function buildWishlistDomainRequestsFallback(
+  tenant: WaasTenant,
+): WaasDomainRequest[] {
+  const brandConfigRecord = tenant.brand_config as unknown as
+    | Record<string, unknown>
+    | undefined;
+  const domainWishlist = brandConfigRecord?.domain_wishlist;
+  if (!Array.isArray(domainWishlist)) return [];
+
+  return domainWishlist
+    .map((item, index) => {
+      const row = (item ?? {}) as Record<string, unknown>;
+      const domainName =
+        typeof row.domain_name === "string" ? row.domain_name : "";
+      const extension =
+        typeof row.extension === "string" ? row.extension : ".com";
+      const normalizedStatus =
+        typeof row.status === "string" ? row.status : "requested";
+      return {
+        id: `wishlist-${tenant.id}-${index + 1}`,
+        tenant_id: tenant.id,
+        domain_name: domainName,
+        extension,
+        full_domain: `${domainName}${extension}`,
+        status: ([
+          "requested",
+          "checking",
+          "available",
+          "taken",
+          "registered",
+          "connected",
+        ].includes(normalizedStatus)
+          ? normalizedStatus
+          : "requested") as WaasDomainRequest["status"],
+        priority: Number(row.priority ?? index + 1),
+        notes: null,
+        actioned_at: null,
+        actioned_by: null,
+        created_at: tenant.created_at,
+        updated_at: tenant.updated_at,
+      };
+    })
+    .filter((row) => row.domain_name);
+}
+
+async function fetchDomainRequestsByTenantId(
+  supabase: ReturnType<typeof getAdminClient>,
+  tenants: WaasTenant[],
+): Promise<Map<string, WaasDomainRequest[]>> {
+  const domainRequestsMap = new Map<string, WaasDomainRequest[]>();
+  if (tenants.length === 0) return domainRequestsMap;
+
+  const tenantIds = tenants.map((t) => t.id);
+  const { data: domainRows, error: domainError } = await supabase
+    .from("domain_requests")
+    .select("*")
+    .in("tenant_id", tenantIds)
+    .order("priority", { ascending: true });
+
+  if (!domainError && Array.isArray(domainRows)) {
+    for (const row of domainRows as WaasDomainRequest[]) {
+      if (!row.tenant_id) continue;
+      const existing = domainRequestsMap.get(row.tenant_id) ?? [];
+      existing.push(row);
+      domainRequestsMap.set(row.tenant_id, existing);
+    }
+  }
+
+  for (const tenant of tenants) {
+    const existing = domainRequestsMap.get(tenant.id);
+    if (!existing || existing.length === 0) {
+      domainRequestsMap.set(
+        tenant.id,
+        buildWishlistDomainRequestsFallback(tenant),
+      );
+    }
+  }
+
+  return domainRequestsMap;
+}
+
 export async function getAdminTenants(): Promise<
   ActionResult<AdminTenantListItem[]>
 > {
@@ -164,9 +245,15 @@ export async function getAdminTenants(): Promise<
       });
     }
 
+    const domainRequestsMap = await fetchDomainRequestsByTenantId(
+      supabase,
+      tenants,
+    );
+
     const enriched = tenants.map((tenant) => ({
       ...tenant,
       ...siteConfigMap.get(tenant.id),
+      domain_requests: domainRequestsMap.get(tenant.id) ?? [],
     }));
 
     return { success: true, data: enriched };
@@ -660,9 +747,18 @@ export async function searchTenants(
       });
     }
 
+    const domainRequestsMap = await fetchDomainRequestsByTenantId(
+      supabase,
+      tenants,
+    );
+
     return {
       success: true,
-      data: tenants.map((t) => ({ ...t, ...siteConfigMap.get(t.id) })),
+      data: tenants.map((t) => ({
+        ...t,
+        ...siteConfigMap.get(t.id),
+        domain_requests: domainRequestsMap.get(t.id) ?? [],
+      })),
     };
   } catch (err) {
     return {
