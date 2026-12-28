@@ -436,7 +436,7 @@ export function OnboardingFlow({
   };
 
   // PR #94 — Step 4: Template selection
-  const handleStep4Next = async () => {
+  const handleStep4Next = async (explicitSlug?: string) => {
     if (!tenantId) {
       handleError("Session expired. Please refresh.");
       return;
@@ -446,8 +446,10 @@ export function OnboardingFlow({
 
     // Auto-select the #1 recommended template if user never explicitly picked
     const slugToSave =
-      selectedTemplateSlug ?? getRecommendedTemplateSlugs(primaryTrade)[0];
-    if (!selectedTemplateSlug) {
+      explicitSlug ??
+      selectedTemplateSlug ??
+      getRecommendedTemplateSlugs(primaryTrade)[0];
+    if (slugToSave !== selectedTemplateSlug) {
       setSelectedTemplateSlug(slugToSave);
     }
 
@@ -457,7 +459,7 @@ export function OnboardingFlow({
       onboardingProof,
     );
 
-    // Non-blocking: if schema not yet migrated, still advance
+    // Non-blocking: if schema not yet migrated, still advance (Step 5 also persists the slug)
     if (!result.success) {
       console.warn(
         "[Onboarding] saveOnboardingStepTemplate error (non-blocking):",
@@ -471,7 +473,7 @@ export function OnboardingFlow({
       step: 4,
       stepName: "template",
       templateSlug: slugToSave,
-      wasAutoSelected: !selectedTemplateSlug,
+      wasAutoSelected: !explicitSlug && !selectedTemplateSlug,
       tier: initialTier,
     });
     setCurrentStep(5);
@@ -492,7 +494,13 @@ export function OnboardingFlow({
     // to the success screen without a stored portal token.
     let result: Awaited<ReturnType<typeof saveOnboardingStep4>>;
     try {
-      result = await saveOnboardingStep4(tenantId, data, initialTier, onboardingProof);
+      result = await saveOnboardingStep4(
+        tenantId,
+        data,
+        initialTier,
+        onboardingProof,
+        selectedTemplateSlug,
+      );
     } catch {
       setRetryData(data);
       handleError(
