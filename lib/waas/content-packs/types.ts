@@ -123,9 +123,16 @@ export interface IndustryContentPack {
 
   /**
    * Short trust-bar copy snippets (2–4 items) shown in the trust/stats section.
-   * E.g. ["Licensed & Insured", "Same-Day Service", "5-Star Rated"]
+   * E.g. ["Licensed & Insured", "Same-Day Service", "Satisfaction Guaranteed"]
    */
   trustSignals: string[];
+
+  /**
+   * Major brands commonly serviced in this trade (optional, 3–6 items).
+   * Used as the fallback in sections such as BentoEmergencySection when the
+   * tenant has not configured custom brands.
+   */
+  defaultBrands?: string[];
 
   /**
    * Suggested Unsplash search queries for hero background images.
