@@ -149,6 +149,7 @@ async function loadPreviewData(session: {
       .select("sections_json")
       .eq("tenant_id", session.tenantId)
       .eq("status", "selected")
+      .order("updated_at", { ascending: false })
       .order("variant_index", { ascending: true })
       .limit(1)
       .maybeSingle();
