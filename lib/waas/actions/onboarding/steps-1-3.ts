@@ -195,13 +195,17 @@ export async function saveOnboardingStep1(
       } catch {
         priorBrand = undefined;
       }
+      const keptMeta = priorBrand?.[ONBOARDING_META_KEY];
+      const mergedBrandConfig = mergeStep1BrandConfigOnUpdate(
+        priorBrand,
+        payload.brand_config,
+        ONBOARDING_META_KEY,
+      );
       const { error } = await updateTenantWithFallback(supabase, tenantId, {
         ...payload,
-        brand_config: mergeStep1BrandConfigOnUpdate(
-          priorBrand,
-          payload.brand_config,
-          ONBOARDING_META_KEY,
-        ),
+        brand_config: keptMeta
+          ? { ...mergedBrandConfig, [ONBOARDING_META_KEY]: keptMeta }
+          : mergedBrandConfig,
       });
       if (error) return { success: false, error: error.message };
       const proof = signOnboardingProof(tenantId);
