@@ -131,6 +131,12 @@ const COMPONENTS: Array<{
 export interface ScoreInputs {
   /** Average points of the keyword positions (see searchVisibilityScore). null = no ranking data. */
   visibility: number | null;
+  /**
+   * Actual count of evaluated keywords where the site ranked (position !== null).
+   * Preferred over `visibility === 0` when reconciling `competitive`, since
+   * position 100 scores 0 points and near-bottom ranks can round to 0.
+   */
+  rankedKeywords?: number | null;
   /** 100 minus the gap-analysis opportunity score. null = no competitor ranking data. */
   competitive: number | null;
   /** Points for the Google Maps position. null = local pack not measured. */
@@ -169,17 +175,23 @@ export interface OverallScoreV2 {
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
 
 /**
- * Reconcile competitive position against search visibility.
- * When a business has zero search visibility (ranks for 0 evaluated keywords),
- * `100 - gapAnalysis.opportunityScore` can produce 100 simply because no
- * competitor gaps were recorded. Never claim a positive competitive position
- * when nothing ranks.
+ * Reconcile competitive position against actual ranked-keyword count (preferred)
+ * or search visibility fallback.
+ * When a business ranks for 0 evaluated keywords, `100 - gapAnalysis.opportunityScore`
+ * can produce 100 simply because no competitor gaps were recorded. When the
+ * actual ranked-keyword count is known and > 0, preserve the measured
+ * competitive score even if visibility rounded to 0 (e.g. position 99–100).
  */
 export function reconcileCompetitiveScore(
   visibility: number | null,
   competitive: number | null,
+  rankedKeywordCount?: number | null,
 ): number | null {
   if (competitive == null) return null;
+  if (typeof rankedKeywordCount === "number") {
+    if (rankedKeywordCount <= 0) return 0;
+    return Math.round(clamp(competitive));
+  }
   if (visibility != null && Math.round(clamp(visibility)) === 0) {
     return 0;
   }
@@ -197,6 +209,7 @@ export function computeOverallScoreV2(inputs: ScoreInputs): OverallScoreV2 {
     competitive: reconcileCompetitiveScore(
       inputs.visibility,
       inputs.competitive,
+      inputs.rankedKeywords,
     ),
     local_pack: inputs.localPack,
     gbp: inputs.gbp,
@@ -314,14 +327,24 @@ export function getDisplayScore(summary: StoredScoreSummary): DisplayScore {
     const visibilityComp = rawComponents.find(
       (c) => c.label === "Google search visibility",
     );
-    const hasZeroVisibility =
-      (visibilityComp?.measured && visibilityComp.score === 0) ||
-      (summary.measured_keywords === 0 && (summary.evaluated_keywords ?? 0) > 0);
+    // Prefer actual ranked-keyword count over visibility === 0 because
+    // position 100 scores 0 and near-bottom results can round to 0.
+    let hasNoRankedKeywords: boolean;
+    if (typeof summary.measured_keywords === "number") {
+      hasNoRankedKeywords =
+        summary.evaluated_keywords === 0
+          ? false
+          : summary.measured_keywords <= 0;
+    } else {
+      hasNoRankedKeywords = Boolean(
+        visibilityComp?.measured && visibilityComp.score === 0,
+      );
+    }
 
     let adjusted = false;
     const components = rawComponents.map((c) => {
       if (
-        hasZeroVisibility &&
+        hasNoRankedKeywords &&
         c.label === "Competitive position" &&
         c.measured &&
         c.score != null &&
