@@ -71,12 +71,43 @@ interface RequestContext {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function extractDomain(url: string | null | undefined): string {
-  if (!url) return "unknown-domain";
+/**
+ * Boundary string coercion for untrusted DB JSON (`report_data`) before it
+ * reaches PDFKit (`doc.text` / `doc.heightOfString`) or string operations.
+ * Strings pass through unchanged; finite numbers and booleans stringify;
+ * null, undefined, objects, arrays, and non-finite numbers become "".
+ */
+function s(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
+  if (typeof value === "boolean") return String(value);
+  return "";
+}
+
+/**
+ * Boundary numeric coercion for untrusted DB JSON values feeding numeric
+ * contexts (scores, positions, ratings, timings). Finite numbers pass through;
+ * numeric strings parse; null, undefined, objects, arrays, booleans, and
+ * non-finite/non-numeric values return null.
+ */
+function n(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function extractDomain(url: unknown): string {
+  const str = s(url).trim();
+  if (!str) return "unknown-domain";
   try {
-    return new URL(url).hostname.replace("www.", "");
+    return new URL(str).hostname.replace("www.", "");
   } catch {
-    return url;
+    return str;
   }
 }
 
@@ -96,6 +127,7 @@ function gradeColor(grade: string): string {
 }
 
 function formatMs(ms: number): string {
+  if (!Number.isFinite(ms)) return "N/A";
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
 }
 
@@ -141,7 +173,7 @@ function sectionHeader(doc: PdfDoc, title: string): void {
     .fillColor("#0f172a")
     .fontSize(12)
     .font("Helvetica-Bold")
-    .text(title, MARGIN + 10, y + 1, { width: CONTENT_W - 10 });
+    .text(s(title), MARGIN + 10, y + 1, { width: CONTENT_W - 10 });
   doc.moveDown(0.5);
 }
 
@@ -159,12 +191,12 @@ function kvRow(
     .fillColor(labelColor)
     .fontSize(9)
     .font("Helvetica")
-    .text(label, MARGIN, y, { width: 130, continued: false });
+    .text(s(label), MARGIN, y, { width: 130, continued: false });
   doc
     .fillColor(valueColor)
     .fontSize(9)
     .font("Helvetica-Bold")
-    .text(value, MARGIN + 135, y, { width: CONTENT_W - 135 });
+    .text(s(value), MARGIN + 135, y, { width: CONTENT_W - 135 });
   doc.moveDown(0.25);
 }
 
@@ -213,7 +245,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
     }
 
     const report = audit.report_data as ExtendedReportData | null;
-    if (!report) {
+    if (!report || !isObjectRecord(report)) {
       console.error("PDF: no report_data", { auditId });
       return NextResponse.json({ error: "No report data" }, { status: 400 });
     }
@@ -228,34 +260,47 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // Initiative 2 (docs/waas/AUDIT_TO_WEBSITE_FLOW_RECOMMENDATIONS.md):
     // use the single shared formula so the on-screen report and this PDF
     // can never silently desync.
-    const display = report.summary ? getDisplayScore(report.summary) : null;
-    const score = display?.score ?? 0;
-    const grade = display?.grade ?? "F";
+    const summary = isObjectRecord(report.summary) ? report.summary : undefined;
+    const display = summary ? getDisplayScore(summary) : null;
+    const score = n(display?.score) ?? 0;
+    const grade = s(display?.grade) || "F";
     const gColor = gradeColor(grade);
-    const summary = report.summary;
     const keywords = Array.isArray(report.keywords_used)
-      ? report.keywords_used
+      ? report.keywords_used.map((k) => s(k)).filter((k) => k.length > 0)
       : [];
     const leaderboard = Array.isArray(report.leaderboard)
-      ? report.leaderboard
+      ? report.leaderboard.filter((entry) => isObjectRecord(entry))
       : [];
-    const gapAnalysis = report.gap_analysis;
-    const localPack = report.local_pack;
-    const opportunities: PdfOpportunity[] = rankOpportunities(
+    const gapAnalysis = isObjectRecord(report.gap_analysis)
+      ? report.gap_analysis
+      : undefined;
+    const localPack = isObjectRecord(report.local_pack)
+      ? report.local_pack
+      : undefined;
+    const rankedOpportunities = rankOpportunities(
       (Array.isArray(report.opportunities) ? report.opportunities : []).filter(
-        (o) => typeof o?.type === "string",
+        (o) => isObjectRecord(o) && typeof o?.type === "string",
       ),
     );
+    const opportunities: PdfOpportunity[] = Array.isArray(rankedOpportunities)
+      ? rankedOpportunities
+      : [];
     const techIssues: PdfTechIssue[] = Array.isArray(report.technical_issues)
       ? report.technical_issues.filter((issue) => isObjectRecord(issue))
       : [];
-    const completedDate = audit.completed_at
-      ? new Date(audit.completed_at).toLocaleDateString("en-US", {
-          month: "long",
-          day: "numeric",
-          year: "numeric",
-        })
-      : "N/A";
+    const parsedCompletedAt =
+      typeof audit.completed_at === "string" ||
+      typeof audit.completed_at === "number"
+        ? new Date(audit.completed_at)
+        : null;
+    const completedDate =
+      parsedCompletedAt && !Number.isNaN(parsedCompletedAt.getTime())
+        ? parsedCompletedAt.toLocaleDateString("en-US", {
+            month: "long",
+            day: "numeric",
+            year: "numeric",
+          })
+        : "N/A";
     const baseUrl =
       process.env.NEXT_PUBLIC_APP_URL_PROD ??
       process.env.NEXT_PUBLIC_APP_URL ??
@@ -264,7 +309,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
     const reportUrl = `${baseUrl}/audit/${auditId}${
       shareToken ? `?token=${encodeURIComponent(shareToken)}` : ""
     }`;
-    const shortId = auditId.slice(0, 8).toUpperCase();
+    const shortId = s(auditId).slice(0, 8).toUpperCase();
 
     // ==========================================================================
     // SECTION 1 — HEADER BANNER
@@ -372,18 +417,23 @@ export async function GET(req: NextRequest, context: RequestContext) {
     if (summary) {
       sectionHeader(doc, "Score Breakdown");
 
-      const metrics = (display?.components ?? [])
-        .filter((c) => c.measured && c.score != null)
+      const metrics = (
+        Array.isArray(display?.components) ? display.components : []
+      )
+        .filter((c) => isObjectRecord(c) && c.measured && n(c.score) != null)
         .map((c) => ({
-          label: `${c.label} (${Math.round(c.weight * 100)}%)`,
-          value: Math.round(c.score as number),
+          label: `${s(c.label)} (${Math.round((n(c.weight) ?? 0) * 100)}%)`,
+          value: Math.round(n(c.score) ?? 0),
         }));
-      if (display && display.notMeasured.length > 0) {
+      const notMeasured = Array.isArray(display?.notMeasured)
+        ? display.notMeasured.map((item) => s(item)).filter((item) => item.length > 0)
+        : [];
+      if (notMeasured.length > 0) {
         doc
           .fontSize(9)
           .fillColor("#64748b")
           .text(
-            `Not measured in this audit (their weight is shared by the rest): ${display.notMeasured.join(", ")}`,
+            `Not measured in this audit (their weight is shared by the rest): ${notMeasured.join(", ")}`,
           );
       }
 
@@ -425,6 +475,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
       doc.moveDown(0.4);
 
       leaderboard.slice(0, 8).forEach((entry, i: number) => {
+        if (!isObjectRecord(entry)) return;
         const isTarget = entry.isTarget === true;
         ensureSpace(doc, 26);
         const rowY = doc.y;
@@ -436,12 +487,11 @@ export async function GET(req: NextRequest, context: RequestContext) {
             .fill();
         }
 
-        const rankLabel = isTarget ? ">" : `#${entry.rank ?? i + 1}`;
-        const domLabel = entry.domain ?? entry.url ?? "—";
-        const pos =
-          entry.bestPosition != null
-            ? `Position ${entry.bestPosition}`
-            : "Not ranked";
+        const rankNum = n(entry.rank);
+        const rankLabel = isTarget ? ">" : `#${rankNum ?? i + 1}`;
+        const domLabel = s(entry.domain) || s(entry.url) || "—";
+        const bestPos = n(entry.bestPosition);
+        const pos = bestPos != null ? `Position ${bestPos}` : "Not ranked";
 
         doc
           .fillColor(isTarget ? "#1d4ed8" : "#94a3b8")
@@ -472,13 +522,14 @@ export async function GET(req: NextRequest, context: RequestContext) {
         doc.moveDown(0.45);
       });
 
-      if (gapAnalysis?.nationalCompetitorNote) {
+      const nationalNote = s(gapAnalysis?.nationalCompetitorNote);
+      if (nationalNote) {
         doc.moveDown(0.25);
         doc
           .fillColor("#d97706")
           .fontSize(8)
           .font("Helvetica")
-          .text(gapAnalysis.nationalCompetitorNote, MARGIN, doc.y, {
+          .text(nationalNote, MARGIN, doc.y, {
             width: CONTENT_W,
           });
         doc.moveDown(0.4);
@@ -504,23 +555,17 @@ export async function GET(req: NextRequest, context: RequestContext) {
     ) {
       sectionHeader(doc, "Google Maps Visibility");
 
-      const inPack = localPack.target.position != null;
-      const keywordLabel =
-        localPack.keyword != null ? String(localPack.keyword) : "";
-      const rawTargetTitle: unknown = localPack.target.title;
-      const targetTitle =
-        typeof rawTargetTitle === "string"
-          ? rawTargetTitle
-          : rawTargetTitle != null
-            ? String(rawTargetTitle)
-            : null;
+      const targetPosition = n(localPack.target.position);
+      const inPack = targetPosition != null;
+      const keywordLabel = s(localPack.keyword);
+      const targetTitle = s(localPack.target.title);
       doc
         .fillColor(inPack ? "#16a34a" : "#dc2626")
         .fontSize(8)
         .font("Helvetica-Bold")
         .text(
           inPack
-            ? `${targetDomain} appears in the Local Pack at position #${localPack.target.position}`
+            ? `${targetDomain} appears in the Local Pack at position #${targetPosition}`
             : `${targetDomain} does not currently appear in the Google Maps Local Pack for "${keywordLabel}"`,
           MARGIN,
           doc.y,
@@ -532,21 +577,15 @@ export async function GET(req: NextRequest, context: RequestContext) {
         if (!isObjectRecord(place)) return;
         ensureSpace(doc, 26);
         const rowY = doc.y;
-        const rawPlaceTitle: unknown = place.title;
-        const placeTitle =
-          typeof rawPlaceTitle === "string"
-            ? rawPlaceTitle
-            : rawPlaceTitle != null
-              ? String(rawPlaceTitle)
-              : "—";
-        const rawPosition: unknown = place.position;
-        const positionLabel =
-          rawPosition != null ? `#${String(rawPosition)}` : `#${idx + 1}`;
+        const coercedPlaceTitle = s(place.title);
+        const placeTitle = coercedPlaceTitle || "—";
+        const placePos = n(place.position);
+        const positionLabel = `#${placePos ?? idx + 1}`;
         const isTarget =
           inPack &&
-          targetTitle !== null &&
-          rawPlaceTitle != null &&
-          placeTitle === targetTitle;
+          targetTitle.length > 0 &&
+          coercedPlaceTitle.length > 0 &&
+          coercedPlaceTitle === targetTitle;
         doc
           .fillColor(isTarget ? "#1d4ed8" : "#94a3b8")
           .fontSize(9)
@@ -562,16 +601,13 @@ export async function GET(req: NextRequest, context: RequestContext) {
             rowY,
             { width: CONTENT_W - 130 },
           );
-        const rawRating: unknown = place.rating;
-        if (
-          (typeof rawRating === "number" && Number.isFinite(rawRating)) ||
-          (typeof rawRating === "string" && rawRating.trim() !== "")
-        ) {
+        const rating = n(place.rating);
+        if (rating != null) {
           doc
             .fillColor("#d97706")
             .fontSize(8)
             .font("Helvetica")
-            .text(`${rawRating}/5`, PAGE_WIDTH - MARGIN - 60, rowY, {
+            .text(`${rating}/5`, PAGE_WIDTH - MARGIN - 60, rowY, {
               width: 60,
               align: "right",
             });
@@ -587,24 +623,29 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // ==========================================================================
     // SECTION 4c — GOOGLE BUSINESS PROFILE (A3). Absent on older reports.
     // ==========================================================================
-    if (report.gbp) {
+    const gbp = report.gbp && isObjectRecord(report.gbp) ? report.gbp : null;
+    if (gbp) {
       sectionHeader(doc, "Google Business Profile");
-      if (report.gbp.score != null) {
+      const gbpScore = n(gbp.score);
+      if (gbpScore != null) {
         doc
           .fillColor("#0f172a")
           .fontSize(9)
           .font("Helvetica-Bold")
-          .text(`Profile score: ${report.gbp.score}/100`, MARGIN, doc.y, {
+          .text(`Profile score: ${gbpScore}/100`, MARGIN, doc.y, {
             width: CONTENT_W,
           });
         doc.moveDown(0.3);
       }
-      gbpSummaryLines(report.gbp).forEach((line) => {
+      const rawGbpLines = gbpSummaryLines(gbp);
+      (Array.isArray(rawGbpLines) ? rawGbpLines : []).forEach((line) => {
+        const text = s(line);
+        if (!text) return;
         doc
           .fillColor("#334155")
           .fontSize(8.5)
           .font("Helvetica")
-          .text(`•  ${line}`, MARGIN, doc.y, { width: CONTENT_W });
+          .text(`•  ${text}`, MARGIN, doc.y, { width: CONTENT_W });
         doc.moveDown(0.25);
       });
       doc.moveDown(0.5);
@@ -632,35 +673,46 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // ==========================================================================
     // SECTION 6 — KEYWORD PERFORMANCE
     // ==========================================================================
-    if (
-      summary &&
-      (summary.top_search_result || summary.bottom_search_result)
-    ) {
+    const topResult =
+      summary && isObjectRecord(summary.top_search_result)
+        ? summary.top_search_result
+        : null;
+    const bottomResult =
+      summary && isObjectRecord(summary.bottom_search_result)
+        ? summary.bottom_search_result
+        : null;
+    if (summary && (topResult || bottomResult)) {
       sectionHeader(doc, "Keyword Performance");
 
-      if (summary.top_search_result) {
+      if (topResult) {
+        const topKw = s(topResult.keyword);
+        const topPos = n(topResult.position);
         kvRow(
           doc,
           "Best Ranking Keyword",
-          `"${summary.top_search_result.keyword}"  —  Position ${summary.top_search_result.position ?? "N/A"}`,
+          `"${topKw}"  —  Position ${topPos ?? "N/A"}`,
           "#64748b",
           "#16a34a",
         );
       }
-      if (summary.bottom_search_result) {
+      if (bottomResult) {
+        const bottomKw = s(bottomResult.keyword);
+        const bottomPos = n(bottomResult.position);
         kvRow(
           doc,
           "Weakest Keyword",
-          `"${summary.bottom_search_result.keyword}"  —  Position ${summary.bottom_search_result.position ?? "N/A"}`,
+          `"${bottomKw}"  —  Position ${bottomPos ?? "N/A"}`,
           "#64748b",
           "#dc2626",
         );
       }
-      if (summary.mean_position != null) {
+      const meanPos = n(summary.mean_position);
+      if (meanPos != null) {
+        const measuredKw = n(summary.measured_keywords) ?? 0;
         kvRow(
           doc,
           "Average Position",
-          `${Math.round(summary.mean_position)} (across ${summary.measured_keywords ?? 0} keywords)`,
+          `${Math.round(meanPos)} (across ${measuredKw} keywords)`,
           "#64748b",
           "#0f172a",
         );
@@ -674,45 +726,59 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // ==========================================================================
     // SECTION 7 — PAGE SPEED
     // ==========================================================================
-    const pageSpeedFull = report.page_speed_full;
+    const pageSpeedFull = isObjectRecord(report.page_speed_full)
+      ? report.page_speed_full
+      : undefined;
+    const pageSpeedFallback = isObjectRecord(report.page_speed)
+      ? report.page_speed
+      : undefined;
     const pageSpeed: PdfPageSpeedFull | AuditPageSpeed | undefined =
-      pageSpeedFull ?? report.page_speed;
+      pageSpeedFull ?? pageSpeedFallback;
 
     if (pageSpeed) {
       sectionHeader(doc, "Page Speed");
 
-      const mobile = pageSpeedFull?.mobile ?? pageSpeed?.mobile;
-      const desktop = pageSpeedFull?.desktop ?? pageSpeed?.desktop;
+      const rawMobile = pageSpeedFull?.mobile ?? pageSpeed?.mobile;
+      const mobile = isObjectRecord(rawMobile) ? rawMobile : undefined;
+      const rawDesktop = pageSpeedFull?.desktop ?? pageSpeed?.desktop;
+      const desktop = isObjectRecord(rawDesktop) ? rawDesktop : undefined;
 
       if (mobile) {
+        const mobileLcp = n(mobile.lcp);
+        const mobileCls = n(mobile.cls);
         kvRow(
           doc,
           "Mobile LCP",
-          mobile.lcp != null ? formatMs(mobile.lcp) : "N/A",
+          mobileLcp != null ? formatMs(mobileLcp) : "N/A",
         );
         kvRow(
           doc,
           "Mobile CLS",
-          mobile.cls != null ? String(mobile.cls) : "N/A",
+          mobileCls != null ? String(mobileCls) : "N/A",
         );
-        if (pageSpeedFull?.mobile?.categoryScores?.performance?.score != null) {
+        const mobilePerfScore = n(
+          pageSpeedFull?.mobile?.categoryScores?.performance?.score,
+        );
+        if (mobilePerfScore != null) {
           kvRow(
             doc,
             "Mobile Performance",
-            `${Math.round(pageSpeedFull.mobile.categoryScores.performance.score)}/100`,
+            `${Math.round(mobilePerfScore)}/100`,
           );
         }
       }
       if (desktop) {
+        const desktopLcp = n(desktop.lcp);
+        const desktopCls = n(desktop.cls);
         kvRow(
           doc,
           "Desktop LCP",
-          desktop.lcp != null ? formatMs(desktop.lcp) : "N/A",
+          desktopLcp != null ? formatMs(desktopLcp) : "N/A",
         );
         kvRow(
           doc,
           "Desktop CLS",
-          desktop.cls != null ? String(desktop.cls) : "N/A",
+          desktopCls != null ? String(desktopCls) : "N/A",
         );
       }
 
@@ -728,8 +794,9 @@ export async function GET(req: NextRequest, context: RequestContext) {
       sectionHeader(doc, "Top Opportunities");
 
       opportunities.slice(0, 8).forEach((opp, i: number) => {
-        const title = opp.title ?? opp.description ?? String(opp);
-        const impact = opp.estimated_impact;
+        if (!isObjectRecord(opp)) return;
+        const title = s(opp.title) || s(opp.description) || s(opp.type);
+        const impact = s(opp.estimated_impact);
         const impColor =
           impact === "high"
             ? "#dc2626"
@@ -759,7 +826,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
             .fontSize(7)
             .font("Helvetica-Bold")
             .text(
-              String(impact).toUpperCase(),
+              impact.toUpperCase(),
               PAGE_WIDTH - MARGIN - 55,
               rowY,
               { width: 55, align: "right" },
@@ -781,10 +848,8 @@ export async function GET(req: NextRequest, context: RequestContext) {
 
       techIssues.slice(0, 6).forEach((issue) => {
         if (!isObjectRecord(issue)) return;
-        const rawDesc: unknown = issue.description ?? issue.title;
-        const desc = rawDesc != null ? String(rawDesc) : "";
-        const rawSeverity: unknown = issue.severity ?? issue.impact;
-        const severity = rawSeverity != null ? String(rawSeverity) : "";
+        const desc = s(issue.description) || s(issue.title);
+        const severity = s(issue.severity) || s(issue.impact);
         const sevColor =
           severity === "critical" || severity === "high"
             ? "#dc2626"
