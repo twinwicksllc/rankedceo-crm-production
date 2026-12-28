@@ -552,8 +552,13 @@ test("JOB-012 (d): same-day process step label is neutral by default and preserv
 test("JOB-012: GENERIC_FALLBACK content pack contains no ungated 24/7 or Same-Day claims", () => {
   const generic = getContentPack("unlisted-custom-trade-xyz");
   assert.equal(generic.trade, "general");
-  assert.ok(!/24\/7/i.test(generic.heroCopyPatterns.emergency.eyebrow));
-  assert.ok(!/24\/7/i.test(generic.heroCopyPatterns.emergency.subheadline));
+  const emergencyHero = generic.heroCopyPatterns.emergency;
+  assert.ok(
+    emergencyHero,
+    "generic fallback pack should define emergency hero copy",
+  );
+  assert.ok(!/24\/7/i.test(emergencyHero.eyebrow));
+  assert.ok(!/24\/7/i.test(emergencyHero.subheadline));
   for (const svc of generic.defaultServices) {
     assert.ok(
       !/same[- ]day/i.test(svc.title),
