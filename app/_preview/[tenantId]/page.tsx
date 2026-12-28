@@ -5,6 +5,7 @@ import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import { isPlatformAdmin } from "@/lib/auth/admin";
 import { canViewPreview } from "@/lib/waas/preview-access";
 import {
+  applyTenantContextToSections,
   extractTenantSectionContext,
   getTemplate,
   resolveSections,
@@ -182,6 +183,7 @@ export default async function PreviewTenantPage({
     }
   }
 
+  const tenantContext = extractTenantSectionContext(result.tenant);
   let sections = result.sections;
   const variantIndex = Number(resolvedSearchParams?.variant ?? "");
   if (
@@ -194,7 +196,7 @@ export default async function PreviewTenantPage({
       variantIndex,
     );
     if (variantSections && variantSections.length > 0) {
-      sections = variantSections;
+      sections = applyTenantContextToSections(variantSections, tenantContext);
     }
   }
 
@@ -205,7 +207,10 @@ export default async function PreviewTenantPage({
       generationId,
     );
     if (generationSections && generationSections.length > 0) {
-      sections = generationSections;
+      sections = applyTenantContextToSections(
+        generationSections,
+        tenantContext,
+      );
     }
   }
 
