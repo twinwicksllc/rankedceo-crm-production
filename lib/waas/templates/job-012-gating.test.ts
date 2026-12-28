@@ -18,6 +18,7 @@ import {
   buildDeterministicVariants,
   buildProfile,
   generateSiteVariants,
+  sanitizeVariants,
 } from "@/lib/waas/services/generate-site-content";
 import {
   buildEditableFields,
@@ -30,6 +31,7 @@ import { TRADE_SERVICES } from "@/lib/waas/trade-services";
 import { resolveBentoBrands } from "@/components/waas/sections/BentoEmergencySection";
 import { resolveServiceGridItems } from "@/components/waas/sections/ServiceGrid";
 import type {
+  AnswerFirstAEOSectionContent,
   BookingSectionContent,
   FAQSectionContent,
   HeroSectionContent,
@@ -118,6 +120,12 @@ function howItWorksContent(
   section: SectionConfig | undefined,
 ): HowItWorksSectionContent | undefined {
   return section?.content as HowItWorksSectionContent | undefined;
+}
+
+function aeoContent(
+  section: SectionConfig | undefined,
+): AnswerFirstAEOSectionContent | undefined {
+  return section?.content as AnswerFirstAEOSectionContent | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -1131,18 +1139,31 @@ test("PR #381 (5079499965): AI stripping scopes to pack defaults while preservin
       assert.equal(bento?.config.serviceArea, "Lake County");
     }
 
-    // Case 3: No stored sections, AI emits non-pack-default values -> PRESERVED.
+    // Case 3: Tenant-entered values attached via brand_config.bento_config are
+    // preserved, whereas AI-emitted values with no tenant-entered source are
+    // dropped (PR #381 R2 / 5079748029).
+    const tenantWithEnteredBento = {
+      ...tenant,
+      brand_config: {
+        ...(tenant.brand_config as unknown as Record<string, unknown>),
+        bento_config: {
+          brands: ["Rheem", "Navien"],
+          responseMinutes: 25,
+          dispatchFee: 59,
+        },
+      },
+    } as unknown as WaasTenant;
     mockGeminiWithBentoConfig({
-      brands: ["Rheem", "Navien"],
-      responseMinutes: 25,
-      dispatchFee: 59,
+      brands: ["Kohler", "Moen"],
+      responseMinutes: 45,
+      dispatchFee: 89,
     });
-    const preservedNonDefault = await generateSiteVariants(
-      tenant,
+    const preservedFromTenantConfig = await generateSiteVariants(
+      tenantWithEnteredBento,
       undefined,
       "emergency",
     );
-    for (const v of preservedNonDefault) {
+    for (const v of preservedFromTenantConfig) {
       const bento = v.sections.find((s) => s.section === "bento-emergency");
       assert.deepEqual(bento?.config.brands, ["Rheem", "Navien"]);
       assert.equal(bento?.config.responseMinutes, 25);
@@ -1172,4 +1193,428 @@ test("PR #381 (5079499965): AI stripping scopes to pack defaults while preservin
     if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevKey;
   }
+});
+
+// ---------------------------------------------------------------------------
+// PR #381 Copilot Review Fix Round 2 (5079748029, 5079748068, 5079748093)
+// ---------------------------------------------------------------------------
+
+test("PR #381 R2 (5079748029): AI-invented responseMinutes, dispatchFee, and brands are always dropped when nothing is entered", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = "test-key";
+
+  const mockGeminiWithBentoConfig = (
+    bentoConfig: Record<string, unknown>,
+  ): void => {
+    const makeVariant = (idx: number) => ({
+      variantIndex: idx,
+      variantLabel: `Variant ${idx}`,
+      variantRationale: "AI test",
+      templateSlug: "emergency",
+      sections: [
+        {
+          section: "bento-emergency",
+          enabled: true,
+          order: 1,
+          config: bentoConfig,
+        },
+      ],
+    });
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      makeVariant(1),
+                      makeVariant(2),
+                      makeVariant(3),
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch;
+  };
+
+  try {
+    const tenant = makeFinalCheckPlumber();
+
+    // 1. Tenant entered nothing for bento metrics/brands -> AI-invented
+    //    non-pack-default values (responseMinutes: 30, dispatchFee: 65,
+    //    brands: ["Rheem", "Navien"]) MUST ALL be dropped.
+    mockGeminiWithBentoConfig({
+      brands: ["Rheem", "Navien"],
+      responseMinutes: 30,
+      dispatchFee: 65,
+      operatingHours: "Open 24 hours",
+      serviceArea: "Anywhere 24/7",
+    });
+    const droppedAll = await generateSiteVariants(
+      tenant,
+      undefined,
+      "emergency",
+    );
+    assert.equal(droppedAll.length, 3);
+    for (const v of droppedAll) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.ok(bento, "bento-emergency section should exist");
+      assert.equal(bento.config.brands, undefined);
+      assert.equal(bento.config.responseMinutes, undefined);
+      assert.equal(bento.config.dispatchFee, undefined);
+      // Operating hours and service area come from tenant-entered data, not AI
+      assert.equal(
+        bento.config.operatingHours,
+        "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+      );
+      assert.equal(
+        bento.config.serviceArea,
+        "Gurnee and surrounding Lake County",
+      );
+    }
+
+    // 2. Partial tenant entry: tenant entered ONLY dispatchFee: 65 -> keep 65,
+    //    drop AI-invented responseMinutes: 30 and brands: ["Rheem"].
+    const partialExisting: SectionConfig[] = [
+      {
+        section: "bento-emergency",
+        enabled: true,
+        order: 1,
+        config: { dispatchFee: 65 },
+      },
+    ];
+    const partialResult = await generateSiteVariants(
+      tenant,
+      undefined,
+      "emergency",
+      partialExisting,
+    );
+    for (const v of partialResult) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.ok(bento);
+      assert.equal(bento.config.dispatchFee, 65);
+      assert.equal(bento.config.responseMinutes, undefined);
+      assert.equal(bento.config.brands, undefined);
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test("PR #381 R2 (5079748068): sanitizeVariants gates AI 24/7, day-and-night, and Same-Day Resolve copy for business-hours tenant and preserves it for 24/7 tenant", () => {
+  const rawAiVariants = [
+    {
+      variantIndex: 1,
+      variantLabel: "24/7 Emergency Plumbing — Conversion-First",
+      variantRationale:
+        "Highlights 24/7 availability day and night with Same-Day Resolve.",
+      templateSlug: "emergency",
+      sections: [
+        {
+          section: "hero",
+          enabled: true,
+          order: 1,
+          config: { variant: "emergency" },
+          content: {
+            eyebrow: "24/7 Plumbing — Gurnee, IL",
+            headline: "24/7 Emergency Plumber in Gurnee",
+            subheadline:
+              "Reach us any time — our crew answers day and night with Same-Day Resolve.",
+            primaryCtaLabel: "Book Now — Available 24/7",
+          },
+        },
+        {
+          section: "bento-emergency",
+          enabled: true,
+          order: 2,
+          config: {
+            operatingHours: "Open 24 hours",
+            responseMinutes: 30,
+            dispatchFee: 65,
+            brands: ["Rheem"],
+          },
+        },
+        {
+          section: "trust",
+          enabled: true,
+          order: 3,
+          config: { variant: "full-width", urgencyBadge: true },
+          content: {
+            headline: "24/7 Trusted Plumbing",
+            badges: [
+              { label: "24/7 Dispatch", sub: "Available day and night" },
+            ],
+          },
+        },
+        {
+          section: "how-it-works",
+          enabled: true,
+          order: 4,
+          config: { variant: "steps-numbered" },
+          content: {
+            steps: [
+              { title: "Call Us 24/7", description: "Reach us day and night." },
+              {
+                title: "Same-Day Resolve",
+                description: "Same-day repair guaranteed.",
+              },
+            ],
+          },
+        },
+        {
+          section: "faq",
+          enabled: true,
+          order: 5,
+          config: {},
+          content: {
+            items: [
+              {
+                question: "Do you offer 24/7 emergency service?",
+                answer:
+                  "Yes — Final Check Plumbing LLC responds day and night.",
+              },
+            ],
+          },
+        },
+        {
+          section: "answer-first-aeo",
+          enabled: true,
+          order: 6,
+          config: {},
+          content: {
+            items: [
+              {
+                question: "How fast can you dispatch?",
+                answer: "We dispatch day and night with Same-Day Resolve.",
+                keyFacts: ["24/7 emergency dispatch", "Same-day arrival"],
+              },
+            ],
+          },
+        },
+        {
+          section: "booking",
+          enabled: true,
+          order: 7,
+          config: { variant: "modal-trigger", urgencyLabel: true },
+          content: {
+            headline: "24/7 Plumbing — Gurnee, IL",
+            primaryCtaLabel: "Book Now — Available 24/7",
+          },
+        },
+      ],
+    },
+  ];
+
+  // 1. Business-hours-only tenant -> ALL 24/7, day-and-night, any-time, and
+  //    Same-Day claims neutralized (including variantLabel, variantRationale,
+  //    sections, AEO keyFacts, urgency flags, and AI-invented bento hours).
+  const bizTenant = makeFinalCheckPlumber();
+  const bizVariants = sanitizeVariants(
+    rawAiVariants,
+    buildProfile(bizTenant),
+    "emergency",
+    extractTenantSectionContext(bizTenant),
+    null,
+  );
+  assert.equal(bizVariants.length, 1);
+  const bizV = bizVariants[0];
+  assert.ok(!/24\s*\/\s*7|day\s+and\s+night|same[- ]day/i.test(bizV.variantLabel));
+  assert.ok(
+    !/24\s*\/\s*7|day\s+and\s+night|same[- ]day/i.test(bizV.variantRationale),
+  );
+  const bizText = collectAllStrings(bizV.sections.map((s) => s.content)).join(
+    "\n",
+  );
+  assert.ok(
+    !/24\s*\/\s*7|24\s*hours?|day\s+and\s+night|any\s*time|same[- ]day/i.test(
+      bizText,
+    ),
+    `Business-hours AI variant leaked ungated claim copy:\n${bizText}`,
+  );
+  const bizBento = bizV.sections.find((s) => s.section === "bento-emergency");
+  assert.equal(bizBento?.config.operatingHours, "Mon-Fri 8AM-5PM, Sat 9AM-1PM");
+  assert.equal(bizBento?.config.responseMinutes, undefined);
+  assert.equal(bizBento?.config.dispatchFee, undefined);
+  assert.equal(bizBento?.config.brands, undefined);
+  assert.equal(
+    bizV.sections.find((s) => s.section === "trust")?.config.urgencyBadge,
+    false,
+  );
+  assert.equal(
+    bizV.sections.find((s) => s.section === "booking")?.config.urgencyLabel,
+    false,
+  );
+  assert.equal(
+    howItWorksContent(
+      bizV.sections.find((s) => s.section === "how-it-works"),
+    )?.steps?.[1]?.title,
+    "We Resolve It",
+  );
+  assert.equal(
+    faqContent(bizV.sections.find((s) => s.section === "faq"))?.items?.[0]
+      ?.question,
+    "Do you handle emergencies?",
+  );
+  const bizAeoFacts =
+    aeoContent(bizV.sections.find((s) => s.section === "answer-first-aeo"))
+      ?.items?.[0]?.keyFacts ?? [];
+  assert.ok(
+    !/24\s*\/\s*7|same[- ]day/i.test(bizAeoFacts.join(" ")),
+    `AEO keyFacts leaked ungated claims: ${bizAeoFacts.join(" | ")}`,
+  );
+
+  // 2. Blank-hours tenant -> AI-invented config.operatingHours: "Open 24 hours"
+  //    is stripped and MUST NOT self-unlock 24/7 claims.
+  const blankTenant = makeFinalCheckPlumber({ operatingHours: null });
+  const blankVariants = sanitizeVariants(
+    rawAiVariants,
+    buildProfile(blankTenant),
+    "emergency",
+    extractTenantSectionContext(blankTenant),
+    null,
+  );
+  const blankText = collectAllStrings(
+    blankVariants[0].sections.map((s) => s.content),
+  ).join("\n");
+  assert.ok(
+    !/24\s*\/\s*7|day\s+and\s+night|same[- ]day/i.test(blankText),
+    `Blank-hours AI variant self-unlocked 24/7 via AI-emitted bento hours:\n${blankText}`,
+  );
+  assert.equal(
+    blankVariants[0].sections.find((s) => s.section === "bento-emergency")
+      ?.config.operatingHours,
+    undefined,
+  );
+
+  // 3. Genuine 24/7 tenant -> 24/7 and day-and-night copy IS preserved
+  //    (while Same-Day Resolve remains neutralized unless tenant claimed same-day).
+  const roundClockTenant = makeFinalCheckPlumber({ operatingHours: "24/7" });
+  const roundClockVariants = sanitizeVariants(
+    rawAiVariants,
+    buildProfile(roundClockTenant),
+    "emergency",
+    extractTenantSectionContext(roundClockTenant),
+    null,
+  );
+  const rcV = roundClockVariants[0];
+  assert.match(rcV.variantLabel, /24\/7/);
+  assert.match(rcV.variantRationale, /24\/7/);
+  assert.match(rcV.variantRationale, /day and night/i);
+  assert.equal(
+    heroContent(rcV.sections.find((s) => s.section === "hero"))?.headline,
+    "24/7 Emergency Plumber in Gurnee",
+  );
+  assert.equal(
+    heroContent(rcV.sections.find((s) => s.section === "hero"))
+      ?.primaryCtaLabel,
+    "Book Now — Available 24/7",
+  );
+  assert.equal(
+    faqContent(rcV.sections.find((s) => s.section === "faq"))?.items?.[0]
+      ?.question,
+    "Do you offer 24/7 emergency service?",
+  );
+  assert.match(
+    faqContent(rcV.sections.find((s) => s.section === "faq"))?.items?.[0]
+      ?.answer ?? "",
+    /day and night/i,
+  );
+  assert.equal(
+    rcV.sections.find((s) => s.section === "trust")?.config.urgencyBadge,
+    true,
+  );
+  assert.equal(
+    rcV.sections.find((s) => s.section === "booking")?.config.urgencyLabel,
+    true,
+  );
+  assert.equal(
+    howItWorksContent(
+      rcV.sections.find((s) => s.section === "how-it-works"),
+    )?.steps?.[1]?.title,
+    "We Resolve It",
+    "24/7 hours alone must still neutralize Same-Day Resolve",
+  );
+});
+
+test("PR #381 R2 (5079748093): SEO keyword '24/7 plumber' alone does NOT unlock 24/7 copy", () => {
+  // 1. Tenant with NO entered operating hours and SEO keywords containing
+  //    "24/7 plumber" / "same-day repair" -> MUST NOT unlock 24/7 or same-day.
+  const keywordOnlyTenant = makeFinalCheckPlumber({ operatingHours: null });
+  const keywordOnlyWithSeo = {
+    ...keywordOnlyTenant,
+    brand_config: {
+      ...(keywordOnlyTenant.brand_config as unknown as Record<string, unknown>),
+      seo: {
+        target_keywords: ["24/7 plumber", "same-day drain cleaning"],
+        key_phrases: ["24/7 emergency plumber", "same-day repair"],
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const kwCtx = extractTenantSectionContext(keywordOnlyWithSeo);
+  assert.equal(kwCtx.claims247, false);
+  assert.equal(kwCtx.claimsSameDay, false);
+  assert.equal(tenantClaims247(kwCtx), false);
+  assert.equal(tenantClaimsSameDay(kwCtx), false);
+  assert.ok(
+    !/24\s*\/\s*7|same[- ]day/i.test(kwCtx.tenantClaimText ?? ""),
+    "SEO keywords must not be included in tenantClaimText",
+  );
+
+  const kwVariants = buildDeterministicVariants(
+    buildProfile(keywordOnlyWithSeo),
+    "emergency",
+    kwCtx,
+  );
+  for (const variant of kwVariants) {
+    const text = collectAllStrings(
+      variant.sections.map((s) => s.content),
+    ).join("\n");
+    assert.ok(
+      !/24\s*\/\s*7|day\s+and\s+night|any\s*time|same[- ]day/i.test(text),
+      `SEO keyword "24/7 plumber" must not unlock 24/7 or same-day copy:\n${text}`,
+    );
+    assert.equal(
+      variant.sections.find((s) => s.section === "trust")?.config.urgencyBadge,
+      false,
+    );
+    assert.equal(
+      variant.sections.find((s) => s.section === "booking")?.config
+        .urgencyLabel,
+      false,
+    );
+  }
+
+  // 2. Business-hours tenant with string SEO keyword "24/7 plumber" -> also false
+  const bizWithSeoString = extractTenantSectionContext({
+    brand_config: {
+      operating_hours: "Mon-Fri 8AM-5PM",
+      seo: {
+        target_keywords: "24/7 plumber, emergency plumbing",
+        key_phrases: "24/7 plumber near me",
+      },
+    },
+  });
+  assert.equal(bizWithSeoString.claims247, false);
+  assert.equal(tenantClaims247(bizWithSeoString), false);
+
+  // 3. Explicit tenant-entered claim field (USP) when no hours were entered
+  //    STILL unlocks 24/7, proving explicit claim fields remain supported.
+  const explicitClaimCtx = extractTenantSectionContext(
+    makeFinalCheckPlumber({
+      operatingHours: null,
+      usp: "24/7 emergency plumbing across Lake County",
+    }),
+  );
+  assert.equal(explicitClaimCtx.claims247, true);
+  assert.equal(tenantClaims247(explicitClaimCtx), true);
 });
