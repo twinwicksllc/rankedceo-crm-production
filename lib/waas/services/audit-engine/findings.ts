@@ -136,6 +136,12 @@ export interface OpportunityInputs {
     fix: string;
     impact: string;
   }>;
+  /**
+   * Whether Google Business Profile data was actually measured/connected.
+   * When explicitly false, GBP-dependent recommendations are suppressed so
+   * unmeasured audits never imply GBP findings.
+   */
+  gbpMeasured?: boolean | null;
   onPage: ReadonlyArray<{
     id: string;
     title: string;
@@ -268,6 +274,58 @@ export function hasPersistedHomepageMetaDescription(
   );
 }
 
+const GBP_FINDING_TYPES = new Set([
+  "gbp-not-found",
+  "gbp-incomplete",
+  "nap-mismatch",
+  "review-gap",
+  "google-business-profile",
+]);
+
+/**
+ * Return true if a finding/issue/opportunity depends on Google Business Profile
+ * (GBP) data or recommends GBP actions. Used to suppress GBP-dependent
+ * recommendations when GBP was not measured or no listing was connected.
+ */
+export function isGbpDependentFinding(
+  type: string | undefined,
+  description?: string | undefined,
+): boolean {
+  const normalizedType = (type ?? "")
+    .toLowerCase()
+    .replace(/[_\s-]+/g, "-")
+    .trim();
+  if (
+    GBP_FINDING_TYPES.has(normalizedType) ||
+    normalizedType.startsWith("gbp-") ||
+    normalizedType.includes("-gbp-") ||
+    normalizedType.endsWith("-gbp") ||
+    normalizedType.startsWith("google-business-profile")
+  ) {
+    return true;
+  }
+  const desc = (description ?? "").toLowerCase();
+  return (
+    desc.includes("google business profile") ||
+    desc.includes("google my business") ||
+    /\bgbp\b/.test(desc)
+  );
+}
+
+/**
+ * Suppresses GBP-dependent findings when GBP was not measured/connected.
+ * When `gbpMeasured` is true, returns a shallow copy of the original list.
+ */
+export function filterUnmeasuredGbpFindings<
+  T extends { type?: string; description?: string },
+>(items: readonly T[] | null | undefined, gbpMeasured: boolean): T[] {
+  if (!Array.isArray(items)) return [];
+  if (gbpMeasured) return [...items];
+  return items.filter(
+    (item) => !isGbpDependentFinding(item.type, item.description),
+  );
+}
+
 /**
  * Takes the first N of each source (callers pass them best-first), pools them,
  * and ranks the pool by impact then effort. On-page "info" findings are not
@@ -290,6 +348,8 @@ export function buildOpportunities(
         (o) => !isMissingMetaDescriptionFinding(o.id, o.title),
       )
     : input.speed;
+  const suppressGbp = input.gbpMeasured === false;
+  const reconciledGbp = suppressGbp ? [] : (input.gbp ?? []);
 
   const pool: AuditOpportunity[] = [
     ...input.missingKeywords
@@ -304,7 +364,7 @@ export function buildOpportunities(
       description: `${o.title} (saves ~${Math.round(o.savings_ms / 100) / 10}s)`,
       estimated_impact: normalizeImpact(o.impact),
     })),
-    ...(input.gbp ?? []).slice(0, MAX_GBP_OPPORTUNITIES).map((f) => ({
+    ...reconciledGbp.slice(0, MAX_GBP_OPPORTUNITIES).map((f) => ({
       type: f.id,
       description: `${f.title}. ${f.fix}`,
       estimated_impact: normalizeImpact(f.impact),
@@ -318,7 +378,10 @@ export function buildOpportunities(
         estimated_impact: normalizeImpact(f.impact),
       })),
   ];
-  return rankOpportunities(pool);
+  const filteredPool = suppressGbp
+    ? filterUnmeasuredGbpFindings(pool, false)
+    : pool;
+  return rankOpportunities(filteredPool);
 }
 
 /**
@@ -328,9 +391,14 @@ export function buildOpportunities(
  */
 export function taglineFromOpportunities(
   opportunities: readonly AuditOpportunity[] | null | undefined,
+  options?: { gbpMeasured?: boolean },
 ): string | null {
   if (!Array.isArray(opportunities)) return null;
-  const phrases = rankOpportunities(opportunities)
+  const eligible =
+    options?.gbpMeasured === false
+      ? filterUnmeasuredGbpFindings(opportunities, false)
+      : opportunities;
+  const phrases = rankOpportunities(eligible)
     .slice(0, 2)
     .filter((o) => o.type && o.estimated_impact === "high")
     .map((o) => humanizeFindingType(o.type));
