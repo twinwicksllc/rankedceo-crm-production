@@ -169,6 +169,24 @@ export interface OverallScoreV2 {
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
 
 /**
+ * Reconcile competitive position against search visibility.
+ * When a business has zero search visibility (ranks for 0 evaluated keywords),
+ * `100 - gapAnalysis.opportunityScore` can produce 100 simply because no
+ * competitor gaps were recorded. Never claim a positive competitive position
+ * when nothing ranks.
+ */
+export function reconcileCompetitiveScore(
+  visibility: number | null,
+  competitive: number | null,
+): number | null {
+  if (competitive == null) return null;
+  if (visibility != null && Math.round(clamp(visibility)) === 0) {
+    return 0;
+  }
+  return Math.round(clamp(competitive));
+}
+
+/**
  * Weighted score over the components that were actually measured. Weight of
  * missing components is shared proportionally, so a missing signal never
  * silently counts as 0 or as 100. Returns score 0 if nothing was measured.
@@ -176,7 +194,10 @@ const clamp = (n: number) => Math.max(0, Math.min(100, n));
 export function computeOverallScoreV2(inputs: ScoreInputs): OverallScoreV2 {
   const values: Record<ScoreComponentKey, number | null> = {
     visibility: inputs.visibility,
-    competitive: inputs.competitive,
+    competitive: reconcileCompetitiveScore(
+      inputs.visibility,
+      inputs.competitive,
+    ),
     local_pack: inputs.localPack,
     gbp: inputs.gbp,
     on_page: inputs.onPage,
@@ -243,6 +264,8 @@ export interface StoredScoreSummary {
   seo_score: number;
   mobile_score: number;
   accessibility_score: number;
+  measured_keywords?: number;
+  evaluated_keywords?: number;
   score_version?: number;
   overall_score_components?: Array<{
     label: string;
@@ -280,19 +303,58 @@ export function getDisplayScore(summary: StoredScoreSummary): DisplayScore {
     Array.isArray(summary.overall_score_components) &&
     typeof summary.overall_score === "number"
   ) {
-    const components = summary.overall_score_components.map((c) => ({
+    const rawComponents = summary.overall_score_components.map((c) => ({
       label: c.label,
       weight: c.weight,
       score: c.score,
       contribution: c.contribution,
       measured: c.measured ?? c.score != null,
     }));
-    const score = Math.round(summary.overall_score);
+
+    const visibilityComp = rawComponents.find(
+      (c) => c.label === "Google search visibility",
+    );
+    const hasZeroVisibility =
+      (visibilityComp?.measured && visibilityComp.score === 0) ||
+      (summary.measured_keywords === 0 && (summary.evaluated_keywords ?? 0) > 0);
+
+    let adjusted = false;
+    const components = rawComponents.map((c) => {
+      if (
+        hasZeroVisibility &&
+        c.label === "Competitive position" &&
+        c.measured &&
+        c.score != null &&
+        c.score > 0
+      ) {
+        adjusted = true;
+        return { ...c, score: 0, contribution: 0 };
+      }
+      return c;
+    });
+
+    const score = adjusted
+      ? Math.round(
+          components.reduce(
+            (sum, c) =>
+              !c.measured || c.score == null ? sum : sum + c.score * c.weight,
+            0,
+          ),
+        )
+      : Math.round(summary.overall_score);
+
+    const formula = adjusted
+      ? components
+          .filter((c) => c.measured)
+          .map((c) => `${Math.round(c.weight * 100)}% ${c.label}`)
+          .join(" + ")
+      : (summary.overall_score_formula ?? "");
+
     return {
       version: summary.score_version,
       score,
       grade: gradeFromScore(score),
-      formula: summary.overall_score_formula ?? "",
+      formula,
       components,
       notMeasured: components.filter((c) => !c.measured).map((c) => c.label),
     };
