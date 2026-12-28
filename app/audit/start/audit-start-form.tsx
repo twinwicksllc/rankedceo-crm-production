@@ -15,11 +15,7 @@ type AuditRunResponse = {
   error?: string;
 };
 
-function AuditStartFormContent({
-  discoveryAvailable: _discoveryAvailable,
-}: {
-  discoveryAvailable: boolean;
-}) {
+function AuditStartFormContent() {
   const router = useRouter();
   const { theme } = useOnboardingTheme();
   const isLight = theme === "light";
@@ -371,14 +367,11 @@ function AuditStartFormContent({
   );
 }
 
-export function AuditStartForm({
-  discoveryAvailable = false,
-}: {
-  discoveryAvailable?: boolean;
-}) {
+export function AuditStartForm(props: { discoveryAvailable?: boolean }) {
+  void props.discoveryAvailable;
   return (
     <OnboardingThemeProvider>
-      <AuditStartFormContent discoveryAvailable={discoveryAvailable} />
+      <AuditStartFormContent />
     </OnboardingThemeProvider>
   );
 }
