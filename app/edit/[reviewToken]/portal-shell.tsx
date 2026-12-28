@@ -108,8 +108,14 @@ export function PortalShell({
 }: PortalShellProps) {
   const router = useRouter();
   const buildReady = isStarterBuildReady(portalData?.siteStatus);
-  const awaitingBuild = isAwaitingBuild(session) && !buildReady;
-  const visibleTabs = awaitingBuild
+  // Keep editor tabs (Edit/Layout/History) tied to a selectable variant so the
+  // shell never exposes tabs that page.tsx's `resolvePortalTab` still redirects
+  // to Overview; gate Preview separately on build readiness.
+  const editorAwaitingVariant = isAwaitingBuild(session);
+  const canEdit = !editorAwaitingVariant;
+  const awaitingBuild = editorAwaitingVariant && !buildReady;
+  const canPreview = !awaitingBuild;
+  const visibleTabs = editorAwaitingVariant
     ? TABS.filter((t) => !isEditorTab(t.id))
     : TABS;
   const previewUrl = buildClientPreviewUrl(session.reviewToken);
@@ -225,7 +231,7 @@ export function PortalShell({
               )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {!awaitingBuild && (
+            {canPreview && (
               <a
                 href={previewUrl}
                 target="_blank"
@@ -292,6 +298,7 @@ export function PortalShell({
               reviewToken={session.reviewToken}
               data={portalData}
               awaitingBuild={awaitingBuild}
+              canEdit={canEdit}
               onGoToEdit={() => navigateTab("edit")}
               onGoToHistory={() => navigateTab("history")}
             />
