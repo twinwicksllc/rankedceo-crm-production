@@ -41,6 +41,7 @@ import { StatusStrip, isStarterBuildReady } from "./status-strip";
 import { AuditScoreComparisonCard } from "./audit-score-card";
 import { WAAS_PLAN_DISPLAY } from "@/lib/waas/billing-config";
 import { buildClientPreviewUrl } from "@/lib/waas/templates/preview-url";
+import { findTemplateBySlug, getTemplate } from "@/lib/waas/templates/registry";
 
 /** The one wording for the free starter build, shared by the portal states. */
 export const STARTER_BUILD_LABEL =
@@ -339,9 +340,10 @@ function SiteReadyCTA({
   canEdit: boolean;
   onGoToEdit: () => void;
 }) {
-  const templateDisplay = templateSlug
-    ? templateSlug.charAt(0).toUpperCase() +
-      templateSlug.slice(1).replace(/-/g, " ")
+  const normalizedSlug = templateSlug?.trim().toLowerCase() || null;
+  const templateDisplay = normalizedSlug
+    ? (findTemplateBySlug(normalizedSlug)?.name ??
+        getTemplate(normalizedSlug).name)
     : null;
 
   return (
