@@ -153,6 +153,16 @@ export interface OpportunityInputs {
 export function buildOpportunities(
   input: OpportunityInputs,
 ): Array<AuditOpportunity & { effort: AuditOpportunityEffort }> {
+  // Reconcile contradictory meta-description findings: if the real crawl found
+  // a meta description (e.g. flagged only for length), drop any stale
+  // "missing meta description" finding so the report cannot contradict itself.
+  const hasPresentMetaDescription = input.onPage.some(
+    (f) => f.id === "on_page_meta_description_length",
+  );
+  const reconciledOnPage = hasPresentMetaDescription
+    ? input.onPage.filter((f) => f.id !== "on_page_missing_meta_description")
+    : input.onPage;
+
   const pool: AuditOpportunity[] = [
     ...input.missingKeywords
       .slice(0, MAX_MISSING_KEYWORD_OPPORTUNITIES)
@@ -171,7 +181,7 @@ export function buildOpportunities(
       description: `${f.title}. ${f.fix}`,
       estimated_impact: normalizeImpact(f.impact),
     })),
-    ...input.onPage
+    ...reconciledOnPage
       .filter((f) => f.severity !== "info")
       .slice(0, MAX_ON_PAGE_OPPORTUNITIES)
       .map((f) => ({
