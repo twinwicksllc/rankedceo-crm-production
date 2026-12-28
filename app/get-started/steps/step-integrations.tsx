@@ -258,7 +258,7 @@ export function StepIntegrations({
               {...register("primary_cta")}
               id="integrations-primary-cta"
               type="text"
-              placeholder="Book My Free Estimate"
+              placeholder="Request Service"
               className="w-full h-12 px-4 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-300 dark:border-white/10 focus:border-blue-500/60 text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-white/25 text-sm outline-none focus:ring-2 focus:ring-blue-500/20 transition-all"
             />
           </div>
@@ -403,7 +403,7 @@ export function StepIntegrations({
             {...register("key_phrases")}
             id="integrations-key-phrases"
             type="text"
-            placeholder="same-day service, family-owned, licensed & insured"
+            placeholder="family-owned, local technicians, clear communication"
             className="w-full h-12 px-4 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-300 dark:border-white/10 focus:border-blue-500/60 text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-white/25 text-sm outline-none focus:ring-2 focus:ring-blue-500/20 transition-all"
           />
         </div>
