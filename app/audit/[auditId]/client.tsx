@@ -30,12 +30,17 @@ import { FixRankingsModal } from "@/components/audit/fix-rankings-modal";
 import { AdvantagePointHeader } from "@/components/advantagepoint/header";
 import {
   EFFORT_LABEL,
+  filterUnmeasuredGbpFindings,
   hasPersistedHomepageMetaDescription,
   humanizeFindingType,
   isMissingMetaDescriptionFinding,
   rankOpportunities,
 } from "@/lib/waas/services/audit-engine/findings";
-import { gbpStatusLabel } from "@/lib/waas/services/audit-engine/gbp-summary";
+import {
+  gbpStatusLabel,
+  isGbpMeasured,
+} from "@/lib/waas/services/audit-engine/gbp-summary";
+import { hasCompetitorComparison } from "@/lib/waas/services/audit-engine/leaderboard";
 import {
   OnboardingThemeProvider,
   useOnboardingTheme,
@@ -462,6 +467,11 @@ function FullReport({
   const competitors = report.competitors?.length
     ? report.competitors.map((c) => c.url)
     : (audit.competitor_urls ?? []);
+  const hasCompetitorLeaderboard = hasCompetitorComparison(leaderboard);
+  const hasMeasuredCompetitors =
+    hasCompetitorLeaderboard ||
+    (leaderboard.length === 0 && (report.competitors?.length ?? 0) > 0);
+  const gbpMeasured = isGbpMeasured(report.gbp);
   const localPack = report.local_pack;
 
   const primaryKeyword = keywords[0] ?? "your industry";
@@ -480,19 +490,25 @@ function FullReport({
       typeof hasPersistedHomepageMetaDescription
     >[0],
   );
-  const reconciledTechnicalIssues = (report.technical_issues ?? []).filter(
-    (issue) =>
-      !(
-        crawlHasMetaDescription &&
-        isMissingMetaDescriptionFinding(issue.type, issue.description)
-      ),
+  const reconciledTechnicalIssues = filterUnmeasuredGbpFindings(
+    (report.technical_issues ?? []).filter(
+      (issue) =>
+        !(
+          crawlHasMetaDescription &&
+          isMissingMetaDescriptionFinding(issue.type, issue.description)
+        ),
+    ),
+    gbpMeasured,
   );
-  const reconciledOpportunities = (report.opportunities ?? []).filter(
-    (opp) =>
-      !(
-        crawlHasMetaDescription &&
-        isMissingMetaDescriptionFinding(opp.type, opp.description)
-      ),
+  const reconciledOpportunities = filterUnmeasuredGbpFindings(
+    (report.opportunities ?? []).filter(
+      (opp) =>
+        !(
+          crawlHasMetaDescription &&
+          isMissingMetaDescriptionFinding(opp.type, opp.description)
+        ),
+    ),
+    gbpMeasured,
   );
 
   return (
@@ -515,10 +531,11 @@ function FullReport({
         completedAt={audit.completed_at}
         maxTrackedPosition={maxTrackedPosition}
         audit={audit}
+        hasCompetitors={hasMeasuredCompetitors}
       />
 
-      {/* ── LEADERBOARD ───────────────────────────────────────────────────── */}
-      {leaderboard.length > 0 && (
+      {/* ── LEADERBOARD / COMPETITOR COMPARISON ───────────────────────────── */}
+      {hasCompetitorLeaderboard ? (
         <Section
           title="🏆 Google Ranking Leaderboard"
           subtitle={`Who dominates "${primaryKeyword}" in your area`}
@@ -530,7 +547,20 @@ function FullReport({
             maxTrackedPosition={maxTrackedPosition}
           />
         </Section>
-      )}
+      ) : !hasMeasuredCompetitors ? (
+        <Section
+          title="🔎 Competitor Comparison"
+          subtitle="No competitors were compared in this audit"
+        >
+          <RankingLeaderboard
+            entries={leaderboard}
+            keyword={primaryKeyword}
+            location={audit.location_detected ?? "your area"}
+            maxTrackedPosition={maxTrackedPosition}
+            noCompetitorsNote={report.competitor_discovery?.note}
+          />
+        </Section>
+      ) : null}
 
       {/* ── LOCAL PACK ────────────────────────────────────────────────────── */}
       {localPack && (
@@ -546,9 +576,29 @@ function FullReport({
       {report.gbp && (
         <Section
           title="🏢 Google Business Profile"
-          subtitle="How complete and consistent your Google listing is"
+          subtitle={
+            gbpMeasured
+              ? "How complete and consistent your Google listing is"
+              : gbpStatusLabel(report.gbp)
+          }
         >
-          <GbpCard gbp={report.gbp} />
+          {gbpMeasured || (report.gbp.places_checked ?? 0) > 0 ? (
+            <GbpCard gbp={report.gbp} />
+          ) : (
+            <p
+              style={{
+                margin: 0,
+                fontSize: "0.85rem",
+                lineHeight: 1.5,
+                color: isLight
+                  ? "rgba(15,23,42,0.68)"
+                  : "rgba(255,255,255,0.62)",
+              }}
+            >
+              Google Business Profile could not be measured in this audit. No
+              GBP-specific recommendations are included in this report.
+            </p>
+          )}
         </Section>
       )}
 
@@ -599,7 +649,7 @@ function FullReport({
       )}
 
       {/* ── GAP ANALYSIS ──────────────────────────────────────────────────── */}
-      {gapAnalysis && competitors.length > 0 && (
+      {gapAnalysis && hasMeasuredCompetitors && competitors.length > 0 && (
         <Section
           title="🎯 Competitor Gap Analysis"
           subtitle="Keywords your competitors are using to steal your leads"
@@ -615,7 +665,7 @@ function FullReport({
       )}
 
       {/* ── COMPETITOR BREAKDOWN ──────────────────────────────────────────── */}
-      {competitors.length > 0 && (
+      {hasMeasuredCompetitors && competitors.length > 0 && (
         <Section
           title="🔎 Competitor Deep Dive"
           subtitle="Individual breakdown of each competitor site"
@@ -653,17 +703,6 @@ function FullReport({
               );
             })}
           </div>
-        </Section>
-      )}
-
-      {competitors.length === 0 && report.competitor_discovery?.note && (
-        <Section
-          title="🔎 Competitor Deep Dive"
-          subtitle="Individual breakdown of each competitor site"
-        >
-          <p style={{ fontSize: "0.9rem", opacity: 0.8 }}>
-            {report.competitor_discovery.note}
-          </p>
         </Section>
       )}
 
@@ -746,6 +785,7 @@ function HeroSection({
   completedAt,
   maxTrackedPosition,
   audit,
+  hasCompetitors,
 }: {
   targetDomain: string;
   targetUrl: string;
@@ -756,6 +796,7 @@ function HeroSection({
   completedAt: string | null;
   maxTrackedPosition: number;
   audit: WaasAudit;
+  hasCompetitors: boolean;
 }) {
   const { theme } = useOnboardingTheme();
   const isLight = theme === "light";
@@ -1019,8 +1060,17 @@ function HeroSection({
               lineHeight: 1.2,
             }}
           >
-            <span style={{ color: "#EF4444" }}>{targetDomain}</span> vs.
-            Competitors
+            {hasCompetitors ? (
+              <>
+                <span style={{ color: "#EF4444" }}>{targetDomain}</span> vs.
+                Competitors
+              </>
+            ) : (
+              <>
+                <span style={{ color: "#EF4444" }}>{targetDomain}</span> Website
+                Audit
+              </>
+            )}
           </h1>
 
           <p
