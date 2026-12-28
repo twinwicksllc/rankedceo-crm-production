@@ -22,6 +22,8 @@ export interface WaasRevenueStats {
   mrr: number;
   arr: number;
   activePaidCount: number;
+  /** Tenants that paid the one-time launch fee, all-time. Not part of MRR/ARR. */
+  launchPaidCount: number;
   planBreakdown: Record<string, number>;
   recentSubscriptions: Array<{
     tenantId: string;
@@ -155,6 +157,12 @@ export async function getWaasRevenueStats(): Promise<
       .is("deleted_at", null)
       .order("created_at", { ascending: false });
     if (error) throw new Error(error.message);
+    // All-time, so archived tenants are deliberately included.
+    const launchRes = await supabase
+      .from("tenants")
+      .select("id", { count: "exact", head: true })
+      .not("launch_paid_at", "is", null);
+    if (launchRes.error) throw new Error(launchRes.error.message);
     const rows = (data ?? []) as Array<{
       id: string;
       brand_config: Record<string, unknown> | null;
@@ -205,6 +213,7 @@ export async function getWaasRevenueStats(): Promise<
         mrr,
         arr,
         activePaidCount: rows.length,
+        launchPaidCount: launchRes.count ?? 0,
         planBreakdown,
         recentSubscriptions,
       },
