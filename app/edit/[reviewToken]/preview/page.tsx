@@ -26,7 +26,10 @@ export const revalidate = 0;
 
 interface PreviewProps {
   params: Promise<{ reviewToken: string }>;
-  searchParams?: Promise<{ source?: string; variant?: string }>;
+  searchParams?: Promise<{
+    source?: string | string[];
+    variant?: string | string[];
+  }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -120,39 +123,58 @@ async function loadPreviewData(session: {
   // `?variant=<index>` to preview a specific generated variant. Client editor
   // preview defaults to the selected variant's `sections_json` so in-progress
   // variant edits render live.
+  if (session.requestedVariantIndex != null && session.source !== "active") {
+    const { data: requestedVariantRow, error: requestedVariantError } =
+      await supabase
+        .from("tenant_site_variants")
+        .select("sections_json, template_slug")
+        .eq("tenant_id", session.tenantId)
+        .eq("variant_index", session.requestedVariantIndex)
+        .maybeSingle();
+
+    if (requestedVariantError || !requestedVariantRow) {
+      return null;
+    }
+
+    const rowData = requestedVariantRow as {
+      sections_json?: unknown;
+      template_slug?: string | null;
+    };
+
+    if (
+      Array.isArray(rowData.sections_json) &&
+      rowData.sections_json.length > 0
+    ) {
+      return {
+        tenant,
+        sections: rowData.sections_json as SectionConfig[],
+        siteConfig: configRow,
+      };
+    }
+
+    // Requested variant exists but has empty sections: render that variant's
+    // template defaults directly without the active variant's overrides and
+    // without falling through to the client-selected variant.
+    const variantTemplateSlug =
+      typeof rowData.template_slug === "string" && rowData.template_slug.trim()
+        ? rowData.template_slug.trim()
+        : templateSlug;
+    const variantTemplate = getTemplate(variantTemplateSlug);
+    return {
+      tenant,
+      sections: resolveSections(variantTemplate.default_layout_json, []),
+      siteConfig: configRow,
+    };
+  }
+
   let sections: SectionConfig[] | null = null;
-  let requestedVariantTemplateSlug: string | null = null;
   const activeOverrides: SectionConfig[] = Array.isArray(
     configRow?.active_sections_json,
   )
     ? configRow.active_sections_json
     : [];
 
-  if (session.requestedVariantIndex != null && session.source !== "active") {
-    const { data: requestedVariantRow } = await supabase
-      .from("tenant_site_variants")
-      .select("sections_json, template_slug")
-      .eq("tenant_id", session.tenantId)
-      .eq("variant_index", session.requestedVariantIndex)
-      .maybeSingle();
-
-    const rowData = requestedVariantRow as {
-      sections_json?: unknown;
-      template_slug?: string | null;
-    } | null;
-    if (typeof rowData?.template_slug === "string" && rowData.template_slug) {
-      requestedVariantTemplateSlug = rowData.template_slug;
-    }
-    if (
-      Array.isArray(rowData?.sections_json) &&
-      rowData.sections_json.length > 0
-    ) {
-      sections = rowData.sections_json as SectionConfig[];
-    }
-  }
-
   if (
-    !sections &&
     session.source === "active" &&
     (activeOverrides.length > 0 || Boolean(configRow?.template_id))
   ) {
@@ -192,13 +214,7 @@ async function loadPreviewData(session: {
   }
 
   if (!sections) {
-    const fallbackTemplate = requestedVariantTemplateSlug
-      ? getTemplate(requestedVariantTemplateSlug)
-      : template;
-    sections = resolveSections(
-      fallbackTemplate.default_layout_json,
-      activeOverrides,
-    );
+    sections = resolveSections(template.default_layout_json, activeOverrides);
   }
 
   return { tenant, sections, siteConfig: configRow };
