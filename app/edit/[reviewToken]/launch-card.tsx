@@ -99,8 +99,7 @@ export function LaunchCard({ reviewToken, funnelStage, held }: LaunchCardProps) 
         <>
           <h2 className="text-base font-semibold text-slate-900">Launch my site</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Happy with your free starter build? Launch it and our team will polish it and
-            set it live{offer?.amountLabel ? ` for a one-time ${offer.amountLabel}` : ""}.
+            {`Happy with your free starter build? Launch it and our team will polish it and set it live${offer?.amountLabel ? ` for a one-time ${offer.amountLabel}` : ""}.`}
           </p>
           {returned === "cancelled" && (
             <p className="mt-2 text-xs text-slate-400">No payment was made. You can launch whenever you&apos;re ready.</p>
