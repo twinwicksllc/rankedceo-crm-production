@@ -69,6 +69,137 @@ const DRAFT_STORAGE_PREFIX = "waas_onboarding_draft";
 const BUSINESS_SUFFIX_RE =
   /\b(llc|l\.l\.c\.|inc|inc\.|incorporated|corp|corp\.|corporation|ltd|ltd\.|limited|co|co\.|company|pllc|lp|llp)\b/gi;
 
+const CONNECTOR_STOP_WORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "at",
+  "by",
+  "for",
+  "in",
+  "of",
+  "on",
+  "the",
+  "to",
+]);
+
+/**
+ * Common generic/trade words that alone (or only combined with other generic
+ * words) must never be treated as a distinctive business-name match.
+ */
+const GENERIC_BUSINESS_TOKENS = new Set([
+  "accounting",
+  "agency",
+  "air",
+  "all",
+  "american",
+  "associates",
+  "auto",
+  "automotive",
+  "bakery",
+  "best",
+  "builders",
+  "building",
+  "cafe",
+  "care",
+  "city",
+  "clean",
+  "cleaning",
+  "commercial",
+  "complete",
+  "conditioning",
+  "construction",
+  "consulting",
+  "contracting",
+  "contractor",
+  "contractors",
+  "control",
+  "cooling",
+  "county",
+  "craft",
+  "custom",
+  "dental",
+  "design",
+  "digital",
+  "door",
+  "doors",
+  "drain",
+  "electric",
+  "electrical",
+  "electrician",
+  "elite",
+  "enterprises",
+  "estate",
+  "experts",
+  "express",
+  "fencing",
+  "flooring",
+  "garage",
+  "group",
+  "handyman",
+  "heating",
+  "holdings",
+  "home",
+  "hvac",
+  "industries",
+  "insurance",
+  "landscaping",
+  "law",
+  "lawn",
+  "legal",
+  "local",
+  "maintenance",
+  "marketing",
+  "mechanical",
+  "media",
+  "medical",
+  "metro",
+  "moving",
+  "national",
+  "painting",
+  "partners",
+  "pest",
+  "plumber",
+  "plumbing",
+  "pool",
+  "premier",
+  "pro",
+  "pros",
+  "quality",
+  "real",
+  "realty",
+  "remodeling",
+  "repair",
+  "repairs",
+  "residential",
+  "restaurant",
+  "roofer",
+  "roofing",
+  "salon",
+  "security",
+  "service",
+  "services",
+  "sewer",
+  "shop",
+  "siding",
+  "solar",
+  "solutions",
+  "spa",
+  "specialists",
+  "storage",
+  "store",
+  "studio",
+  "supply",
+  "systems",
+  "tech",
+  "total",
+  "tree",
+  "water",
+  "window",
+  "windows",
+  "works",
+]);
+
 /**
  * Scope client-side draft storage keys by audit context so an audit-linked
  * arrival never collides with a direct visit or a different audit's draft.
@@ -84,9 +215,46 @@ export function getOnboardingDraftStorageKey(auditId?: string | null): string {
 function normalizeBusinessToken(value: string): string {
   return value
     .toLowerCase()
+    .replace(/['’]/g, "")
     .replace(BUSINESS_SUFFIX_RE, " ")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
+}
+
+function tokenizeMeaningful(normalized: string): string[] {
+  return normalized
+    .split(/\s+/)
+    .filter((token) => token.length >= 2 && !CONNECTOR_STOP_WORDS.has(token));
+}
+
+function hasDistinctiveToken(tokens: readonly string[]): boolean {
+  return tokens.some((token) => !GENERIC_BUSINESS_TOKENS.has(token));
+}
+
+/**
+ * Conservative token-set correspondence for genuine same-business name
+ * variants (e.g. "Acme Plumbing" vs "Acme Plumbing & Heating" or
+ * "The Acme Plumbing"). Rejects single-token partial matches (e.g. "Acme" or
+ * "Plumbing" vs "Acme Plumbing") and generic-only token subsets (e.g.
+ * "Plumbing Services" vs "Acme Plumbing Services").
+ */
+function hasStrictTokenCorrespondence(aNorm: string, bNorm: string): boolean {
+  const aTokens = Array.from(new Set(tokenizeMeaningful(aNorm)));
+  const bTokens = Array.from(new Set(tokenizeMeaningful(bNorm)));
+  if (aTokens.length === 0 || bTokens.length === 0) return false;
+
+  const bSet = new Set(bTokens);
+  if (aTokens.length === bTokens.length && aTokens.every((t) => bSet.has(t))) {
+    return hasDistinctiveToken(aTokens);
+  }
+
+  const [shorter, longer] =
+    aTokens.length <= bTokens.length ? [aTokens, bTokens] : [bTokens, aTokens];
+  if (shorter.length < 2) return false;
+  if (!hasDistinctiveToken(shorter)) return false;
+
+  const longerSet = new Set(longer);
+  return shorter.every((token) => longerSet.has(token));
 }
 
 function extractDomainRoot(urlOrHost: string | null | undefined): string {
@@ -134,8 +302,7 @@ export function isDraftBusinessCompatibleWithAudit(
     return (
       draftNorm === candidate ||
       draftCompact === candidateCompact ||
-      draftCompact.includes(candidateCompact) ||
-      candidateCompact.includes(draftCompact)
+      hasStrictTokenCorrespondence(draftNorm, candidate)
     );
   });
 }
