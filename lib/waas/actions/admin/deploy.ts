@@ -48,7 +48,7 @@ export async function getDeployReadiness(
       supabase
         .from("tenant_site_config")
         .select(
-          "meta_title, meta_description, og_image_url, custom_css, active_sections_json, template_id, client_selected_template_slug, client_selected_at, client_feedback_submitted_at, client_mix_submitted_at, site_templates(slug, default_layout_json)",
+          "meta_title, meta_description, og_image_url, custom_css, active_sections_json, template_id, client_selected_template_slug, client_selected_at, client_feedback_submitted_at, client_mix_submitted_at, site_templates(slug)",
         )
         .eq("tenant_id", tenantId)
         .single(),
