@@ -37,12 +37,84 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
+function extractItemString(entry: unknown): string | null {
+  if (typeof entry === "string") {
+    const cleaned = entry.replace(/^[-•*]\s+/, "").trim();
+    return cleaned || null;
+  }
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    const rec = entry as Record<string, unknown>;
+    for (const key of ["title", "name", "label", "service"]) {
+      const candidate = rec[key];
+      if (typeof candidate === "string" && candidate.trim()) {
+        return candidate.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function dedupeCaseInsensitive(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
 function extractList(value: unknown): string[] {
-  if (typeof value !== "string") return [];
-  return value
-    .split(/[\n,;|]/)
-    .map((item) => item.trim())
-    .filter(Boolean);
+  if (typeof value === "string") {
+    const items = value
+      .split(/[\n,;|]/)
+      .map((item) => item.replace(/^[-•*]\s+/, "").trim())
+      .filter(Boolean);
+    return dedupeCaseInsensitive(items);
+  }
+  if (Array.isArray(value)) {
+    const items = value
+      .map(extractItemString)
+      .filter((item): item is string => Boolean(item));
+    return dedupeCaseInsensitive(items);
+  }
+  return [];
+}
+
+function extractTenantServices(tenant: WaasTenant): string[] {
+  const tenantRec = asRecord(tenant);
+  const brand = asRecord(tenant.brand_config);
+  const content = asRecord(brand.content);
+  const intake = asRecord(brand.intake_profile);
+
+  const candidates: unknown[] = [
+    intake.services_offered,
+    intake.services,
+    brand.services_offered,
+    brand.services,
+    brand.selected_services,
+    content.services_offered,
+    content.services,
+    tenantRec.services_offered,
+    tenantRec.services,
+  ];
+
+  for (const candidate of candidates) {
+    const extracted = extractList(candidate);
+    if (extracted.length > 0) {
+      return extracted;
+    }
+  }
+
+  return [];
 }
 
 function cloneSections(sections: SectionConfig[]): SectionConfig[] {
@@ -97,57 +169,56 @@ function buildProfile(tenant: WaasTenant): GenerationProfile {
   const content = asRecord(brand.content);
   const seo = asRecord(brand.seo);
   const intake = asRecord(brand.intake_profile);
+  const contact = asRecord(brand.contact);
 
   const businessName =
-    typeof brand.business_name === "string" && brand.business_name.trim()
-      ? brand.business_name.trim()
-      : (tenant.legal_name ?? "Your Business");
+    nonEmptyString(brand.business_name) ??
+    nonEmptyString(tenant.legal_name) ??
+    "Your Business";
 
   const trade =
-    tenant.primary_trade ?? tenant.target_industry ?? "Local service";
+    nonEmptyString(tenant.primary_trade) ??
+    nonEmptyString(tenant.target_industry) ??
+    "Local service";
+
+  const resolvedCity =
+    nonEmptyString(tenant.city) ?? nonEmptyString(contact.city);
+  const resolvedState =
+    nonEmptyString(tenant.state) ?? nonEmptyString(contact.state);
+  const location =
+    nonEmptyString(tenant.target_location) ??
+    ([resolvedCity, resolvedState].filter(Boolean).join(", ") ||
+      "your local area");
+
+  const targetAudience =
+    nonEmptyString(intake.target_audience) ??
+    nonEmptyString(brand.target_audience) ??
+    nonEmptyString(content.target_audience) ??
+    "Homeowners and local businesses";
 
   return {
     businessName,
     trade,
-    industry: tenant.target_industry ?? trade,
-    location:
-      tenant.target_location ??
-      ([tenant.city, tenant.state].filter(Boolean).join(", ") ||
-        "your local area"),
+    industry: nonEmptyString(tenant.target_industry) ?? trade,
+    location,
     usp:
-      typeof tenant.usp === "string" && tenant.usp.trim()
-        ? tenant.usp.trim()
-        : typeof content.usp === "string" && content.usp.trim()
-          ? content.usp.trim()
-          : "Trusted local service with fast response",
-    tagline:
-      typeof brand.tagline === "string" && brand.tagline.trim()
-        ? brand.tagline.trim()
-        : "",
-    primaryCta:
-      typeof content.primary_cta === "string" && content.primary_cta.trim()
-        ? content.primary_cta.trim()
-        : "Book a Free Estimate",
+      nonEmptyString(tenant.usp) ??
+      nonEmptyString(content.usp) ??
+      "Trusted local service with fast response",
+    tagline: nonEmptyString(brand.tagline) ?? "",
+    primaryCta: nonEmptyString(content.primary_cta) ?? "Book a Free Estimate",
     aboutNarrative:
-      typeof content.about_narrative === "string" &&
-      content.about_narrative.trim()
-        ? content.about_narrative.trim()
-        : `${businessName} helps customers in ${tenant.target_location ?? "the local area"} with reliable ${trade.toLowerCase()} services.`,
+      nonEmptyString(content.about_narrative) ??
+      `${businessName} helps customers in ${location} with reliable ${trade.toLowerCase()} services.`,
     valuePropositions: extractList(content.value_propositions),
-    keyPhrases: extractList(seo.key_phrases),
-    targetAudience:
-      typeof intake.target_audience === "string"
-        ? intake.target_audience
-        : "Homeowners and local businesses",
-    tone:
-      typeof brand.tone === "string" && brand.tone.trim()
-        ? brand.tone.trim()
-        : "Professional",
-    serviceArea:
-      typeof seo.service_area === "string" && seo.service_area.trim()
-        ? seo.service_area.trim()
-        : (tenant.target_location ?? "Local area"),
-    services: extractList(intake.services_offered),
+    keyPhrases: extractList([
+      ...extractList(seo.key_phrases),
+      ...extractList(seo.target_keywords),
+    ]),
+    targetAudience,
+    tone: nonEmptyString(brand.tone) ?? "Professional",
+    serviceArea: nonEmptyString(seo.service_area) ?? location,
+    services: extractTenantServices(tenant),
   };
 }
 
@@ -216,7 +287,7 @@ function buildDeterministicVariants(
   const services =
     profile.services.length > 0
       ? profile.services
-          .slice(0, 6)
+          .slice(0, 12)
           .map((service) => ({
             title: service,
             description: `${service} handled by trained professionals.`,
