@@ -5,6 +5,8 @@ import {
   extractTenantSectionContext,
   findTemplateBySlug,
   getTemplate,
+  tenantClaims247,
+  tenantClaimsSameDay,
   type TenantSectionContext,
 } from "@/lib/waas/templates/registry";
 import { extractSelectedTemplateSlugFromBrandConfig } from "@/lib/waas/templates/site-template-db";
@@ -28,6 +30,7 @@ interface GenerationProfile {
   usp: string;
   tagline: string;
   primaryCta: string;
+  hasCustomPrimaryCta: boolean;
   aboutNarrative: string;
   valuePropositions: string[];
   keyPhrases: string[];
@@ -171,7 +174,7 @@ function normalizeOrder(sections: SectionConfig[]): SectionConfig[] {
   );
 }
 
-function buildProfile(tenant: WaasTenant): GenerationProfile {
+export function buildProfile(tenant: WaasTenant): GenerationProfile {
   const brand = asRecord(tenant.brand_config);
   const content = asRecord(brand.content);
   const seo = asRecord(brand.seo);
@@ -215,7 +218,8 @@ function buildProfile(tenant: WaasTenant): GenerationProfile {
       nonEmptyString(content.usp) ??
       "Trusted local service with fast response",
     tagline: nonEmptyString(brand.tagline) ?? "",
-    primaryCta: nonEmptyString(content.primary_cta) ?? "Book a Free Estimate",
+    primaryCta: nonEmptyString(content.primary_cta) ?? "Request Service",
+    hasCustomPrimaryCta: Boolean(nonEmptyString(content.primary_cta)),
     aboutNarrative:
       nonEmptyString(content.about_narrative) ??
       `${businessName} helps customers in ${location} with reliable ${trade.toLowerCase()} services.`,
@@ -232,9 +236,27 @@ function buildProfile(tenant: WaasTenant): GenerationProfile {
   };
 }
 
-function buildFaqContent(profile: GenerationProfile): FAQSectionContent {
+function buildFaqContent(
+  profile: GenerationProfile,
+  templateSlug: string,
+  allow247: boolean,
+): FAQSectionContent {
   const propositions = profile.valuePropositions.slice(0, 3);
   const items = [
+    ...(templateSlug === "emergency"
+      ? [
+          allow247
+            ? {
+                question: "Do you offer 24/7 emergency service?",
+                answer: `Yes — ${profile.businessName} responds to emergency calls day and night.`,
+              }
+            : {
+                question: "Do you handle emergencies?",
+                answer:
+                  "Call us and we'll help as quickly as we can during our business hours.",
+              },
+        ]
+      : []),
     {
       question: `Do you offer ${profile.trade.toLowerCase()} service across ${profile.serviceArea}?`,
       answer: `Yes. We provide coverage across ${profile.serviceArea} and surrounding areas depending on project scope.`,
@@ -267,7 +289,33 @@ function buildFaqContent(profile: GenerationProfile): FAQSectionContent {
 
 function buildProcessContent(
   profile: GenerationProfile,
+  templateSlug: string,
+  allowSameDay: boolean,
 ): HowItWorksSectionContent {
+  if (templateSlug === "emergency") {
+    return {
+      eyebrow: "How It Works",
+      headline: `Fast ${profile.trade} Process`,
+      intro: "Simple steps from first call to completed repair.",
+      steps: [
+        {
+          title: "Call Us",
+          description: `Tell us what's happening in ${profile.location} so we can prioritize your request.`,
+        },
+        {
+          title: "We Dispatch",
+          description:
+            "We confirm current availability and get a technician scheduled promptly.",
+        },
+        {
+          title: allowSameDay ? "Same-Day Resolve" : "We Resolve It",
+          description:
+            "Our team completes the work and confirms everything meets expectations.",
+        },
+      ],
+    };
+  }
+
   return {
     eyebrow: "How It Works",
     headline: `A Clear ${profile.trade} Process`,
@@ -290,11 +338,13 @@ function buildProcessContent(
   };
 }
 
-function buildDeterministicVariants(
+export function buildDeterministicVariants(
   profile: GenerationProfile,
   selectedTemplateSlug?: string | null,
   tenantContext?: TenantSectionContext,
 ): GeneratedSiteVariant[] {
+  const allow247 = tenantClaims247(tenantContext);
+  const allowSameDay = tenantClaimsSameDay(tenantContext);
   const services =
     profile.services.length > 0
       ? profile.services
@@ -372,14 +422,27 @@ function buildDeterministicVariants(
     let sections = cloneSections(
       getTemplate(base.templateSlug).default_layout_json,
     );
+    const isEmergency = base.templateSlug === "emergency";
+    const emergencyCta = profile.hasCustomPrimaryCta
+      ? profile.primaryCta
+      : allow247
+        ? "Book Now — Available 24/7"
+        : "Book Now";
+    const emergencyTitle = allow247
+      ? `24/7 ${profile.trade} — ${profile.location}`
+      : `${profile.trade} — ${profile.location}`;
 
     sections = upsertSection(sections, "hero", {
       enabled: true,
       content: {
-        eyebrow: profile.tone,
+        eyebrow: isEmergency ? emergencyTitle : profile.tone,
         headline: profile.usp,
-        subheadline: `Serving ${profile.location}. ${profile.tagline || `${profile.businessName} delivers reliable results.`}`,
-        primaryCtaLabel: profile.primaryCta,
+        subheadline: isEmergency
+          ? allow247
+            ? `Reach us any time — we respond to ${profile.location} emergencies fast.`
+            : `Serving ${profile.location}. ${profile.tagline || `${profile.businessName} responds to urgent requests during business hours.`}`
+          : `Serving ${profile.location}. ${profile.tagline || `${profile.businessName} delivers reliable results.`}`,
+        primaryCtaLabel: isEmergency ? emergencyCta : profile.primaryCta,
       },
     });
 
@@ -397,9 +460,13 @@ function buildDeterministicVariants(
       enabled: true,
       content: {
         eyebrow: "Get Started",
-        headline: "Schedule Your Consultation",
-        subheadline: "Pick a convenient time and we will handle the rest.",
-        primaryCtaLabel: profile.primaryCta,
+        headline: isEmergency ? emergencyTitle : "Schedule Your Consultation",
+        subheadline: isEmergency
+          ? allow247
+            ? `Reach us any time — we respond to ${profile.location} emergencies fast.`
+            : `Contact us for urgent help — we respond to ${profile.location} emergencies during our business hours.`
+          : "Pick a convenient time and we will handle the rest.",
+        primaryCtaLabel: isEmergency ? emergencyCta : profile.primaryCta,
       },
     });
 
@@ -409,13 +476,13 @@ function buildDeterministicVariants(
     });
 
     sections = upsertSection(sections, "faq", {
-      enabled: base.variantIndex !== 1,
-      content: buildFaqContent(profile),
+      enabled: isEmergency || base.variantIndex !== 1,
+      content: buildFaqContent(profile, base.templateSlug, allow247),
     });
 
     sections = upsertSection(sections, "how-it-works", {
-      enabled: base.variantIndex !== 2,
-      content: buildProcessContent(profile),
+      enabled: isEmergency || base.variantIndex !== 2,
+      content: buildProcessContent(profile, base.templateSlug, allowSameDay),
     });
 
     sections = upsertSection(sections, "trust", {
@@ -485,19 +552,29 @@ function sanitizeSectionsRaw(value: unknown): SectionConfig[] {
         typeof row.section === "string" &&
         allowed.includes(row.section as SectionId),
     )
-    .map((row, index) => ({
-      section: row.section as SectionId,
-      enabled: typeof row.enabled === "boolean" ? row.enabled : true,
-      order: typeof row.order === "number" ? row.order : index + 1,
-      config:
+    .map((row, index) => {
+      const section = row.section as SectionId;
+      const rawConfig =
         row.config && typeof row.config === "object"
-          ? (row.config as Record<string, unknown>)
-          : {},
-      content:
-        row.content && typeof row.content === "object"
-          ? (row.content as Record<string, unknown>)
-          : undefined,
-    }));
+          ? { ...(row.config as Record<string, unknown>) }
+          : {};
+      // Never let AI generation persist unentered brands or fabricated dispatch metrics.
+      if (section === "bento-emergency") {
+        delete rawConfig.brands;
+        delete rawConfig.responseMinutes;
+        delete rawConfig.dispatchFee;
+      }
+      return {
+        section,
+        enabled: typeof row.enabled === "boolean" ? row.enabled : true,
+        order: typeof row.order === "number" ? row.order : index + 1,
+        config: rawConfig,
+        content:
+          row.content && typeof row.content === "object"
+            ? (row.content as Record<string, unknown>)
+            : undefined,
+      };
+    });
 }
 
 function sanitizeVariants(
@@ -557,6 +634,9 @@ async function generateWithGemini(
     ? `All 3 variants MUST use templateSlug "${enforcedTemplate.slug}" (${enforcedTemplate.name}).`
     : "Allowed templateSlug values: modern, bold, trust-first.";
 
+  const allow247 = tenantClaims247(tenantContext);
+  const allowSameDay = tenantClaimsSameDay(tenantContext);
+
   const prompt = [
     "Generate exactly 3 website variants for a local business based on onboarding data.",
     "Return ONLY valid JSON as an array of 3 items.",
@@ -565,6 +645,13 @@ async function generateWithGemini(
     "Allowed section values: hero, answer-first-aeo, bento-emergency, services, trust, financing, booking, reviews, about, faq, how-it-works, gallery.",
     templateConstraint,
     "Use onboarding inputs as source of truth; do not invent factual claims or certifications.",
+    "Never populate bento-emergency config.brands, config.responseMinutes, or config.dispatchFee unless explicitly provided by the business.",
+    !allow247
+      ? "Do NOT claim 24/7 availability, 24-hour service, day-and-night response, or any-time availability (even if the template is named '24/7 Response'). Use neutral emergency/urgent copy that respects the business's actual operating hours."
+      : "",
+    !allowSameDay
+      ? "Do NOT claim same-day resolution or same-day availability unless explicitly stated by the business."
+      : "",
     "Never invent customer reviews, testimonials, star ratings, or review counts. For the reviews section return only eyebrow, headline, and subheadline.",
     "Use the business USP, tagline, CTA, and about narrative as core source text.",
     "",
