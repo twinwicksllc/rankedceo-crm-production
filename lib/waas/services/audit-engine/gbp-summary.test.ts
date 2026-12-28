@@ -252,6 +252,118 @@ describe("gbpSummaryLines", () => {
     assert.doesNotMatch(textWithoutGbp, /Address on your website:/);
     assert.doesNotMatch(textWithoutGbp, /Name on your website:/);
   });
+
+  it("degrades invalid nap.status ('broken' or prototype keys) to the unknown label without 'undefined'", () => {
+    for (const badStatus of ["broken", "toString", "constructor", undefined, null]) {
+      const text = gbpSummaryLines(
+        makeGbp({
+          nap: { status: badStatus },
+        }),
+      ).join("\n");
+      assert.match(
+        text,
+        /Name, address and phone: Could not be compared\./,
+      );
+      assert.doesNotMatch(text, /undefined|function|\[object Object\]/);
+    }
+  });
+
+  it("renders not-measured copy instead of 'undefined' when nap.site and nap.gbp are empty objects or missing fields", () => {
+    const emptyText = gbpSummaryLines(
+      makeGbp({
+        nap: {
+          status: "mismatch",
+          phone: "mismatch",
+          address: "mismatch",
+          name: "mismatch",
+          site: {},
+          gbp: {},
+        },
+      }),
+    ).join("\n");
+
+    assert.match(
+      emptyText,
+      /Phone on your website: not measured\. On Google: not measured\./,
+    );
+    assert.match(
+      emptyText,
+      /Address on your website: not measured\. On Google: not measured\./,
+    );
+    assert.match(
+      emptyText,
+      /Name on your website: not measured\. On Google: not measured\./,
+    );
+    assert.doesNotMatch(emptyText, /undefined|null|\[object Object\]/);
+
+    const partialText = gbpSummaryLines(
+      makeGbp({
+        nap: {
+          status: "mismatch",
+          phone: "mismatch",
+          site: { phone: "(512) 555-9999" },
+          gbp: { phone: {} },
+        },
+      }),
+    ).join("\n");
+    assert.match(
+      partialText,
+      /Phone on your website: \(512\) 555-9999\. On Google: not measured\./,
+    );
+    assert.doesNotMatch(partialText, /undefined|\[object Object\]/);
+  });
+
+  it("never emits 'undefined', '[object Object]', or 'NaN' for malformed sibling fields in gbpSummaryLines and gbpStatusLabel", () => {
+    const malformedFoundText = gbpSummaryLines(
+      makeGbp({
+        place: {
+          title: undefined,
+          position: {},
+          category: {},
+          rating: Number.NaN,
+          rating_count: {},
+        },
+        completeness: { score: {}, missing: ["hours"] },
+        review_gap: {
+          target_count: 10,
+          target_rating: {},
+          competitor_median_count: 25,
+          competitors_compared: undefined,
+        },
+      }),
+    ).join("\n");
+    assert.match(malformedFoundText, /Listing found\./);
+    assert.match(
+      malformedFoundText,
+      /Google reviews: 10; compared competitors have a median of 25\./,
+    );
+    assert.doesNotMatch(
+      malformedFoundText,
+      /undefined|NaN|\[object Object\]/,
+    );
+
+    const malformedNotFoundText = gbpSummaryLines(
+      makeGbp({
+        found: false,
+        place: null,
+        places_checked: 10,
+        keyword: undefined,
+      }),
+    ).join("\n");
+    assert.match(
+      malformedNotFoundText,
+      /not in the top 10 Google Maps results for this search\./,
+    );
+    assert.doesNotMatch(
+      malformedNotFoundText,
+      /undefined|NaN|\[object Object\]/,
+    );
+
+    const statusWithoutPos = gbpStatusLabel(
+      makeGbp({ place: { title: "Twin Wicks", position: undefined } }),
+    );
+    assert.equal(statusWithoutPos, "Listing found on Google Maps");
+  });
 });
 
 describe("gbpStatusLabel", () => {
