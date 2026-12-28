@@ -57,7 +57,11 @@ export function gbpSummaryLines(gbp: GbpAnalysis): string[] {
   );
 
   if (gbp.completeness?.score != null) {
-    const missing = gbp.completeness.missing ?? [];
+    const missing: string[] = Array.isArray(gbp.completeness.missing)
+      ? (gbp.completeness.missing as unknown[]).filter(
+          (item): item is string => typeof item === "string" && item.length > 0,
+        )
+      : [];
     lines.push(
       `Profile completeness: ${gbp.completeness.score}/100${missing.length > 0 ? `. Missing or weak: ${missing.join(", ")}` : ""}.`,
     );
