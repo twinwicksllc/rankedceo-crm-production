@@ -15,7 +15,11 @@ type AuditRunResponse = {
   error?: string;
 };
 
-function AuditStartFormContent() {
+function AuditStartFormContent({
+  discoveryAvailable,
+}: {
+  discoveryAvailable: boolean;
+}) {
   const router = useRouter();
   const { theme } = useOnboardingTheme();
   const isLight = theme === "light";
@@ -253,8 +257,9 @@ function AuditStartFormContent() {
               <p
                 className={`mb-3 text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}
               >
-                Know your main competitor? Add them — or we&apos;ll find the top
-                local competitors for you.
+                {discoveryAvailable
+                  ? "Know your main competitor? Add them — or we'll find the top local competitors for you."
+                  : "Add up to 3 competitors to include a side-by-side comparison. Automatic competitor discovery is currently unavailable, so leaving this blank will skip the competitor comparison."}
               </p>
 
               <div
@@ -367,11 +372,14 @@ function AuditStartFormContent() {
   );
 }
 
-export function AuditStartForm(props: { discoveryAvailable?: boolean }) {
-  void props.discoveryAvailable;
+export function AuditStartForm({
+  discoveryAvailable = false,
+}: {
+  discoveryAvailable?: boolean;
+}) {
   return (
     <OnboardingThemeProvider>
-      <AuditStartFormContent />
+      <AuditStartFormContent discoveryAvailable={discoveryAvailable} />
     </OnboardingThemeProvider>
   );
 }
