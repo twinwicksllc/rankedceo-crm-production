@@ -621,3 +621,96 @@ test("runGeminiEnhancement does not overwrite a newer template selected while Ge
     else process.env.GEMINI_API_KEY = prevKey;
   }
 });
+
+test("buildProfile and buildTier1Variant render tenant-supplied services (string or array) instead of generic pack cards", async () => {
+  const chosenServices = [
+    "Emergency Plumbing",
+    "Drain Cleaning",
+    "Water Heater Repair",
+    "Leak Detection",
+    "Sewer Line Repair",
+  ];
+
+  // 1. Comma-separated string in brand_config.intake_profile.services_offered (Step 1 writer)
+  const stringServicesTenant = {
+    ...tenant,
+    target_location: "Chicago, IL",
+    brand_config: {
+      ...tenant.brand_config,
+      intake_profile: {
+        services_offered: chosenServices.join(", "),
+        target_audience: "Homeowners",
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const profileFromString = buildProfile(stringServicesTenant);
+  assert.deepEqual(profileFromString.services, chosenServices);
+  assert.equal(profileFromString.targetAudience, "Homeowners");
+
+  const variantFromString = buildTier1Variant(
+    stringServicesTenant,
+    getTemplate("emergency"),
+  );
+  const servicesSection = variantFromString.sections.find(
+    (s) => s.section === "services",
+  );
+  const items = (
+    servicesSection?.content as { items?: Array<{ title: string }> } | undefined
+  )?.items;
+  assert.deepEqual(
+    items?.map((i) => i.title),
+    chosenServices,
+  );
+
+  // 2. Array in brand_config.services / brand_config.intake_profile.services_offered
+  const arrayServicesTenant = {
+    ...tenant,
+    brand_config: {
+      ...tenant.brand_config,
+      intake_profile: {
+        services_offered: chosenServices,
+        target_audience: "",
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const profileFromArray = buildProfile(arrayServicesTenant);
+  assert.deepEqual(profileFromArray.services, chosenServices);
+  // Empty string target_audience falls back cleanly instead of producing "Built for  in ..."
+  assert.equal(
+    profileFromArray.targetAudience,
+    "Homeowners and local businesses",
+  );
+
+  // 3. Top-level brand_config.services_offered (array of objects)
+  const topLevelServicesTenant = {
+    ...tenant,
+    brand_config: {
+      ...tenant.brand_config,
+      services_offered: chosenServices.map((title) => ({ title })),
+    },
+  } as unknown as WaasTenant;
+  assert.deepEqual(buildProfile(topLevelServicesTenant).services, chosenServices);
+
+  // 4. generateSiteVariants deterministic path also carries tenant services
+  const prevKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const variants = await generateSiteVariants(arrayServicesTenant);
+    const v1Services = variants[0].sections.find((s) => s.section === "services");
+    const v1Items = (
+      v1Services?.content as { items?: Array<{ title: string }> } | undefined
+    )?.items;
+    assert.deepEqual(
+      v1Items?.map((i) => i.title),
+      chosenServices,
+    );
+  } finally {
+    if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+  }
+
+  // 5. Fallback to content pack defaults ONLY when tenant provided no services
+  const noServicesProfile = buildProfile(tenant);
+  assert.ok(noServicesProfile.services.length > 0);
+});
