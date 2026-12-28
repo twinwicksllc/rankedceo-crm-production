@@ -8,10 +8,13 @@
 
 import { useOnboardingTheme } from "@/app/get-started/theme-context";
 import type { GbpAnalysis } from "@/lib/waas/services/audit-engine/gbp-analysis";
-import { gbpSummaryLines } from "@/lib/waas/services/audit-engine/gbp-summary";
+import {
+  gbpStatusLabel,
+  gbpSummaryLines,
+} from "@/lib/waas/services/audit-engine/gbp-summary";
 
 interface GbpCardProps {
-  gbp: GbpAnalysis;
+  gbp?: GbpAnalysis | null;
 }
 
 function scoreColor(score: number | null): string {
@@ -21,11 +24,23 @@ function scoreColor(score: number | null): string {
   return "#dc2626";
 }
 
+function scoreSubLabel(gbp: GbpAnalysis | null | undefined): string {
+  if (!gbp) return "NOT MEASURED";
+  if (!gbp.found || !gbp.place) return "NOT IN TOP MAPS";
+  if (gbp.score === null) return "SCORE UNAVAILABLE";
+  return "PROFILE SCORE";
+}
+
 export function GbpCard({ gbp }: GbpCardProps) {
   const { theme } = useOnboardingTheme();
   const isLight = theme === "light";
-  const lines = gbpSummaryLines(gbp);
-  const score = gbp.score;
+  const statusLabel = gbpStatusLabel(gbp);
+  const isFound = Boolean(gbp?.found && gbp?.place);
+  const lines = gbp
+    ? gbpSummaryLines(gbp)
+    : ["Google Business Profile data was not measured in this audit."];
+  const score = gbp?.score ?? null;
+  const subLabel = scoreSubLabel(gbp);
 
   return (
     <div
@@ -46,7 +61,7 @@ export function GbpCard({ gbp }: GbpCardProps) {
         style={{ minWidth: 96, textAlign: "center" }}
         aria-label={
           score === null
-            ? "Profile score not measured"
+            ? `Google Business Profile: ${statusLabel}`
             : `Profile score ${score} out of 100`
         }
       >
@@ -69,27 +84,61 @@ export function GbpCard({ gbp }: GbpCardProps) {
             color: isLight ? "rgba(15,23,42,0.6)" : "rgba(255,255,255,0.5)",
           }}
         >
-          {score === null ? "NOT MEASURED" : "PROFILE SCORE"}
+          {subLabel}
         </div>
       </div>
 
-      <ul
-        style={{
-          flex: 1,
-          minWidth: 220,
-          margin: 0,
-          paddingLeft: 18,
-          display: "flex",
-          flexDirection: "column",
-          gap: 6,
-          fontSize: "0.9rem",
-          color: isLight ? "#1e293b" : "rgba(255,255,255,0.88)",
-        }}
-      >
-        {lines.map((line) => (
-          <li key={line}>{line}</li>
-        ))}
-      </ul>
+      <div style={{ flex: 1, minWidth: 220 }}>
+        <div
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            marginBottom: 10,
+            padding: "4px 10px",
+            borderRadius: 999,
+            fontSize: "0.75rem",
+            fontWeight: 700,
+            background: isFound
+              ? isLight
+                ? "rgba(22,163,74,0.12)"
+                : "rgba(34,197,94,0.16)"
+              : isLight
+                ? "rgba(15,23,42,0.08)"
+                : "rgba(255,255,255,0.08)",
+            border: isFound
+              ? "1px solid rgba(34,197,94,0.35)"
+              : isLight
+                ? "1px solid rgba(15,23,42,0.16)"
+                : "1px solid rgba(255,255,255,0.16)",
+            color: isFound
+              ? isLight
+                ? "#15803d"
+                : "#86efac"
+              : isLight
+                ? "#475569"
+                : "rgba(255,255,255,0.72)",
+          }}
+        >
+          {statusLabel}
+        </div>
+
+        <ul
+          style={{
+            margin: 0,
+            paddingLeft: 18,
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+            fontSize: "0.9rem",
+            color: isLight ? "#1e293b" : "rgba(255,255,255,0.88)",
+          }}
+        >
+          {lines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      </div>
     </div>
   );
 }
