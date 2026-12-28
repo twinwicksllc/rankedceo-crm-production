@@ -13,7 +13,14 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
-import { withSupabaseCookieDomain } from "@/lib/supabase/cookie-domain";
+import {
+  collectAuthTokenFamilyNames,
+  getHostOnlyCookieOptions,
+  getSupabaseAuthTokenFamily,
+  isSharedCookieSubdomain,
+  serializeExpiredHostOnlyCookie,
+  withSupabaseCookieDomain,
+} from "@/lib/supabase/cookie-domain";
 
 function applyCookieScope(
   request: NextRequest,
@@ -72,6 +79,22 @@ export async function GET(request: NextRequest) {
   if (code) {
     const redirectTarget = resolveSafeNext(next, origin);
     const response = NextResponse.redirect(redirectTarget);
+    const hostname = request.headers.get("host") || "";
+    const rawCookieHeader = request.headers.get("cookie") || "";
+    const isSubdomain = isSharedCookieSubdomain(hostname);
+    const hostOnlyExpirations = new Map<string, CookieOptions>();
+
+    const queueHostOnlyExpiration = (name: string, options: CookieOptions) => {
+      if (!isSubdomain) return;
+      const family = getSupabaseAuthTokenFamily(name);
+      const namesToExpire = family
+        ? collectAuthTokenFamilyNames(rawCookieHeader, family, [name])
+        : [name];
+      const hostOnlyOptions = getHostOnlyCookieOptions(options);
+      for (const targetName of namesToExpire) {
+        hostOnlyExpirations.set(targetName, hostOnlyOptions);
+      }
+    };
 
     // Build a cookie jar that reads ALL incoming cookies (including those
     // originally set on a different subdomain with domain=.rankedceo.com,
@@ -109,13 +132,15 @@ export async function GET(request: NextRequest) {
               value,
               ...applyCookieScope(request, options),
             });
+            queueHostOnlyExpiration(name, options);
           },
           remove(name: string, options: CookieOptions) {
             response.cookies.set({
               name,
               value: "",
-              ...applyCookieScope(request, options),
+              ...applyCookieScope(request, { ...options, maxAge: 0 }),
             });
+            queueHostOnlyExpiration(name, options);
           },
         },
         auth: {
@@ -154,6 +179,15 @@ export async function GET(request: NextRequest) {
       const loginUrl = new URL("/login", origin);
       loginUrl.searchParams.set("error", exchangeError.message);
       return NextResponse.redirect(loginUrl.toString());
+    }
+
+    // Append host-only expiration headers AFTER all response.cookies.set()
+    // calls so ResponseCookies' name-keyed map does not drop them.
+    for (const [cookieName, cookieOptions] of hostOnlyExpirations) {
+      response.headers.append(
+        "Set-Cookie",
+        serializeExpiredHostOnlyCookie(cookieName, cookieOptions),
+      );
     }
 
     return response;
