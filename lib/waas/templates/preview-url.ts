@@ -15,11 +15,18 @@
 export function buildAdminPreviewUrl(input: {
   reviewToken?: string | null;
   slug?: string | null;
+  /**
+   * `"active"` asks the token-gated preview route to render from
+   * `tenant_site_config.active_sections_json` (matching the live renderer)
+   * rather than preferring `tenant_site_variants.sections_json`.
+   */
+  source?: "active" | "variant";
 }): string | null {
   const token =
     typeof input.reviewToken === "string" ? input.reviewToken.trim() : "";
   if (token) {
-    return `/edit/${encodeURIComponent(token)}/preview`;
+    const base = `/edit/${encodeURIComponent(token)}/preview`;
+    return input.source === "active" ? `${base}?source=active` : base;
   }
   const slug = typeof input.slug === "string" ? input.slug.trim() : "";
   if (slug) {
