@@ -27,6 +27,12 @@ import {
   getGetStartedBaseUrl,
 } from "@/lib/analytics/audit-funnel";
 import { trackEvent } from "@/lib/analytics/track-event";
+import {
+  formatPhoneDisplay,
+  getClaimFormValidation,
+  type ClaimField,
+  type ClaimFormValues,
+} from "./claim-form-helpers";
 
 interface ClaimFormCtaProps {
   auditId: string;
@@ -37,43 +43,8 @@ interface ClaimFormCtaProps {
   userName?: string;
 }
 
-interface FormState {
-  name: string;
-  email: string;
-  phone: string;
-  company: string;
-}
-
 type SubmitStatus = "idle" | "submitting" | "success" | "error";
 type ClaimChoice = "new_website" | "optimize_existing";
-
-// ---------------------------------------------------------------------------
-// Phone formatting helpers
-// ---------------------------------------------------------------------------
-
-function digitsOnly(value: string): string {
-  return value.replace(/\D/g, "");
-}
-
-function formatPhoneDisplay(raw: string): string {
-  if (raw.startsWith("+")) return raw;
-  const digits = digitsOnly(raw);
-  if (digits.length === 0) return "";
-  if (digits.length <= 3) return `(${digits}`;
-  if (digits.length <= 6) return `(${digits.slice(0, 3)}) ${digits.slice(3)}`;
-  if (digits.length <= 10)
-    return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
-  return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6, 10)}`;
-}
-
-function isValidPhone(value: string): boolean {
-  if (!value.trim()) return false;
-  if (value.startsWith("+")) {
-    const digits = digitsOnly(value);
-    return digits.length >= 7 && digits.length <= 15;
-  }
-  return digitsOnly(value).length === 10;
-}
 
 // ---------------------------------------------------------------------------
 // Component
@@ -91,11 +62,17 @@ export function ClaimFormCta({
   const isLight = theme === "light";
   const router = useRouter();
 
-  const [form, setForm] = useState<FormState>({
+  const [form, setForm] = useState<ClaimFormValues>({
     name: userName ?? "",
     email: userEmail ?? "",
     phone: "",
     company: "",
+  });
+  const [touched, setTouched] = useState<Record<ClaimField, boolean>>({
+    name: false,
+    email: false,
+    phone: false,
+    company: false,
   });
 
   const [status, setStatus] = useState<SubmitStatus>("idle");
@@ -115,11 +92,12 @@ export function ClaimFormCta({
 
   useEscapeKey(() => setChoiceModalOpen(false), choiceModalOpen);
 
-  const isFormValid =
-    form.name.trim() &&
-    form.email.trim() &&
-    isValidPhone(form.phone) &&
-    form.company.trim();
+  const validation = getClaimFormValidation(form);
+  const isFormValid = validation.isValid;
+
+  const markTouched = (field: ClaimField) => {
+    setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
+  };
 
   const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
@@ -204,6 +182,7 @@ export function ClaimFormCta({
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setTouched({ name: true, email: true, phone: true, company: true });
     if (!isFormValid) return;
     setChoiceModalOpen(true);
   };
@@ -328,7 +307,7 @@ export function ClaimFormCta({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} style={{ marginBottom: 20 }}>
+        <form onSubmit={handleSubmit} noValidate style={{ marginBottom: 20 }}>
           <div
             style={{
               display: "grid",
@@ -337,127 +316,300 @@ export function ClaimFormCta({
             }}
           >
             {/* Name */}
-            <input
-              type="text"
-              placeholder="Full Name"
-              value={form.name}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, name: e.target.value }))
-              }
-              style={{
-                padding: "12px 16px",
-                background: isLight ? "#ffffff" : "rgba(255,255,255,0.08)",
-                border: isLight
-                  ? "1px solid #e0e0e0"
-                  : "1px solid rgba(255,255,255,0.15)",
-                borderRadius: 8,
-                fontSize: "0.9rem",
-                color: isLight ? "#333" : "#ffffff",
-                outline: "none",
-                transition: "all 0.2s ease",
-              }}
-              onFocus={(e) => {
-                (e.target as HTMLInputElement).style.borderColor = "#2563EB";
-              }}
-              onBlur={(e) => {
-                (e.target as HTMLInputElement).style.borderColor = isLight
-                  ? "#e0e0e0"
-                  : "rgba(255,255,255,0.15)";
-              }}
-              disabled={status === "submitting"}
-            />
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <label
+                htmlFor="claim-form-name"
+                style={{
+                  fontSize: "0.75rem",
+                  fontWeight: 600,
+                  color: isLight ? "#334155" : "rgba(255,255,255,0.75)",
+                }}
+              >
+                Full Name <span style={{ color: "#ef4444" }}>*</span>
+              </label>
+              <input
+                id="claim-form-name"
+                name="name"
+                type="text"
+                autoComplete="name"
+                required
+                aria-required="true"
+                aria-invalid={
+                  touched.name && Boolean(validation.fieldErrors.name)
+                }
+                placeholder="Full Name"
+                value={form.name}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, name: e.target.value }))
+                }
+                style={{
+                  padding: "12px 16px",
+                  background: isLight ? "#ffffff" : "rgba(255,255,255,0.08)",
+                  border:
+                    touched.name && validation.fieldErrors.name
+                      ? "1px solid #ef4444"
+                      : isLight
+                        ? "1px solid #e0e0e0"
+                        : "1px solid rgba(255,255,255,0.15)",
+                  borderRadius: 8,
+                  fontSize: "0.9rem",
+                  color: isLight ? "#333" : "#ffffff",
+                  outline: "none",
+                  transition: "all 0.2s ease",
+                }}
+                onFocus={(e) => {
+                  (e.target as HTMLInputElement).style.borderColor = "#2563EB";
+                }}
+                onBlur={(e) => {
+                  markTouched("name");
+                  (e.target as HTMLInputElement).style.borderColor =
+                    validation.fieldErrors.name
+                      ? "#ef4444"
+                      : isLight
+                        ? "#e0e0e0"
+                        : "rgba(255,255,255,0.15)";
+                }}
+                disabled={status === "submitting"}
+              />
+              {touched.name && validation.fieldErrors.name && (
+                <span
+                  style={{
+                    fontSize: "0.72rem",
+                    color: isLight ? "#b91c1c" : "#fca5a5",
+                  }}
+                >
+                  {validation.fieldErrors.name}
+                </span>
+              )}
+            </div>
 
             {/* Email */}
-            <input
-              type="email"
-              placeholder="Work Email"
-              value={form.email}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, email: e.target.value }))
-              }
-              style={{
-                padding: "12px 16px",
-                background: isLight ? "#ffffff" : "rgba(255,255,255,0.08)",
-                border: isLight
-                  ? "1px solid #e0e0e0"
-                  : "1px solid rgba(255,255,255,0.15)",
-                borderRadius: 8,
-                fontSize: "0.9rem",
-                color: isLight ? "#333" : "#ffffff",
-                outline: "none",
-                transition: "all 0.2s ease",
-              }}
-              onFocus={(e) => {
-                (e.target as HTMLInputElement).style.borderColor = "#2563EB";
-              }}
-              onBlur={(e) => {
-                (e.target as HTMLInputElement).style.borderColor = isLight
-                  ? "#e0e0e0"
-                  : "rgba(255,255,255,0.15)";
-              }}
-              disabled={status === "submitting"}
-            />
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <label
+                htmlFor="claim-form-email"
+                style={{
+                  fontSize: "0.75rem",
+                  fontWeight: 600,
+                  color: isLight ? "#334155" : "rgba(255,255,255,0.75)",
+                }}
+              >
+                Work Email <span style={{ color: "#ef4444" }}>*</span>
+              </label>
+              <input
+                id="claim-form-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                required
+                aria-required="true"
+                aria-invalid={
+                  touched.email && Boolean(validation.fieldErrors.email)
+                }
+                placeholder="Work Email"
+                value={form.email}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, email: e.target.value }))
+                }
+                style={{
+                  padding: "12px 16px",
+                  background: isLight ? "#ffffff" : "rgba(255,255,255,0.08)",
+                  border:
+                    touched.email && validation.fieldErrors.email
+                      ? "1px solid #ef4444"
+                      : isLight
+                        ? "1px solid #e0e0e0"
+                        : "1px solid rgba(255,255,255,0.15)",
+                  borderRadius: 8,
+                  fontSize: "0.9rem",
+                  color: isLight ? "#333" : "#ffffff",
+                  outline: "none",
+                  transition: "all 0.2s ease",
+                }}
+                onFocus={(e) => {
+                  (e.target as HTMLInputElement).style.borderColor = "#2563EB";
+                }}
+                onBlur={(e) => {
+                  markTouched("email");
+                  (e.target as HTMLInputElement).style.borderColor =
+                    validation.fieldErrors.email
+                      ? "#ef4444"
+                      : isLight
+                        ? "#e0e0e0"
+                        : "rgba(255,255,255,0.15)";
+                }}
+                disabled={status === "submitting"}
+              />
+              {touched.email && validation.fieldErrors.email && (
+                <span
+                  style={{
+                    fontSize: "0.72rem",
+                    color: isLight ? "#b91c1c" : "#fca5a5",
+                  }}
+                >
+                  {validation.fieldErrors.email}
+                </span>
+              )}
+            </div>
 
             {/* Phone */}
-            <input
-              type="tel"
-              placeholder="Phone (555) 123-4567"
-              value={form.phone}
-              onChange={handlePhoneChange}
-              style={{
-                padding: "12px 16px",
-                background: isLight ? "#ffffff" : "rgba(255,255,255,0.08)",
-                border: isLight
-                  ? "1px solid #e0e0e0"
-                  : "1px solid rgba(255,255,255,0.15)",
-                borderRadius: 8,
-                fontSize: "0.9rem",
-                color: isLight ? "#333" : "#ffffff",
-                outline: "none",
-                transition: "all 0.2s ease",
-              }}
-              onFocus={(e) => {
-                (e.target as HTMLInputElement).style.borderColor = "#2563EB";
-              }}
-              onBlur={(e) => {
-                (e.target as HTMLInputElement).style.borderColor = isLight
-                  ? "#e0e0e0"
-                  : "rgba(255,255,255,0.15)";
-              }}
-              disabled={status === "submitting"}
-            />
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <label
+                htmlFor="claim-form-phone"
+                style={{
+                  fontSize: "0.75rem",
+                  fontWeight: 600,
+                  color: isLight ? "#334155" : "rgba(255,255,255,0.75)",
+                }}
+              >
+                Phone Number <span style={{ color: "#ef4444" }}>*</span>
+              </label>
+              <input
+                id="claim-form-phone"
+                name="phone"
+                type="tel"
+                autoComplete="tel"
+                required
+                aria-required="true"
+                aria-invalid={
+                  touched.phone && Boolean(validation.fieldErrors.phone)
+                }
+                placeholder="Phone (555) 123-4567"
+                value={form.phone}
+                onChange={handlePhoneChange}
+                style={{
+                  padding: "12px 16px",
+                  background: isLight ? "#ffffff" : "rgba(255,255,255,0.08)",
+                  border:
+                    touched.phone && validation.fieldErrors.phone
+                      ? "1px solid #ef4444"
+                      : isLight
+                        ? "1px solid #e0e0e0"
+                        : "1px solid rgba(255,255,255,0.15)",
+                  borderRadius: 8,
+                  fontSize: "0.9rem",
+                  color: isLight ? "#333" : "#ffffff",
+                  outline: "none",
+                  transition: "all 0.2s ease",
+                }}
+                onFocus={(e) => {
+                  (e.target as HTMLInputElement).style.borderColor = "#2563EB";
+                }}
+                onBlur={(e) => {
+                  markTouched("phone");
+                  (e.target as HTMLInputElement).style.borderColor =
+                    validation.fieldErrors.phone
+                      ? "#ef4444"
+                      : isLight
+                        ? "#e0e0e0"
+                        : "rgba(255,255,255,0.15)";
+                }}
+                disabled={status === "submitting"}
+              />
+              {touched.phone && validation.fieldErrors.phone && (
+                <span
+                  style={{
+                    fontSize: "0.72rem",
+                    color: isLight ? "#b91c1c" : "#fca5a5",
+                  }}
+                >
+                  {validation.fieldErrors.phone}
+                </span>
+              )}
+            </div>
 
             {/* Company */}
-            <input
-              type="text"
-              placeholder="Company / Business Name"
-              value={form.company}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, company: e.target.value }))
-              }
-              style={{
-                padding: "12px 16px",
-                background: isLight ? "#ffffff" : "rgba(255,255,255,0.08)",
-                border: isLight
-                  ? "1px solid #e0e0e0"
-                  : "1px solid rgba(255,255,255,0.15)",
-                borderRadius: 8,
-                fontSize: "0.9rem",
-                color: isLight ? "#333" : "#ffffff",
-                outline: "none",
-                transition: "all 0.2s ease",
-              }}
-              onFocus={(e) => {
-                (e.target as HTMLInputElement).style.borderColor = "#2563EB";
-              }}
-              onBlur={(e) => {
-                (e.target as HTMLInputElement).style.borderColor = isLight
-                  ? "#e0e0e0"
-                  : "rgba(255,255,255,0.15)";
-              }}
-              disabled={status === "submitting"}
-            />
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <label
+                htmlFor="claim-form-company"
+                style={{
+                  fontSize: "0.75rem",
+                  fontWeight: 600,
+                  color: isLight ? "#334155" : "rgba(255,255,255,0.75)",
+                }}
+              >
+                Company / Business Name{" "}
+                <span style={{ color: "#ef4444" }}>*</span>
+              </label>
+              <input
+                id="claim-form-company"
+                name="company"
+                type="text"
+                autoComplete="organization"
+                required
+                aria-required="true"
+                aria-invalid={
+                  touched.company && Boolean(validation.fieldErrors.company)
+                }
+                placeholder="Company / Business Name"
+                value={form.company}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, company: e.target.value }))
+                }
+                style={{
+                  padding: "12px 16px",
+                  background: isLight ? "#ffffff" : "rgba(255,255,255,0.08)",
+                  border:
+                    touched.company && validation.fieldErrors.company
+                      ? "1px solid #ef4444"
+                      : isLight
+                        ? "1px solid #e0e0e0"
+                        : "1px solid rgba(255,255,255,0.15)",
+                  borderRadius: 8,
+                  fontSize: "0.9rem",
+                  color: isLight ? "#333" : "#ffffff",
+                  outline: "none",
+                  transition: "all 0.2s ease",
+                }}
+                onFocus={(e) => {
+                  (e.target as HTMLInputElement).style.borderColor = "#2563EB";
+                }}
+                onBlur={(e) => {
+                  markTouched("company");
+                  (e.target as HTMLInputElement).style.borderColor =
+                    validation.fieldErrors.company
+                      ? "#ef4444"
+                      : isLight
+                        ? "#e0e0e0"
+                        : "rgba(255,255,255,0.15)";
+                }}
+                disabled={status === "submitting"}
+              />
+              {touched.company && validation.fieldErrors.company && (
+                <span
+                  style={{
+                    fontSize: "0.72rem",
+                    color: isLight ? "#b91c1c" : "#fca5a5",
+                  }}
+                >
+                  {validation.fieldErrors.company}
+                </span>
+              )}
+            </div>
           </div>
+
+          {/* Inline guidance explaining why submit is disabled when required fields are incomplete */}
+          {!isFormValid && validation.summaryMessage && (
+            <div
+              id="claim-form-guidance"
+              role="status"
+              aria-live="polite"
+              style={{
+                marginTop: 12,
+                padding: "9px 12px",
+                background: isLight
+                  ? "rgba(37,99,235,0.07)"
+                  : "rgba(56,189,248,0.1)",
+                border: isLight
+                  ? "1px solid rgba(37,99,235,0.22)"
+                  : "1px solid rgba(56,189,248,0.28)",
+                borderRadius: 6,
+                fontSize: "0.78rem",
+                color: isLight ? "#1e40af" : "#bae6fd",
+              }}
+            >
+              {validation.summaryMessage}
+            </div>
+          )}
 
           {/* Error message */}
           {error && (
@@ -480,6 +632,7 @@ export function ClaimFormCta({
           <button
             type="submit"
             disabled={!isFormValid || status === "submitting"}
+            aria-describedby={!isFormValid ? "claim-form-guidance" : undefined}
             style={{
               width: "100%",
               marginTop: 16,
@@ -656,7 +809,8 @@ export function ClaimFormCta({
                       lineHeight: 1.5,
                     }}
                   >
-                    Continue to onboarding and launch your new RankedCEO site.
+                    Start your free website build and preview it in your portal
+                    — launch is a one-time fee when you&apos;re ready.
                   </div>
                 </button>
 
