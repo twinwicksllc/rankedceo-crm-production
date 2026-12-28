@@ -10,6 +10,7 @@ import {
   updateTenantWithFallback,
   insertTenantWithFallback,
   isMissingSchemaTable,
+  mergeStep1BrandConfigOnUpdate,
 } from "./_shared";
 import type { ActionResult } from "./_shared";
 import { ONBOARDING_SESSION_ERROR } from "./_shared";
@@ -101,14 +102,34 @@ export async function saveOnboardingStep1(
     const locationLabel = `${data.city}, ${data.state}`;
 
     // Validate audit identity server-side against the submitted legal name before
-    // merging audit enhancements or persisting source_audit_id; detach mismatched audits.
-    const { audit_enhancements, audit_matched } =
+    // merging audit enhancements or persisting source_audit_id; detach mismatched
+    // audits so enhancements and client-portal scores never cross-contaminate,
+    // while recording provenance (`origin_audit_id`) for admin visibility when the
+    // user arrived from a real audit link and never clicked "Clear pre-fill".
+    const { audit_enhancements, audit_matched, audit_found } =
       await extractAuditDataForPreFill(auditId, data.legal_name);
     const effectiveAuditId = auditId && audit_matched ? auditId : null;
+    const detachedOriginAuditId =
+      auditId && audit_found && !audit_matched ? auditId : null;
+
+    const rawServicesOffered: unknown = data.services_offered;
+    const normalizedServicesOffered =
+      typeof rawServicesOffered === "string"
+        ? rawServicesOffered.trim() || null
+        : Array.isArray(rawServicesOffered)
+          ? rawServicesOffered
+              .map((s) => (typeof s === "string" ? s.trim() : ""))
+              .filter(Boolean)
+              .join(", ") || null
+          : null;
 
     const baseBrandConfig = {
       business_name: data.legal_name,
       tagline: data.tagline || null,
+      ...(effectiveAuditId ? { source_audit_id: effectiveAuditId } : {}),
+      ...(detachedOriginAuditId
+        ? { origin_audit_id: detachedOriginAuditId }
+        : {}),
       colors: {
         primary: "#2563EB",
         secondary: "#1E40AF",
@@ -126,7 +147,7 @@ export async function saveOnboardingStep1(
       },
       intake_profile: {
         business_type: data.business_type || null,
-        services_offered: data.services_offered || null,
+        services_offered: normalizedServicesOffered,
         business_hours: data.business_hours || null,
         target_audience: data.target_audience || null,
         primary_trade: data.primary_trade,
@@ -142,6 +163,9 @@ export async function saveOnboardingStep1(
     const payload = {
       legal_name: data.legal_name,
       physical_address: data.physical_address,
+      city: data.city,
+      state: data.state,
+      zip: data.zip,
       primary_trade: data.primary_trade,
       target_industry: data.primary_trade,
       target_location: locationLabel,
@@ -155,38 +179,37 @@ export async function saveOnboardingStep1(
 
     if (tenantId) {
       // Update existing tenant. The update replaces brand_config, so carry over
-      // the stored onboarding meta (creator IP hash) and any selected template
-      // so a back/next through step 1 never drops them.
-      let keptMeta: unknown;
-      let keptSelectedTemplateSlug: unknown;
-      let keptSelectedTemplateAt: unknown;
-      try {
-        const { data: prior } = await supabase
-          .from("tenants")
-          .select("brand_config")
-          .eq("id", tenantId)
-          .single();
-        const priorBrand = (
-          prior as { brand_config?: Record<string, unknown> } | null
-        )?.brand_config;
-        keptMeta = priorBrand?.[ONBOARDING_META_KEY];
-        keptSelectedTemplateSlug = priorBrand?.selected_template_slug;
-        keptSelectedTemplateAt = priorBrand?.selected_template_at;
-      } catch {
-        keptMeta = undefined;
+      // the stored onboarding meta (creator IP hash), selected template, domain
+      // wishlist, and brand/step 2-5 fields so a back/next through step 1 never
+      // drops them.
+      const { data: prior, error: priorError } = await supabase
+        .from("tenants")
+        .select("brand_config")
+        .eq("id", tenantId)
+        .maybeSingle();
+      if (priorError) {
+        return { success: false, error: priorError.message };
       }
+      const rawPriorBrand = (
+        prior as { brand_config?: unknown } | null
+      )?.brand_config;
+      const priorBrand: Record<string, unknown> | undefined =
+        rawPriorBrand &&
+        typeof rawPriorBrand === "object" &&
+        !Array.isArray(rawPriorBrand)
+          ? (rawPriorBrand as Record<string, unknown>)
+          : undefined;
+      const keptMeta = priorBrand?.[ONBOARDING_META_KEY];
+      const mergedBrandConfig = mergeStep1BrandConfigOnUpdate(
+        priorBrand,
+        payload.brand_config,
+        ONBOARDING_META_KEY,
+      );
       const { error } = await updateTenantWithFallback(supabase, tenantId, {
         ...payload,
-        brand_config: {
-          ...payload.brand_config,
-          ...(keptMeta ? { [ONBOARDING_META_KEY]: keptMeta } : {}),
-          ...(typeof keptSelectedTemplateSlug === "string"
-            ? { selected_template_slug: keptSelectedTemplateSlug }
-            : {}),
-          ...(typeof keptSelectedTemplateAt === "string"
-            ? { selected_template_at: keptSelectedTemplateAt }
-            : {}),
-        },
+        brand_config: keptMeta
+          ? { ...mergedBrandConfig, [ONBOARDING_META_KEY]: keptMeta }
+          : mergedBrandConfig,
       });
       if (error) return { success: false, error: error.message };
       const proof = signOnboardingProof(tenantId);

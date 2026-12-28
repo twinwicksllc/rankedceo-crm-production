@@ -41,6 +41,8 @@ interface ClaimFormCtaProps {
   grade: "A" | "B" | "C" | "D" | "F";
   userEmail?: string;
   userName?: string;
+  /** Valid share token, forwarded for lead attribution (does not authorize tenant brand_config writes). */
+  shareToken?: string;
 }
 
 type SubmitStatus = "idle" | "submitting" | "success" | "error";
@@ -57,6 +59,7 @@ export function ClaimFormCta({
   grade,
   userEmail,
   userName,
+  shareToken,
 }: ClaimFormCtaProps) {
   const { theme } = useOnboardingTheme();
   const isLight = theme === "light";
@@ -155,11 +158,20 @@ export function ClaimFormCta({
           company: form.company,
           target_url: targetDomain, // API expects target_url
           optimization_requested: false,
+          token: shareToken,
         }),
       });
 
       if (!res.ok) {
-        throw new Error("Failed to capture lead");
+        const errBody = await res.json().catch(() => null);
+        console.error("Claim form server error:", {
+          status: res.status,
+          body: errBody,
+        });
+        throw new Error(
+          (errBody && typeof errBody.error === "string" && errBody.error) ||
+            `Failed to capture lead (${res.status})`,
+        );
       }
 
       if (choice === "new_website") {

@@ -29,12 +29,50 @@ export function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function extractItemString(entry: unknown): string | null {
+  if (typeof entry === "string") {
+    const cleaned = entry.replace(/^[-•*]\s+/, "").trim();
+    return cleaned || null;
+  }
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    const rec = entry as Record<string, unknown>;
+    for (const key of ["title", "name", "label", "service"]) {
+      const candidate = rec[key];
+      if (typeof candidate === "string" && candidate.trim()) {
+        return candidate.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function dedupeCaseInsensitive(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
 export function extractList(value: unknown): string[] {
-  if (typeof value !== "string") return [];
-  return value
-    .split(/[\n,;|]/)
-    .map((item) => item.trim())
-    .filter(Boolean);
+  if (typeof value === "string") {
+    const items = value
+      .split(/[\n,;|]/)
+      .map((item) => item.replace(/^[-•*]\s+/, "").trim())
+      .filter(Boolean);
+    return dedupeCaseInsensitive(items);
+  }
+  if (Array.isArray(value)) {
+    const items = value
+      .map(extractItemString)
+      .filter((item): item is string => Boolean(item));
+    return dedupeCaseInsensitive(items);
+  }
+  return [];
 }
 
 export function cloneSections(sections: SectionConfig[]): SectionConfig[] {

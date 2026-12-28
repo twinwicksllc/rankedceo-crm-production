@@ -35,7 +35,6 @@ import type { DomainWishlistItem, WaasPackageTier } from "@/lib/waas/types";
 import { getRecommendedTemplateSlugs } from "@/lib/waas/templates/registry";
 import { getAuditFunnelProperties } from "@/lib/analytics/audit-funnel";
 import { trackEvent } from "@/lib/analytics/track-event";
-import { isSameBusinessAsAudit } from "@/lib/waas/actions/onboarding/audit-prefill-helpers";
 
 // ---------------------------------------------------------------------------
 // Zod Schemas
@@ -191,16 +190,13 @@ export function OnboardingFlow({
   initialTier = "standard",
 }: OnboardingFlowProps) {
   const [currentStep, setCurrentStep] = useState(1);
-  // Active audit link for this session; cleared if the user detaches it or
-  // onboards a different business than the one audited.
+  // Active audit link for this session; cleared only if the user explicitly
+  // clicks "Onboarding a different business? Clear pre-fill". The server-side
+  // identity guard in `saveOnboardingStep1` enforces cross-contamination
+  // protection while preserving audit provenance for admin.
   const [activeAuditId, setActiveAuditId] = useState<string | null>(
     auditId ?? null,
   );
-  const [auditedIdentity, setAuditedIdentity] = useState<{
-    auditedName?: string | null;
-    targetUrl?: string | null;
-    location?: string | null;
-  } | null>(null);
   const [tenantId, setTenantId] = useState<string | null>(null);
   // Issued by step 1 with the new tenant; the server requires it from step 4 on.
   const [onboardingProof, setOnboardingProof] = useState<string | null>(null);
@@ -345,18 +341,11 @@ export function OnboardingFlow({
     // Capture trade for Step 4 template recommendations and Step 5 placeholders
     setPrimaryTrade(resolvedPrimaryTrade || null);
 
-    // Prevent cross-contamination: only attach the audit to the new tenant if
-    // the user did not detach it AND the business being onboarded matches the
-    // audited business.
-    const auditMatchesBusiness =
-      activeAuditId != null &&
-      (!auditedIdentity ||
-        isSameBusinessAsAudit(data.legal_name, auditedIdentity));
-    const effectiveAuditId = auditMatchesBusiness ? activeAuditId : null;
-    if (!auditMatchesBusiness && activeAuditId) {
-      setActiveAuditId(null);
-    }
-
+    // Forward `activeAuditId` (null only when the user explicitly clicked
+    // "Clear pre-fill") so the server-side `extractAuditDataForPreFill` guard
+    // enforces cross-contamination protection (detaching `source_audit_id` and
+    // blocking audit enhancements on business mismatch) while preserving
+    // admin provenance (`origin_audit_id`) and F8 per-audit rate limiting.
     const result = await saveOnboardingStep1(
       tenantId,
       {
@@ -373,7 +362,7 @@ export function OnboardingFlow({
         business_hours: data.business_hours,
         target_audience: data.target_audience,
       },
-      effectiveAuditId,
+      activeAuditId,
       data.email,
       onboardingProof,
       { website: honeypot, shownAt },
@@ -539,7 +528,13 @@ export function OnboardingFlow({
           );
         }
       }
-      result = await saveOnboardingStep4(tenantId, data, initialTier, onboardingProof);
+      result = await saveOnboardingStep4(
+        tenantId,
+        data,
+        initialTier,
+        onboardingProof,
+        selectedTemplateSlug,
+      );
     } catch {
       setRetryData(data);
       handleError(
@@ -772,10 +767,8 @@ export function OnboardingFlow({
                   onSubmit={handleStep1Submit}
                   isLoading={isLoading}
                   auditId={activeAuditId}
-                  onAuditIdentityLoaded={setAuditedIdentity}
                   onDetachAudit={() => {
                     setActiveAuditId(null);
-                    setAuditedIdentity(null);
                   }}
                 />
               )}

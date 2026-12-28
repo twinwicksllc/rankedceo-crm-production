@@ -14,9 +14,11 @@ import {
   captureAuditLead,
   getWaasAdminClient,
 } from "@/lib/waas/supabase";
+import { createClient } from "@/lib/supabase/server";
+import { canUpdateTenantBrandConfig } from "@/lib/waas/capture-audit-lead";
 import { SendGridService } from "@/lib/services/sendgrid-service";
 import { escapeHtml } from "@/lib/utils";
-import { signAuditToken, verifyAuditToken } from "@/lib/waas/audit-share-token";
+import { signAuditToken } from "@/lib/waas/audit-share-token";
 import type { WaasAudit, WaasTenant } from "@/lib/waas/types";
 
 // ---------------------------------------------------------------------------
@@ -73,7 +75,8 @@ export async function POST(req: NextRequest) {
       utm_campaign,
       referrer_url,
       optimization_requested,
-      token,
+      // `token` may be forwarded by clients for lead attribution, but share
+      // tokens intentionally do NOT authorize tenant brand_config overwrites.
     } = body;
 
     // Validate required fields
@@ -116,6 +119,32 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Snapshot audit ownership metadata BEFORE captureAuditLead runs, because
+    // capture_audit_lead backfills audits.requestor_email via COALESCE when it
+    // was previously NULL. Reading it first prevents a signed-in non-owner from
+    // claiming an unowned audit's requestor_email in the same request and then
+    // passing the session-ownership check for tenant brand_config updates.
+    let preCaptureAudit: Pick<
+      WaasAudit,
+      "tenant_id" | "id" | "requestor_email"
+    > | null = null;
+    try {
+      const { data } = (await getWaasAdminClient()
+        .from("audits")
+        .select("tenant_id, id, requestor_email")
+        .eq("id", String(audit_id))
+        .single()) as {
+        data: Pick<WaasAudit, "tenant_id" | "id" | "requestor_email"> | null;
+        error: unknown;
+      };
+      preCaptureAudit = data;
+    } catch (lookupErr) {
+      console.warn(
+        "[/api/audit/leads] Non-fatal pre-capture audit lookup failed:",
+        lookupErr,
+      );
+    }
+
     // Call the Supabase RPC via typed helper (avoids Supabase 2.x ExactMatch issues)
     const { leadId, error } = await captureAuditLead({
       email: String(email).trim().toLowerCase(),
@@ -141,9 +170,24 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Link lead_id back to audit
+    // Link lead_id back to audit (non-fatal: lead row is already persisted)
     if (leadId) {
-      await updateAuditRecord(String(audit_id), { lead_id: leadId });
+      try {
+        const linked = await updateAuditRecord(String(audit_id), {
+          lead_id: leadId,
+        });
+        if (!linked) {
+          console.warn("[/api/audit/leads] Failed to link lead_id to audit:", {
+            audit_id: String(audit_id),
+            leadId,
+          });
+        }
+      } catch (linkErr) {
+        console.error(
+          "[/api/audit/leads] Exception linking lead_id to audit:",
+          linkErr,
+        );
+      }
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -233,28 +277,16 @@ export async function POST(req: NextRequest) {
       // stays publicly callable — it is the public lead-capture endpoint.
       const waasClient = getWaasAdminClient();
 
-      // Find tenant by audit
-      const { data: audit } = (await waasClient
-        .from("audits")
-        .select("tenant_id, id, requestor_email")
-        .eq("id", String(audit_id))
-        .single()) as {
-        data: Pick<WaasAudit, "tenant_id" | "id" | "requestor_email"> | null;
-        error: unknown;
-      };
+      // Resolve the authenticated session user (if any). Overwriting a linked
+      // tenant's brand_config.contact is only permitted for an authenticated
+      // session that owns the audit/tenant — NEVER on share-token-only auth or
+      // unauthenticated form-body email matching.
+      const authClient = await createClient();
+      const {
+        data: { user },
+      } = await authClient.auth.getUser();
 
-      // Overwriting the tenant's brand_config.contact and PDF counters is a
-      // write to someone else's tenant, so it is only allowed when the caller
-      // proves they belong to this audit: a valid share token, or the submitted
-      // email matches the audit's requestor email. Otherwise a stranger could
-      // POST an arbitrary audit_id and overwrite the tenant's contact details.
-      const submittedEmail = String(email).trim().toLowerCase();
-      const auditEmail = (audit?.requestor_email ?? "").trim().toLowerCase();
-      const callerOwnsAudit =
-        verifyAuditToken(String(audit_id), token) ||
-        (submittedEmail !== "" && submittedEmail === auditEmail);
-
-      let tenantId = audit?.tenant_id;
+      let tenantId = preCaptureAudit?.tenant_id;
 
       // If no tenant_id on audit, try to find by source_audit_id
       if (!tenantId) {
@@ -266,56 +298,71 @@ export async function POST(req: NextRequest) {
         tenantId = tenantByAudit?.id;
       }
 
-      // Update tenant's brand_config if found and the caller is authorized.
-      if (tenantId && callerOwnsAudit) {
-        const { data: tenant } = (await waasClient
-          .from("tenants")
-          .select("brand_config")
-          .eq("id", tenantId)
-          .single()) as {
-          data: Pick<WaasTenant, "brand_config"> | null;
-          error: unknown;
-        };
+      if (tenantId) {
+        const { data: tenant } = user?.email
+          ? ((await waasClient
+              .from("tenants")
+              .select("brand_config, submitted_by_email")
+              .eq("id", tenantId)
+              .single()) as {
+              data: Pick<
+                WaasTenant,
+                "brand_config" | "submitted_by_email"
+              > | null;
+              error: unknown;
+            })
+          : { data: null };
 
-        const currentBrandConfig =
-          (tenant as { brand_config: Record<string, unknown> } | null)
-            ?.brand_config ?? {};
-        const currentContact =
-          (currentBrandConfig.contact as Record<string, unknown> | null) ?? {};
+        const callerOwnsAudit = canUpdateTenantBrandConfig({
+          sessionUserEmail: user?.email,
+          auditRequestorEmail: preCaptureAudit?.requestor_email,
+          tenantSubmittedByEmail: tenant?.submitted_by_email,
+        });
 
-        const updatedBrandConfig = {
-          ...currentBrandConfig,
-          contact: {
-            ...currentContact,
-            name: name || currentContact.name,
-            email: email,
-            phone: normalizedPhone || currentContact.phone,
-            company: company || currentContact.company,
-          },
-          pdf_download_at: new Date().toISOString(),
-          pdf_downloads:
-            ((currentBrandConfig.pdf_downloads as number) ?? 0) + 1,
-        };
+        // Update tenant's brand_config ONLY when the caller is the audit/tenant
+        // owner via an authenticated session.
+        if (callerOwnsAudit) {
+          const currentBrandConfig =
+            (tenant as { brand_config: Record<string, unknown> } | null)
+              ?.brand_config ?? {};
+          const currentContact =
+            (currentBrandConfig.contact as Record<string, unknown> | null) ??
+            {};
 
-        // The typed WaasDatabase client rejects this update payload at compile
-        // time; use the same client instance viewed as untyped (no runtime change).
-        await (waasClient as unknown as SupabaseClient)
-          .from("tenants")
-          .update({
-            brand_config: updatedBrandConfig,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", tenantId);
+          const updatedBrandConfig = {
+            ...currentBrandConfig,
+            contact: {
+              ...currentContact,
+              name: name || currentContact.name,
+              email: email,
+              phone: normalizedPhone || currentContact.phone,
+              company: company || currentContact.company,
+            },
+            pdf_download_at: new Date().toISOString(),
+            pdf_downloads:
+              ((currentBrandConfig.pdf_downloads as number) ?? 0) + 1,
+          };
 
-        console.log(
-          "[/api/audit/leads] Updated tenant",
-          tenantId,
-          "with contact info from PDF download",
-        );
-      } else if (tenantId) {
-        console.warn(
-          "[/api/audit/leads] skipping tenant brand_config update: caller not authorized for audit",
-        );
+          // The typed WaasDatabase client rejects this update payload at compile
+          // time; use the same client instance viewed as untyped (no runtime change).
+          await (waasClient as unknown as SupabaseClient)
+            .from("tenants")
+            .update({
+              brand_config: updatedBrandConfig,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", tenantId);
+
+          console.log(
+            "[/api/audit/leads] Updated tenant",
+            tenantId,
+            "with contact info from PDF download",
+          );
+        } else {
+          console.warn(
+            "[/api/audit/leads] skipping tenant brand_config update: caller is not an authenticated audit owner",
+          );
+        }
       }
     } catch (tenantErr) {
       // Log but don't fail the response

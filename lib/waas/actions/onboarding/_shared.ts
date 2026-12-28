@@ -28,6 +28,73 @@ export interface ActionResult<T = null> {
 }
 
 // ---------------------------------------------------------------------------
+// Brand-config carry helpers (pure — safe for unit tests without Next context)
+// ---------------------------------------------------------------------------
+
+/**
+ * Keys on `brand_config` written by steps 2–5 or internal onboarding metadata
+ * that must survive if the user navigates back to Step 1 and re-submits.
+ */
+const STEP1_PRESERVED_BRAND_KEYS = [
+  "domain_wishlist",
+  "logo_url",
+  "selected_template_slug",
+  "selected_template_at",
+  "tone",
+  "fonts",
+  "seo",
+  "content",
+  "assets",
+  "inspiration",
+  "functionality",
+] as const;
+
+export function mergeStep1BrandConfigOnUpdate(
+  priorBrand: Record<string, unknown> | null | undefined,
+  nextBrand: Record<string, unknown>,
+  onboardingMetaKey: string,
+): Record<string, unknown> {
+  if (!priorBrand) return nextBrand;
+
+  const preserved: Record<string, unknown> = {};
+  if (priorBrand[onboardingMetaKey]) {
+    preserved[onboardingMetaKey] = priorBrand[onboardingMetaKey];
+  }
+  for (const key of STEP1_PRESERVED_BRAND_KEYS) {
+    if (priorBrand[key] !== undefined) {
+      preserved[key] = priorBrand[key];
+    }
+  }
+  if (
+    priorBrand.colors &&
+    typeof priorBrand.colors === "object" &&
+    !Array.isArray(priorBrand.colors)
+  ) {
+    preserved.colors = priorBrand.colors;
+  }
+
+  return {
+    ...nextBrand,
+    ...preserved,
+  };
+}
+
+/**
+ * Backfill `brand_config.tagline` from the Step 5 USP when Step 1's optional
+ * tagline was left blank. Never overwrites an explicit Step 1 tagline.
+ */
+export function resolveTaglineWithUspFallback(
+  existingTagline: unknown,
+  usp: string | null | undefined,
+): string | null {
+  const existing =
+    typeof existingTagline === "string" ? existingTagline.trim() : "";
+  if (existing) return existing;
+  const fallback = typeof usp === "string" ? usp.trim() : "";
+  return fallback || null;
+}
+
+// ---------------------------------------------------------------------------
 // Tenant write helpers (schema-cache safe)
 // ---------------------------------------------------------------------------
 

@@ -61,7 +61,7 @@ export function buildTier1Variant(
 
   const services =
     profile.services.length > 0
-      ? profile.services.slice(0, 6).map((title) => ({
+      ? profile.services.slice(0, 12).map((title) => ({
           title,
           description:
             packServiceMap.get(title.toLowerCase()) ??

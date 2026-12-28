@@ -7,87 +7,128 @@ import { asRecord, extractList } from "./_shared";
 // Build generation profile from WaasTenant
 // ---------------------------------------------------------------------------
 
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
+/**
+ * Resolve tenant-supplied services across all persisted brand_config / tenant
+ * keys (string or array). Returns an empty array only when the tenant truly
+ * provided no services, so callers can safely fall back to content-pack
+ * defaults only in that case.
+ */
+export function extractTenantServices(tenant: WaasTenant): string[] {
+  const tenantRec = asRecord(tenant);
+  const brand = asRecord(tenant.brand_config);
+  const content = asRecord(brand.content);
+  const intake = asRecord(brand.intake_profile);
+
+  const candidates: unknown[] = [
+    intake.services_offered,
+    intake.services,
+    brand.services_offered,
+    brand.services,
+    brand.selected_services,
+    content.services_offered,
+    content.services,
+    tenantRec.services_offered,
+    tenantRec.services,
+  ];
+
+  for (const candidate of candidates) {
+    const extracted = extractList(candidate);
+    if (extracted.length > 0) {
+      return extracted;
+    }
+  }
+
+  return [];
+}
+
 export function buildProfile(tenant: WaasTenant): GenerationProfile {
   const brand = asRecord(tenant.brand_config);
   const content = asRecord(brand.content);
   const seo = asRecord(brand.seo);
   const intake = asRecord(brand.intake_profile);
+  const contact = asRecord(brand.contact);
 
   const businessName =
-    typeof brand.business_name === "string" && brand.business_name.trim()
-      ? brand.business_name.trim()
-      : (tenant.legal_name ?? "Your Business");
+    nonEmptyString(brand.business_name) ??
+    nonEmptyString(tenant.legal_name) ??
+    "Your Business";
 
   const trade =
-    tenant.primary_trade ?? tenant.target_industry ?? "Local service";
+    nonEmptyString(tenant.primary_trade) ??
+    nonEmptyString(tenant.target_industry) ??
+    "Local service";
 
   // ── Industry content pack ────────────────────────────────────────────────
   // Provides trade-specific fallbacks for services, keywords, and trust
   // signals when the tenant's own intake profile is sparse.
   const pack = getContentPack(trade);
 
-  // Services: intake data wins; pack defaults fill the gap
-  const intakeServices = extractList(intake.services_offered);
+  // Services: tenant-supplied services always win; pack defaults fill the gap
+  // ONLY when the tenant truly provided no services.
+  const intakeServices = extractTenantServices(tenant);
   const services =
     intakeServices.length > 0
       ? intakeServices
       : pack.defaultServices.slice(0, 6).map((s) => s.title);
 
-  // SEO key phrases: merge tenant phrases with pack terms (deduplicated)
-  const intakeKeyPhrases = extractList(seo.key_phrases);
+  // SEO key phrases: merge tenant phrases & target keywords with pack terms (deduplicated)
+  const intakeKeyPhrases = extractList([
+    ...extractList(seo.key_phrases),
+    ...extractList(seo.target_keywords),
+  ]);
   const packKeyPhrases = [
     ...pack.seoKeywords.headTerms,
     ...pack.seoKeywords.midTail.slice(0, 3),
   ];
+  const seenLower = new Set(intakeKeyPhrases.map((kw) => kw.toLowerCase()));
   const keyPhrases =
     intakeKeyPhrases.length > 0
       ? [
           ...intakeKeyPhrases,
-          ...packKeyPhrases.filter((kw) => !intakeKeyPhrases.includes(kw)),
+          ...packKeyPhrases.filter((kw) => !seenLower.has(kw.toLowerCase())),
         ].slice(0, 12)
       : packKeyPhrases.slice(0, 8);
+
+  const resolvedCity =
+    nonEmptyString(tenant.city) ?? nonEmptyString(contact.city);
+  const resolvedState =
+    nonEmptyString(tenant.state) ?? nonEmptyString(contact.state);
+  const location =
+    nonEmptyString(tenant.target_location) ??
+    ([resolvedCity, resolvedState].filter(Boolean).join(", ") ||
+      "your local area");
+
+  const targetAudience =
+    nonEmptyString(intake.target_audience) ??
+    nonEmptyString(brand.target_audience) ??
+    nonEmptyString(content.target_audience) ??
+    "Homeowners and local businesses";
 
   return {
     businessName,
     trade,
-    industry: tenant.target_industry ?? trade,
-    location:
-      tenant.target_location ??
-      ([tenant.city, tenant.state].filter(Boolean).join(", ") ||
-        "your local area"),
+    industry: nonEmptyString(tenant.target_industry) ?? trade,
+    location,
     usp:
-      typeof tenant.usp === "string" && tenant.usp.trim()
-        ? tenant.usp.trim()
-        : typeof content.usp === "string" && content.usp.trim()
-          ? content.usp.trim()
-          : "Trusted local service with fast response",
-    tagline:
-      typeof brand.tagline === "string" && brand.tagline.trim()
-        ? brand.tagline.trim()
-        : "",
-    primaryCta:
-      typeof content.primary_cta === "string" && content.primary_cta.trim()
-        ? content.primary_cta.trim()
-        : "Book a Free Estimate",
+      nonEmptyString(tenant.usp) ??
+      nonEmptyString(content.usp) ??
+      "Trusted local service with fast response",
+    tagline: nonEmptyString(brand.tagline) ?? "",
+    primaryCta: nonEmptyString(content.primary_cta) ?? "Book a Free Estimate",
     aboutNarrative:
-      typeof content.about_narrative === "string" &&
-      content.about_narrative.trim()
-        ? content.about_narrative.trim()
-        : `${businessName} serves clients in ${tenant.target_location ?? "the local area"} with reliable ${trade.toLowerCase()} services.`,
+      nonEmptyString(content.about_narrative) ??
+      `${businessName} serves clients in ${location} with reliable ${trade.toLowerCase()} services.`,
     valuePropositions: extractList(content.value_propositions),
     keyPhrases,
-    targetAudience:
-      typeof intake.target_audience === "string"
-        ? intake.target_audience
-        : "Homeowners and local businesses",
-    tone:
-      typeof brand.tone === "string" && brand.tone.trim()
-        ? brand.tone.trim()
-        : "Professional",
-    serviceArea:
-      typeof seo.service_area === "string" && seo.service_area.trim()
-        ? seo.service_area.trim()
-        : (tenant.target_location ?? "Local area"),
+    targetAudience,
+    tone: nonEmptyString(brand.tone) ?? "Professional",
+    serviceArea: nonEmptyString(seo.service_area) ?? location,
     services,
     tradeDisplayName: pack.displayName,
     trustSignals: pack.trustSignals,
