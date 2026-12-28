@@ -201,11 +201,15 @@ export function RevenueWidget({ stats }: RevenueWidgetProps) {
         <p className="text-xs font-semibold uppercase tracking-widest text-slate-400">
           Launch fees (one-time, all-time)
         </p>
-        <p className="text-sm text-slate-300">
-          <span className="font-bold text-emerald-400">{launchPaidCount}</span>{" "}
-          launch-paid tenant{launchPaidCount !== 1 ? "s" : ""}
-          <span className="text-slate-500"> · amounts not shown here; see Stripe</span>
-        </p>
+        {launchPaidCount === null ? (
+          <p className="text-sm text-slate-500">Launch count unavailable.</p>
+        ) : (
+          <p className="text-sm text-slate-300">
+            <span className="font-bold text-emerald-400">{launchPaidCount}</span>{" "}
+            launch-paid tenant{launchPaidCount !== 1 ? "s" : ""}
+            <span className="text-slate-500"> · amounts not shown here; see Stripe</span>
+          </p>
+        )}
       </div>
 
       {/* Plan breakdown */}
