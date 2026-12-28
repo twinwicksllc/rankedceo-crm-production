@@ -219,6 +219,8 @@ export function OnboardingFlow({
   const [selectedTemplateSlug, setSelectedTemplateSlug] = useState<
     string | null
   >(null);
+  // Tracks the last template slug confirmed persisted to the server by Step 4.
+  const persistedTemplateSlugRef = useRef<string | null>(null);
   // primaryTrade captured from Step 1 for use in Step 4 recommendations
   const [primaryTrade, setPrimaryTrade] = useState<string | null>(null);
 
@@ -459,8 +461,10 @@ export function OnboardingFlow({
       onboardingProof,
     );
 
-    // Non-blocking: if schema not yet migrated, still advance (Step 5 also persists the slug)
-    if (!result.success) {
+    // Non-blocking: if schema not yet migrated, still advance (Step 5 retries template sync)
+    if (result.success) {
+      persistedTemplateSlugRef.current = slugToSave;
+    } else {
       console.warn(
         "[Onboarding] saveOnboardingStepTemplate error (non-blocking):",
         result.error,
@@ -494,13 +498,25 @@ export function OnboardingFlow({
     // to the success screen without a stored portal token.
     let result: Awaited<ReturnType<typeof saveOnboardingStep4>>;
     try {
-      result = await saveOnboardingStep4(
-        tenantId,
-        data,
-        initialTier,
-        onboardingProof,
-        selectedTemplateSlug,
-      );
+      if (
+        selectedTemplateSlug &&
+        persistedTemplateSlugRef.current !== selectedTemplateSlug
+      ) {
+        const templateSync = await saveOnboardingStepTemplate(
+          tenantId,
+          { selected_template_slug: selectedTemplateSlug },
+          onboardingProof,
+        );
+        if (templateSync.success) {
+          persistedTemplateSlugRef.current = selectedTemplateSlug;
+        } else {
+          console.warn(
+            "[Onboarding] Step 5 template sync error (non-blocking):",
+            templateSync.error,
+          );
+        }
+      }
+      result = await saveOnboardingStep4(tenantId, data, initialTier, onboardingProof);
     } catch {
       setRetryData(data);
       handleError(
