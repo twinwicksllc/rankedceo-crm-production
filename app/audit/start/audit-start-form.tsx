@@ -16,7 +16,7 @@ type AuditRunResponse = {
 };
 
 function AuditStartFormContent({
-  discoveryAvailable,
+  discoveryAvailable: _discoveryAvailable,
 }: {
   discoveryAvailable: boolean;
 }) {
@@ -251,17 +251,15 @@ function AuditStartFormContent({
                 <span
                   className={`text-sm font-medium ${isLight ? "text-slate-500" : "text-slate-400"}`}
                 >
-                  (up to 3)
+                  (optional, up to 3)
                 </span>
               </span>
-              {discoveryAvailable ? (
-                <p
-                  className={`mb-3 text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}
-                >
-                  Optional. Leave these blank and we&apos;ll find the local
-                  businesses that show up on Google Maps for your area.
-                </p>
-              ) : null}
+              <p
+                className={`mb-3 text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}
+              >
+                Know your main competitor? Add them — or we&apos;ll find the top
+                local competitors for you.
+              </p>
 
               <div
                 role="group"
@@ -273,7 +271,6 @@ function AuditStartFormContent({
                     <input
                       id={`competitor${index + 1}`}
                       type="text"
-                      required={index === 0 && !discoveryAvailable}
                       placeholder={`https://competitor${index + 1}.com`}
                       value={value}
                       onChange={(e) => updateCompetitor(index, e.target.value)}
@@ -283,17 +280,6 @@ function AuditStartFormContent({
                           : "border border-cyan-200/15 bg-[#13284d] text-slate-100 placeholder:text-slate-500 focus:border-emerald-300/40 focus:ring-emerald-400/20"
                       }`}
                     />
-                    {index === 0 && !discoveryAvailable && (
-                      <span
-                        className={`absolute right-3 top-1/2 -translate-y-1/2 rounded-full px-2 py-0.5 text-xs font-semibold ${
-                          isLight
-                            ? "bg-emerald-100 text-emerald-700"
-                            : "bg-emerald-400/15 text-emerald-300"
-                        }`}
-                      >
-                        required
-                      </span>
-                    )}
                   </div>
                 ))}
 
