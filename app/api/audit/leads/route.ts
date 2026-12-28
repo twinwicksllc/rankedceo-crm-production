@@ -141,9 +141,24 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Link lead_id back to audit
+    // Link lead_id back to audit (non-fatal: lead row is already persisted)
     if (leadId) {
-      await updateAuditRecord(String(audit_id), { lead_id: leadId });
+      try {
+        const linked = await updateAuditRecord(String(audit_id), {
+          lead_id: leadId,
+        });
+        if (!linked) {
+          console.warn("[/api/audit/leads] Failed to link lead_id to audit:", {
+            audit_id: String(audit_id),
+            leadId,
+          });
+        }
+      } catch (linkErr) {
+        console.error(
+          "[/api/audit/leads] Exception linking lead_id to audit:",
+          linkErr,
+        );
+      }
     }
 
     // ──────────────────────────────────────────────────────────────────────
