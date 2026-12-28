@@ -129,9 +129,10 @@ export async function deploySite(
     let selectedVariantSections: SectionConfig[] | null = null;
     const { data: selectedVariant, error: variantError } = await supabase
       .from("tenant_site_variants")
-      .select("sections_json")
+      .select("variant_index, sections_json")
       .eq("tenant_id", tenantId)
       .eq("status", "selected")
+      .order("updated_at", { ascending: false })
       .order("variant_index", { ascending: true })
       .limit(1)
       .maybeSingle();
