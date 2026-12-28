@@ -210,16 +210,12 @@ export function resolveBentoOperatingHours(
 export function resolveBentoServiceArea(
   tenant: ResolvedTenant,
   config: SectionConfig["config"],
-): string {
+): string | null {
   const configArea = readOptionalText(config?.serviceArea);
   if (configArea && !LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(configArea)) {
     return configArea;
   }
-  const tenantArea = resolveTenantServiceArea(tenant);
-  if (tenantArea) {
-    return tenantArea;
-  }
-  return "Serving your local area";
+  return resolveTenantServiceArea(tenant);
 }
 
 export function resolveBentoBrands(
@@ -500,12 +496,14 @@ export function BentoEmergencySection({
             >
               {brands.length > 0 ? "Brands and Coverage" : "Service Coverage"}
             </h3>
-            <p
-              className="mt-2 text-sm"
-              style={{ color: "var(--brand-text)", opacity: 0.75 }}
-            >
-              {serviceArea}
-            </p>
+            {serviceArea && (
+              <p
+                className="mt-2 text-sm"
+                style={{ color: "var(--brand-text)", opacity: 0.75 }}
+              >
+                {serviceArea}
+              </p>
+            )}
             {brands.length > 0 ? (
               <div className="mt-3 flex flex-wrap gap-2">
                 {brands.map((brand) => (
