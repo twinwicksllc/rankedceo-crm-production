@@ -1,13 +1,24 @@
-import test from "node:test";
+import test, { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { analyzeGbp, type GbpAnalysis } from "./gbp-analysis";
 import {
   gbpStatusLabel,
   gbpSummaryLines,
   isGbpMeasured,
 } from "./gbp-summary";
-import type { GbpAnalysis } from "./gbp-analysis";
 
-function makeGbp(overrides: Partial<GbpAnalysis> = {}): GbpAnalysis {
+const place = {
+  position: 2,
+  title: "Acme Plumbing LLC",
+  address: "12 Main Street, Austin, TX",
+  phone: "+1 512-555-0142",
+  category: "Plumber",
+  website: "https://acmeplumbing.com",
+  rating: 4.6,
+  ratingCount: 10,
+};
+
+function makeGbp(overrides: Record<string, unknown> = {}): GbpAnalysis {
   return {
     found: true,
     keyword: "candle shop Dallas",
@@ -20,8 +31,189 @@ function makeGbp(overrides: Partial<GbpAnalysis> = {}): GbpAnalysis {
       rating_count: 42,
     },
     ...overrides,
-  } as GbpAnalysis;
+  } as unknown as GbpAnalysis;
 }
+
+// ---------------------------------------------------------------------------
+// Restored measured-path & analyzeGbp integration tests
+// ---------------------------------------------------------------------------
+
+describe("gbpSummaryLines", () => {
+  it("never says the client has no profile when it was only absent from the results", () => {
+    const gbp = analyzeGbp({
+      places: [
+        {
+          ...place,
+          website: "https://rival.com",
+          title: "Rival",
+          phone: "+1 737-555-0000",
+        },
+      ],
+      targetUrl: "https://acmeplumbing.com",
+      siteNap: null,
+      competitorUrls: [],
+      keyword: "plumber austin",
+      location: "Austin, TX",
+    });
+    assert.ok(gbp);
+    const [line] = gbpSummaryLines(gbp);
+    assert.match(line, /not in the top 1 Google Maps results/i);
+    assert.match(line, /does not mean you have no Google Business Profile/i);
+  });
+
+  it("states both values when the phone differs", () => {
+    const gbp = analyzeGbp({
+      places: [
+        place,
+        { ...place, position: 1, website: "https://a.com", ratingCount: 80 },
+      ],
+      targetUrl: "https://acmeplumbing.com",
+      siteNap: {
+        name: "Acme Plumbing",
+        phone: "(512) 555-9999",
+        address: null,
+        source: "text",
+      },
+      competitorUrls: ["https://a.com"],
+      keyword: "plumber austin",
+      location: "Austin, TX",
+    });
+    assert.ok(gbp);
+    const text = gbpSummaryLines(gbp).join("\n");
+    assert.match(text, /Does not match your website/);
+    assert.match(
+      text,
+      /Phone on your website: \(512\) 555-9999\. On Google: \+1 512-555-0142/,
+    );
+    assert.match(text, /the competitor we compared has 80/);
+  });
+
+  it("formats listing-found completeness, NAP mismatch details, and multi-competitor review gap", () => {
+    const gbp = makeGbp({
+      place: {
+        position: 2,
+        title: "Acme Plumbing LLC",
+        category: "Plumber",
+        rating: 4.6,
+        rating_count: 10,
+      },
+      completeness: {
+        score: 75,
+        missing: ["hours", "photos"],
+      },
+      nap: {
+        status: "mismatch",
+        phone: "mismatch",
+        address: "mismatch",
+        name: "mismatch",
+        site: {
+          name: "Acme Plumbing",
+          phone: "(512) 555-9999",
+          address: "99 Oak Ave, Austin, TX",
+        },
+        gbp: {
+          name: "Acme Plumbing LLC",
+          phone: "+1 512-555-0142",
+          address: "12 Main Street, Austin, TX",
+        },
+      },
+      review_gap: {
+        target_count: 10,
+        target_rating: 4.6,
+        competitor_median_count: 65,
+        competitors_compared: 3,
+      },
+    });
+
+    const text = gbpSummaryLines(gbp).join("\n");
+    assert.match(text, /Listing found: Acme Plumbing LLC \(#2, Plumber\)\./);
+    assert.match(
+      text,
+      /Profile completeness: 75\/100\. Missing or weak: hours, photos\./,
+    );
+    assert.match(
+      text,
+      /Name, address and phone: Does not match your website\./,
+    );
+    assert.match(
+      text,
+      /Phone on your website: \(512\) 555-9999\. On Google: \+1 512-555-0142\./,
+    );
+    assert.match(
+      text,
+      /Address on your website: 99 Oak Ave, Austin, TX\. On Google: 12 Main Street, Austin, TX\./,
+    );
+    assert.match(
+      text,
+      /Name on your website: Acme Plumbing\. On Google: Acme Plumbing LLC\./,
+    );
+    assert.match(
+      text,
+      /Google reviews: 10 \(rating 4\.6\); the 3 competitors we compared have a median of 65\./,
+    );
+  });
+
+  it("falls back to place rating_count when review_gap is absent", () => {
+    const lines = gbpSummaryLines(
+      makeGbp({
+        completeness: { score: 100, missing: [] },
+        nap: { status: "match" },
+      }),
+    );
+    const text = lines.join("\n");
+    assert.match(text, /Profile completeness: 100\/100\./);
+    assert.doesNotMatch(text, /Missing or weak/);
+    assert.match(
+      text,
+      /Name, address and phone: Consistent with your website\./,
+    );
+    assert.match(text, /Google reviews: 42 \(rating 4\.9\)\./);
+  });
+});
+
+describe("gbpStatusLabel", () => {
+  it("reports not measured when Google Maps data is absent", () => {
+    assert.equal(gbpStatusLabel(null), "Not measured in this audit");
+    assert.equal(gbpStatusLabel(undefined), "Not measured in this audit");
+  });
+
+  it("never claims GBP Connected when absent from top Maps results", () => {
+    const gbp = analyzeGbp({
+      places: [
+        {
+          ...place,
+          website: "https://rival.com",
+          title: "Rival",
+          phone: "+1 737-555-0000",
+        },
+      ],
+      targetUrl: "https://acmeplumbing.com",
+      siteNap: null,
+      competitorUrls: [],
+      keyword: "plumber austin",
+      location: "Austin, TX",
+    });
+    const label = gbpStatusLabel(gbp);
+    assert.equal(label, "Not in top 1 Maps results");
+    assert.doesNotMatch(label, /connected/i);
+  });
+
+  it("reports listing position when found on Google Maps", () => {
+    const gbp = analyzeGbp({
+      places: [place],
+      targetUrl: "https://acmeplumbing.com",
+      siteNap: null,
+      competitorUrls: [],
+      keyword: "plumber austin",
+      location: "Austin, TX",
+    });
+    assert.equal(gbpStatusLabel(gbp), "Listing found on Google Maps (#2)");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// JOB-008 unmeasured / zero-result & isGbpMeasured coverage
+// ---------------------------------------------------------------------------
 
 test("isGbpMeasured: false when null, undefined, not found, or missing place", () => {
   assert.equal(isGbpMeasured(null), false);
