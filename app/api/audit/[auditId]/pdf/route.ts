@@ -99,6 +99,10 @@ function formatMs(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
 }
 
+function isObjectRecord(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 async function streamToBuffer(stream: PdfDoc): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -243,7 +247,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
       ),
     );
     const techIssues: PdfTechIssue[] = Array.isArray(report.technical_issues)
-      ? report.technical_issues
+      ? report.technical_issues.filter((issue) => isObjectRecord(issue))
       : [];
     const completedDate = audit.completed_at
       ? new Date(audit.completed_at).toLocaleDateString("en-US", {
@@ -488,15 +492,28 @@ export async function GET(req: NextRequest, context: RequestContext) {
     // ==========================================================================
     // SECTION 4b — GOOGLE MAPS LOCAL PACK
     // ==========================================================================
+    const localPackPlaces =
+      localPack && Array.isArray(localPack.places)
+        ? localPack.places.filter((place) => isObjectRecord(place))
+        : [];
     if (
       localPack &&
-      Array.isArray(localPack.places) &&
-      localPack.places.length > 0 &&
-      localPack.target
+      localPackPlaces.length > 0 &&
+      localPack.target &&
+      isObjectRecord(localPack.target)
     ) {
       sectionHeader(doc, "Google Maps Visibility");
 
-      const inPack = localPack.target.position !== null;
+      const inPack = localPack.target.position != null;
+      const keywordLabel =
+        localPack.keyword != null ? String(localPack.keyword) : "";
+      const rawTargetTitle: unknown = localPack.target.title;
+      const targetTitle =
+        typeof rawTargetTitle === "string"
+          ? rawTargetTitle
+          : rawTargetTitle != null
+            ? String(rawTargetTitle)
+            : null;
       doc
         .fillColor(inPack ? "#16a34a" : "#dc2626")
         .fontSize(8)
@@ -504,38 +521,57 @@ export async function GET(req: NextRequest, context: RequestContext) {
         .text(
           inPack
             ? `${targetDomain} appears in the Local Pack at position #${localPack.target.position}`
-            : `${targetDomain} does not currently appear in the Google Maps Local Pack for "${localPack.keyword}"`,
+            : `${targetDomain} does not currently appear in the Google Maps Local Pack for "${keywordLabel}"`,
           MARGIN,
           doc.y,
           { width: CONTENT_W },
         );
       doc.moveDown(0.4);
 
-      localPack.places.slice(0, 5).forEach((place) => {
+      localPackPlaces.slice(0, 5).forEach((place, idx: number) => {
+        if (!isObjectRecord(place)) return;
         ensureSpace(doc, 26);
         const rowY = doc.y;
-        const isTarget = place.title === localPack.target.title && inPack;
+        const rawPlaceTitle: unknown = place.title;
+        const placeTitle =
+          typeof rawPlaceTitle === "string"
+            ? rawPlaceTitle
+            : rawPlaceTitle != null
+              ? String(rawPlaceTitle)
+              : "—";
+        const rawPosition: unknown = place.position;
+        const positionLabel =
+          rawPosition != null ? `#${String(rawPosition)}` : `#${idx + 1}`;
+        const isTarget =
+          inPack &&
+          targetTitle !== null &&
+          rawPlaceTitle != null &&
+          placeTitle === targetTitle;
         doc
           .fillColor(isTarget ? "#1d4ed8" : "#94a3b8")
           .fontSize(9)
           .font("Helvetica-Bold")
-          .text(`#${place.position}`, MARGIN + 2, rowY, { width: 30 });
+          .text(positionLabel, MARGIN + 2, rowY, { width: 30 });
         doc
           .fillColor(isTarget ? "#0f172a" : "#334155")
           .fontSize(9)
           .font(isTarget ? "Helvetica-Bold" : "Helvetica")
           .text(
-            isTarget ? `${place.title}  (your site)` : place.title,
+            isTarget ? `${placeTitle}  (your site)` : placeTitle,
             MARGIN + 36,
             rowY,
             { width: CONTENT_W - 130 },
           );
-        if (place.rating != null) {
+        const rawRating: unknown = place.rating;
+        if (
+          (typeof rawRating === "number" && Number.isFinite(rawRating)) ||
+          (typeof rawRating === "string" && rawRating.trim() !== "")
+        ) {
           doc
             .fillColor("#d97706")
             .fontSize(8)
             .font("Helvetica")
-            .text(`${place.rating}/5`, PAGE_WIDTH - MARGIN - 60, rowY, {
+            .text(`${rawRating}/5`, PAGE_WIDTH - MARGIN - 60, rowY, {
               width: 60,
               align: "right",
             });
@@ -744,8 +780,11 @@ export async function GET(req: NextRequest, context: RequestContext) {
       sectionHeader(doc, "Technical Issues");
 
       techIssues.slice(0, 6).forEach((issue) => {
-        const desc = String(issue.description ?? issue.title ?? issue);
-        const severity = issue.severity ?? issue.impact ?? "";
+        if (!isObjectRecord(issue)) return;
+        const rawDesc: unknown = issue.description ?? issue.title;
+        const desc = rawDesc != null ? String(rawDesc) : "";
+        const rawSeverity: unknown = issue.severity ?? issue.impact;
+        const severity = rawSeverity != null ? String(rawSeverity) : "";
         const sevColor =
           severity === "critical" || severity === "high"
             ? "#dc2626"
@@ -753,7 +792,7 @@ export async function GET(req: NextRequest, context: RequestContext) {
 
         kvRow(
           doc,
-          severity ? String(severity).toUpperCase() : "•",
+          severity ? severity.toUpperCase() : "•",
           desc.slice(0, 90),
           sevColor,
           "#334155",
