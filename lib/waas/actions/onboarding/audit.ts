@@ -36,8 +36,11 @@ export async function extractAuditDataForPreFill(
 ): Promise<{
   audit_enhancements: Record<string, unknown> | null;
   audit_matched: boolean;
+  audit_found: boolean;
 }> {
-  if (!auditId) return { audit_enhancements: null, audit_matched: false };
+  if (!auditId) {
+    return { audit_enhancements: null, audit_matched: false, audit_found: false };
+  }
 
   try {
     const supabase = getRawClient();
@@ -47,7 +50,13 @@ export async function extractAuditDataForPreFill(
       .eq("id", auditId)
       .single();
 
-    if (!audit) return { audit_enhancements: null, audit_matched: false };
+    if (!audit) {
+      return {
+        audit_enhancements: null,
+        audit_matched: false,
+        audit_found: false,
+      };
+    }
 
     const row = audit as {
       report_data: unknown;
@@ -86,11 +95,21 @@ export async function extractAuditDataForPreFill(
           location: resolvedLocationLabel,
         })
       ) {
-        return { audit_enhancements: null, audit_matched: false };
+        return {
+          audit_enhancements: null,
+          audit_matched: false,
+          audit_found: true,
+        };
       }
     }
 
-    if (!report) return { audit_enhancements: null, audit_matched: true };
+    if (!report) {
+      return {
+        audit_enhancements: null,
+        audit_matched: true,
+        audit_found: true,
+      };
+    }
 
     const enhancements: Record<string, unknown> = {};
 
@@ -149,10 +168,15 @@ export async function extractAuditDataForPreFill(
       audit_enhancements:
         Object.keys(enhancements).length > 0 ? enhancements : null,
       audit_matched: true,
+      audit_found: true,
     };
   } catch (err) {
     console.error("Error extracting audit data:", err);
-    return { audit_enhancements: null, audit_matched: false };
+    return {
+      audit_enhancements: null,
+      audit_matched: false,
+      audit_found: false,
+    };
   }
 }
 
