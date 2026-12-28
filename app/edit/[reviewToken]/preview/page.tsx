@@ -10,7 +10,11 @@ import { SectionRenderer } from "@/components/waas/SectionRenderer";
 import { ThemeProvider } from "@/components/waas/ThemeProvider";
 import { SiteHeader } from "@/components/waas/SiteHeader";
 import { SiteFooter } from "@/components/waas/SiteFooter";
-import { getTemplate, resolveSections } from "@/lib/waas/templates/registry";
+import {
+  extractTenantSectionContext,
+  getTemplate,
+  resolveSections,
+} from "@/lib/waas/templates/registry";
 import { parsePreviewVariantParam } from "@/lib/waas/templates/preview-url";
 import { resolveEffectiveSelectedTemplateSlug } from "@/lib/waas/templates/site-template-db";
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
@@ -116,6 +120,7 @@ async function loadPreviewData(session: {
       brandConfig: tenant.brand_config,
     }) ?? "modern";
   const template = getTemplate(templateSlug);
+  const tenantContext = extractTenantSectionContext(tenant);
 
   // Admin preview passes `?source=active` so it reads the effective active
   // configuration (`tenant_site_config.active_sections_json`, matching the live
@@ -162,7 +167,11 @@ async function loadPreviewData(session: {
     const variantTemplate = getTemplate(variantTemplateSlug);
     return {
       tenant,
-      sections: resolveSections(variantTemplate.default_layout_json, []),
+      sections: resolveSections(
+        variantTemplate.default_layout_json,
+        [],
+        tenantContext,
+      ),
       siteConfig: configRow,
     };
   }
@@ -178,7 +187,11 @@ async function loadPreviewData(session: {
     session.source === "active" &&
     (activeOverrides.length > 0 || Boolean(configRow?.template_id))
   ) {
-    sections = resolveSections(template.default_layout_json, activeOverrides);
+    sections = resolveSections(
+      template.default_layout_json,
+      activeOverrides,
+      tenantContext,
+    );
   }
 
   if (!sections && session.selectedVariantIndex != null) {
@@ -214,7 +227,11 @@ async function loadPreviewData(session: {
   }
 
   if (!sections) {
-    sections = resolveSections(template.default_layout_json, activeOverrides);
+    sections = resolveSections(
+      template.default_layout_json,
+      activeOverrides,
+      tenantContext,
+    );
   }
 
   return { tenant, sections, siteConfig: configRow };

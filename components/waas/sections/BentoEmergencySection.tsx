@@ -17,6 +17,10 @@ import {
   type BentoItem,
 } from "@/lib/waas/utils/bento-trade-defaults";
 import { getContentPack } from "@/lib/waas/content-packs";
+import {
+  LEGACY_BENTO_OPERATING_HOURS_DEFAULTS,
+  LEGACY_BENTO_SERVICE_AREA_DEFAULTS,
+} from "@/lib/waas/templates/registry";
 
 interface BentoEmergencySectionProps {
   tenant: ResolvedTenant;
@@ -101,6 +105,138 @@ function readOptionalNumber(
   return null;
 }
 
+function readOptionalText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object"
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+export function resolveTenantOperatingHours(
+  tenant: ResolvedTenant,
+): string | null {
+  const tenantRecord = asRecord(tenant);
+  const brandRecord = asRecord(tenant.brand_config);
+  const contactRecord = asRecord(tenant.brand_config?.contact);
+  const intakeRecord = asRecord(brandRecord?.intake_profile);
+  const onboardingRecord = asRecord(tenantRecord?.onboarding_data);
+
+  const candidates = [
+    tenantRecord?.operating_hours,
+    tenantRecord?.business_hours,
+    tenantRecord?.hours,
+    onboardingRecord?.operating_hours,
+    onboardingRecord?.business_hours,
+    onboardingRecord?.hours,
+    brandRecord?.operating_hours,
+    brandRecord?.business_hours,
+    brandRecord?.hours,
+    contactRecord?.operating_hours,
+    contactRecord?.business_hours,
+    contactRecord?.hours,
+    intakeRecord?.operating_hours,
+    intakeRecord?.business_hours,
+    intakeRecord?.hours,
+  ];
+
+  for (const candidate of candidates) {
+    const text = readOptionalText(candidate);
+    if (text) return text;
+  }
+  return null;
+}
+
+export function resolveTenantServiceArea(
+  tenant: ResolvedTenant,
+): string | null {
+  const tenantRecord = asRecord(tenant);
+  const brandRecord = asRecord(tenant.brand_config);
+  const contactRecord = asRecord(tenant.brand_config?.contact);
+  const seoRecord = asRecord(brandRecord?.seo);
+  const onboardingRecord = asRecord(tenantRecord?.onboarding_data);
+
+  const directCandidates = [
+    tenantRecord?.service_area,
+    tenantRecord?.serviceArea,
+    onboardingRecord?.service_area,
+    onboardingRecord?.serviceArea,
+    brandRecord?.service_area,
+    brandRecord?.serviceArea,
+    seoRecord?.service_area,
+    seoRecord?.serviceArea,
+    contactRecord?.service_area,
+    contactRecord?.serviceArea,
+  ];
+
+  for (const candidate of directCandidates) {
+    const text = readOptionalText(candidate);
+    if (text) return text;
+  }
+
+  const targetLocation = readOptionalText(tenant.target_location);
+  if (targetLocation) {
+    return /^serving\b/i.test(targetLocation)
+      ? targetLocation
+      : `Serving ${targetLocation}`;
+  }
+
+  const city = readOptionalText(contactRecord?.city);
+  const state = readOptionalText(contactRecord?.state);
+  if (city && state) return `Serving ${city}, ${state}`;
+  if (city) return `Serving ${city}`;
+  return null;
+}
+
+export function resolveBentoOperatingHours(
+  tenant: ResolvedTenant,
+  config: SectionConfig["config"],
+): string {
+  const configHours = readOptionalText(config?.operatingHours);
+  if (configHours && !LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(configHours)) {
+    return configHours;
+  }
+  const tenantHours = resolveTenantOperatingHours(tenant);
+  if (tenantHours) {
+    return tenantHours;
+  }
+  return "Call for current availability";
+}
+
+export function resolveBentoServiceArea(
+  tenant: ResolvedTenant,
+  config: SectionConfig["config"],
+): string | null {
+  const configArea = readOptionalText(config?.serviceArea);
+  if (configArea && !LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(configArea)) {
+    return configArea;
+  }
+  return resolveTenantServiceArea(tenant);
+}
+
+export function resolveBentoBrands(
+  config: SectionConfig["config"],
+  defaultBrands: string[],
+): string[] {
+  if (config && Object.prototype.hasOwnProperty.call(config, "brands")) {
+    const raw = config.brands;
+    if (raw === "" || (Array.isArray(raw) && raw.length === 0)) {
+      return [];
+    }
+    if (typeof raw === "string") {
+      return raw
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+    }
+  }
+  return readConfigStringArray(config, "brands", defaultBrands);
+}
+
 export function BentoEmergencySection({
   tenant,
   config,
@@ -154,20 +290,10 @@ export function BentoEmergencySection({
     "standardLabel",
     "Standard Dispatch",
   );
-  const operatingHours = readConfigString(
-    config,
-    "operatingHours",
-    "24/7 Priority Support",
-  );
-  const serviceArea = readConfigString(
-    config,
-    "serviceArea",
-    tenant.target_location
-      ? `Serving ${tenant.target_location}`
-      : "Serving your local area",
-  );
+  const operatingHours = resolveBentoOperatingHours(tenant, config);
+  const serviceArea = resolveBentoServiceArea(tenant, config);
   const defaultBrands = contentPack.defaultBrands ?? [];
-  const brands = readConfigStringArray(config, "brands", defaultBrands);
+  const brands = resolveBentoBrands(config, defaultBrands);
 
   const snapshotSummary = (() => {
     if (responseMinutes !== null && dispatchFee !== null) {
@@ -182,7 +308,7 @@ export function BentoEmergencySection({
     return "Need urgent help now? Call once for direct triage, upfront pricing details, and the soonest available technician slot in your area.";
   })();
 
-  const eyebrow = content?.eyebrow ?? "24/7 Response";
+  const eyebrow = content?.eyebrow ?? "Urgent Service Dispatch";
   const headline =
     content?.headline ?? `Mobile-First ${displayTrade} Response Grid`;
   const subheadline =
@@ -370,12 +496,14 @@ export function BentoEmergencySection({
             >
               {brands.length > 0 ? "Brands and Coverage" : "Service Coverage"}
             </h3>
-            <p
-              className="mt-2 text-sm"
-              style={{ color: "var(--brand-text)", opacity: 0.75 }}
-            >
-              {serviceArea}
-            </p>
+            {serviceArea && (
+              <p
+                className="mt-2 text-sm"
+                style={{ color: "var(--brand-text)", opacity: 0.75 }}
+              >
+                {serviceArea}
+              </p>
+            )}
             {brands.length > 0 ? (
               <div className="mt-3 flex flex-wrap gap-2">
                 {brands.map((brand) => (

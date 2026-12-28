@@ -4,7 +4,11 @@ import { SectionRenderer } from "@/components/waas/SectionRenderer";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import { isPlatformAdmin } from "@/lib/auth/admin";
 import { canViewPreview } from "@/lib/waas/preview-access";
-import { getTemplate, resolveSections } from "@/lib/waas/templates/registry";
+import {
+  extractTenantSectionContext,
+  getTemplate,
+  resolveSections,
+} from "@/lib/waas/templates/registry";
 import type {
   ResolvedTenant,
   BrandConfig,
@@ -76,9 +80,11 @@ async function getPreviewPage(
 
   const tenantOverrides: SectionConfig[] =
     configRow?.active_sections_json ?? [];
+  const tenantContext = extractTenantSectionContext(tenant);
   const sections = resolveSections(
     template.default_layout_json,
     tenantOverrides,
+    tenantContext,
   );
 
   return { tenant, sections, siteConfig: configRow };

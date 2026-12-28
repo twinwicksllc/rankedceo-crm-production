@@ -172,6 +172,20 @@ export type Step1FormData = z.infer<typeof step1Schema>;
 // Step 5 schema mirrors what was previously called step4Schema for backwards compat
 export type Step4FormData = z.infer<typeof step5Schema>;
 
+/**
+ * Build the Step 5 submission payload, carrying Step 1's `business_hours`
+ * forward as belt-and-suspenders propagation alongside Step 5's `service_area`
+ * so `saveOnboardingStep4` always persists both into `brand_config`.
+ */
+export function buildOnboardingStep5Payload(
+  data: Step4FormData,
+  step1BusinessHours?: string | null,
+): Step4FormData & { business_hours?: string } {
+  const trimmedHours =
+    typeof step1BusinessHours === "string" ? step1BusinessHours.trim() : "";
+  return trimmedHours ? { ...data, business_hours: trimmedHours } : data;
+}
+
 // ---------------------------------------------------------------------------
 // Props
 // ---------------------------------------------------------------------------
@@ -528,9 +542,13 @@ export function OnboardingFlow({
           );
         }
       }
+      const submitPayload = buildOnboardingStep5Payload(
+        data,
+        step1Form.getValues("business_hours"),
+      );
       result = await saveOnboardingStep4(
         tenantId,
-        data,
+        submitPayload,
         initialTier,
         onboardingProof,
         selectedTemplateSlug,

@@ -155,6 +155,22 @@ export interface OnboardingSubmitResult {
   emailRecipient: string | null;
 }
 
+function asPlainObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function firstNonEmptyText(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return null;
+}
+
 export async function saveOnboardingStep4(
   tenantId: string,
   data: OnboardingStep4Data,
@@ -207,11 +223,52 @@ export async function saveOnboardingStep4(
       findTemplateBySlug(selectedTemplateSlug)?.slug ??
       extractSelectedTemplateSlugFromBrandConfig(existingConfig);
 
+    const dataRecord = asPlainObject(data);
+    const existingContact = asPlainObject(existingConfig.contact);
+    const existingIntake = asPlainObject(existingConfig.intake_profile);
+    const existingSeo = asPlainObject(existingConfig.seo);
+
+    const persistedHours = firstNonEmptyText(
+      dataRecord.business_hours,
+      dataRecord.operating_hours,
+      existingConfig.operating_hours,
+      existingConfig.business_hours,
+      existingConfig.hours,
+      existingContact.operating_hours,
+      existingContact.business_hours,
+      existingContact.hours,
+      existingIntake.operating_hours,
+      existingIntake.business_hours,
+      existingIntake.hours,
+    );
+
+    const persistedServiceArea = firstNonEmptyText(
+      data.service_area,
+      existingConfig.service_area,
+      existingSeo.service_area,
+      existingContact.service_area,
+    );
+
+    // Preserve structured JSON-LD OpeningHoursSpecification arrays if already
+    // present on `brand_config.operating_hours`.
+    const existingHasStructuredHours = Array.isArray(
+      existingConfig.operating_hours,
+    );
+
     const updatedBrandConfig = {
       ...existingConfig,
       ...(persistedTemplateSlug
         ? { selected_template_slug: persistedTemplateSlug }
         : {}),
+      ...(persistedHours
+        ? {
+            business_hours: persistedHours,
+            ...(!existingHasStructuredHours
+              ? { operating_hours: persistedHours }
+              : {}),
+          }
+        : {}),
+      service_area: persistedServiceArea,
       tone: data.tone || null,
       fonts: {
         ...(typeof existingConfig.fonts === "object" && existingConfig.fonts
@@ -221,7 +278,7 @@ export async function saveOnboardingStep4(
       },
       seo: {
         target_keywords: data.target_keywords || null,
-        service_area: data.service_area || null,
+        service_area: persistedServiceArea,
         key_phrases: data.key_phrases || null,
       },
       content: {

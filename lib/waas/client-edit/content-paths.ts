@@ -180,6 +180,9 @@ const ALLOWED_BRAND_KEYS = new Set([
   "brand_config.contact.city",
   "brand_config.contact.state",
   "brand_config.contact.zip",
+  "brand_config.contact.hours",
+  "brand_config.operating_hours",
+  "brand_config.service_area",
   "brand_config.social.facebook",
   "brand_config.social.instagram",
   "brand_config.social.google",
@@ -264,8 +267,15 @@ type ConfigValueValidator = (value: JsonValue) => PathValidationResult;
 const numberRangeValidator = (
   min: number,
   max: number,
+  options?: { allowEmpty?: boolean },
 ): ConfigValueValidator => {
   return (value) => {
+    if (
+      options?.allowEmpty &&
+      (value === null || (typeof value === "string" && value.trim() === ""))
+    ) {
+      return { valid: true };
+    }
     const num =
       typeof value === "number"
         ? value
@@ -328,12 +338,18 @@ const stringArrayValidator = (
   maxItemLen: number,
 ): ConfigValueValidator => {
   return (value) => {
+    if (value === null || (typeof value === "string" && value.trim() === "")) {
+      return { valid: true };
+    }
     // Accept either a real array of strings or a CSV string (the editor UI
     // sends CSV for `string_list`-kind fields; both are valid persisted forms).
     const items = Array.isArray(value)
       ? value
       : typeof value === "string"
-        ? value.split(",").map((s) => s.trim())
+        ? value
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
         : null;
 
     if (!items) {
@@ -362,8 +378,8 @@ const stringArrayValidator = (
 
 const CONFIG_VALUE_VALIDATORS: Record<string, ConfigValueValidator> = {
   // bento-emergency
-  responseMinutes: numberRangeValidator(1, 999),
-  dispatchFee: numberRangeValidator(0, 9999),
+  responseMinutes: numberRangeValidator(1, 999, { allowEmpty: true }),
+  dispatchFee: numberRangeValidator(0, 9999, { allowEmpty: true }),
   visualDirection: stringSelectValidator([
     "signal",
     "calm",
@@ -373,8 +389,8 @@ const CONFIG_VALUE_VALIDATORS: Record<string, ConfigValueValidator> = {
   ]),
   emergencyLabel: stringWithMaxLenValidator(60),
   standardLabel: stringWithMaxLenValidator(60),
-  operatingHours: stringWithMaxLenValidator(80),
-  serviceArea: stringWithMaxLenValidator(120),
+  operatingHours: stringWithMaxLenValidator(160),
+  serviceArea: stringWithMaxLenValidator(200),
   brands: stringArrayValidator(12, 40),
   // answer-first-aeo
   maxItems: numberRangeValidator(1, 20),

@@ -1,4 +1,5 @@
 import { getContentPack } from "@/lib/waas/content-packs";
+import { extractTenantSectionContext } from "@/lib/waas/templates/registry";
 import type { WaasTenant } from "@/lib/waas/types";
 import type { GenerationProfile } from "./types";
 import { asRecord, extractList } from "./_shared";
@@ -110,6 +111,8 @@ export function buildProfile(tenant: WaasTenant): GenerationProfile {
     nonEmptyString(content.target_audience) ??
     "Homeowners and local businesses";
 
+  const tenantContext = extractTenantSectionContext(tenant);
+
   return {
     businessName,
     trade,
@@ -128,7 +131,7 @@ export function buildProfile(tenant: WaasTenant): GenerationProfile {
     keyPhrases,
     targetAudience,
     tone: nonEmptyString(brand.tone) ?? "Professional",
-    serviceArea: nonEmptyString(seo.service_area) ?? location,
+    serviceArea: tenantContext.serviceArea ?? location,
     services,
     tradeDisplayName: pack.displayName,
     trustSignals: pack.trustSignals,

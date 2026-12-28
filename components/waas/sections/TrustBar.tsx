@@ -25,29 +25,29 @@ interface AuditSummary {
 }
 
 // Default trust badges when no tenant-provided badges are configured.
-// Kept intentionally generic — never invent star ratings, review counts, or awards.
+// Kept intentionally neutral — never invent licensure, insurance, certification,
+// experience claims, residential/commercial scope claims, guarantees, free
+// estimates, same-day availability, star ratings, review counts, or awards.
 export const DEFAULT_TRUST_BADGES = [
   {
-    icon: "🛡️",
-    label: "Licensed & Insured",
-    sub: "Fully certified professionals",
-  },
-  {
-    icon: "📋",
-    label: "Free Estimates",
-    sub: "Clear quotes with no obligation",
-  },
-  { icon: "⏱️", label: "Same-Day Service", sub: "Prompt local scheduling" },
-  { icon: "💰", label: "Upfront Pricing", sub: "No hidden fees, ever" },
-  {
     icon: "📍",
-    label: "Local Professionals",
+    label: "Local Service Team",
     sub: "Dedicated to serving your community",
   },
   {
-    icon: "🔒",
-    label: "Satisfaction Guarantee",
-    sub: "100% satisfaction or we fix it",
+    icon: "💬",
+    label: "Clear Communication",
+    sub: "Scope and options explained before work begins",
+  },
+  {
+    icon: "📞",
+    label: "Direct Scheduling",
+    sub: "Call for current availability and service windows",
+  },
+  {
+    icon: "🔧",
+    label: "Straightforward Service",
+    sub: "Practical solutions tailored to your specific service needs",
   },
 ];
 

@@ -58,29 +58,57 @@ test("buildEditableFields surfaces bento-emergency config fields with correct pa
 });
 
 test("buildEditableFields falls back to the section's own default when config key is absent", () => {
-  // No config at all — every config field should still appear, using its
-  // documented default (matching what BentoEmergencySection itself falls
-  // back to via readConfigNumber/readConfigString), so the editor never
-  // shows a blank/undefined value for a value that IS actually rendering.
+  // No config at all — every config field should still appear, matching what
+  // each section itself actually falls back to:
+  // - Clean UI/structural defaults (visualDirection, emergencyLabel,
+  //   standardLabel, AEO limits) fall back to their documented defaults.
+  // - Optional business-claim fields on bento-emergency (responseMinutes,
+  //   dispatchFee, operatingHours, serviceArea, brands without trade) stay
+  //   blank ("") instead of fabricating 45 / 89 / 24-7 / HVAC defaults.
   const fields = buildEditableFields({
-    sections: [bentoSection()],
+    sections: [bentoSection(), aeoSection()],
     brandConfig: {},
   });
 
-  const responseMinutes = fields.find(
-    (f) => f.path === "sections[0].config.responseMinutes",
-  );
-  assert.equal(responseMinutes?.value, "45");
+  const byPath = (path: string) => fields.find((f) => f.path === path);
 
-  const dispatchFee = fields.find(
-    (f) => f.path === "sections[0].config.dispatchFee",
+  // Clean UI defaults on bento-emergency still fall back.
+  assert.equal(byPath("sections[0].config.visualDirection")?.value, "signal");
+  assert.equal(
+    byPath("sections[0].config.emergencyLabel")?.value,
+    "Emergency Mode ON",
   );
-  assert.equal(dispatchFee?.value, "89");
+  assert.equal(
+    byPath("sections[0].config.standardLabel")?.value,
+    "Standard Dispatch",
+  );
 
-  const visualDirection = fields.find(
-    (f) => f.path === "sections[0].config.visualDirection",
-  );
-  assert.equal(visualDirection?.value, "signal");
+  // Unentered business-claim fields are still surfaced, but start blank (never
+  // fabricated 45 / 89 / 24-7 / cross-trade HVAC brand values).
+  const responseMinutes = byPath("sections[0].config.responseMinutes");
+  assert.ok(responseMinutes, "responseMinutes field should still be surfaced");
+  assert.equal(responseMinutes?.value, "");
+
+  const dispatchFee = byPath("sections[0].config.dispatchFee");
+  assert.ok(dispatchFee, "dispatchFee field should still be surfaced");
+  assert.equal(dispatchFee?.value, "");
+
+  const operatingHours = byPath("sections[0].config.operatingHours");
+  assert.ok(operatingHours, "operatingHours field should still be surfaced");
+  assert.equal(operatingHours?.value, "");
+
+  const serviceArea = byPath("sections[0].config.serviceArea");
+  assert.ok(serviceArea, "serviceArea field should still be surfaced");
+  assert.equal(serviceArea?.value, "");
+
+  const brands = byPath("sections[0].config.brands");
+  assert.ok(brands, "brands field should still be surfaced");
+  assert.equal(brands?.value, "");
+
+  // Clean numeric/boolean defaults on answer-first-aeo still fall back too.
+  assert.equal(byPath("sections[1].config.maxItems")?.value, "6");
+  assert.equal(byPath("sections[1].config.maxAnswerWords")?.value, "70");
+  assert.equal(byPath("sections[1].config.includeJsonLd")?.value, "true");
 });
 
 test("buildEditableFields surfaces answer-first-aeo config fields (maxItems/maxAnswerWords/includeJsonLd)", () => {

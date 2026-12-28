@@ -1,6 +1,12 @@
 import { stripUnverifiedReviewData } from "@/lib/waas/reviews";
 import type { GeneratedSiteVariant, WaasTenant } from "@/lib/waas/types";
-import { findTemplateBySlug, getTemplate } from "@/lib/waas/templates/registry";
+import {
+  applyTenantContextToSections,
+  extractTenantSectionContext,
+  findTemplateBySlug,
+  getTemplate,
+  type TenantSectionContext,
+} from "@/lib/waas/templates/registry";
 import { extractSelectedTemplateSlugFromBrandConfig } from "@/lib/waas/templates/site-template-db";
 import { assignMissingIds } from "@/lib/waas/sections/section-ids";
 import type {
@@ -28,6 +34,7 @@ interface GenerationProfile {
   targetAudience: string;
   tone: string;
   serviceArea: string;
+  operatingHours: string | null;
   services: string[];
 }
 
@@ -196,6 +203,8 @@ function buildProfile(tenant: WaasTenant): GenerationProfile {
     nonEmptyString(content.target_audience) ??
     "Homeowners and local businesses";
 
+  const tenantContext = extractTenantSectionContext(tenant);
+
   return {
     businessName,
     trade,
@@ -217,7 +226,8 @@ function buildProfile(tenant: WaasTenant): GenerationProfile {
     ]),
     targetAudience,
     tone: nonEmptyString(brand.tone) ?? "Professional",
-    serviceArea: nonEmptyString(seo.service_area) ?? location,
+    serviceArea: tenantContext.serviceArea ?? location,
+    operatingHours: tenantContext.operatingHours ?? null,
     services: extractTenantServices(tenant),
   };
 }
@@ -283,6 +293,7 @@ function buildProcessContent(
 function buildDeterministicVariants(
   profile: GenerationProfile,
   selectedTemplateSlug?: string | null,
+  tenantContext?: TenantSectionContext,
 ): GeneratedSiteVariant[] {
   const services =
     profile.services.length > 0
@@ -428,7 +439,9 @@ function buildDeterministicVariants(
       variantLabel: base.variantLabel,
       variantRationale: base.variantRationale,
       templateSlug: base.templateSlug,
-      sections: normalizeOrder(sections),
+      sections: normalizeOrder(
+        applyTenantContextToSections(sections, tenantContext),
+      ),
     };
   });
 }
@@ -491,6 +504,7 @@ function sanitizeVariants(
   raw: unknown,
   profile: GenerationProfile,
   selectedTemplateSlug?: string | null,
+  tenantContext?: TenantSectionContext,
 ): GeneratedSiteVariant[] {
   if (!Array.isArray(raw)) return [];
 
@@ -520,7 +534,9 @@ function sanitizeVariants(
           ? row.variantRationale.trim()
           : `Tailored for ${profile.businessName}.`,
       templateSlug,
-      sections: normalizeOrder(sections),
+      sections: normalizeOrder(
+        applyTenantContextToSections(sections, tenantContext),
+      ),
     });
   }
 
@@ -531,6 +547,7 @@ async function generateWithGemini(
   profile: GenerationProfile,
   notes?: string,
   selectedTemplateSlug?: string | null,
+  tenantContext?: TenantSectionContext,
 ): Promise<GeneratedSiteVariant[] | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
@@ -561,6 +578,7 @@ async function generateWithGemini(
     `Industry: ${profile.industry}`,
     `Location: ${profile.location}`,
     `Service area: ${profile.serviceArea}`,
+    profile.operatingHours ? `Operating hours: ${profile.operatingHours}` : "",
     `Target audience: ${profile.targetAudience}`,
     `USP: ${profile.usp}`,
     `Tagline: ${profile.tagline || "none provided"}`,
@@ -599,7 +617,12 @@ async function generateWithGemini(
     if (typeof text !== "string" || !text.trim()) return null;
 
     const parsed = parseJsonResponse(text);
-    const sanitized = sanitizeVariants(parsed, profile, selectedTemplateSlug);
+    const sanitized = sanitizeVariants(
+      parsed,
+      profile,
+      selectedTemplateSlug,
+      tenantContext,
+    );
     return sanitized.length === 3 ? sanitized : null;
   } catch {
     return null;
@@ -612,13 +635,19 @@ export async function generateSiteVariants(
   selectedTemplateSlug?: string | null,
 ): Promise<GeneratedSiteVariant[]> {
   const profile = buildProfile(tenant);
+  const tenantContext = extractTenantSectionContext(tenant);
   const resolvedSlug =
     findTemplateBySlug(selectedTemplateSlug)?.slug ??
     extractSelectedTemplateSlugFromBrandConfig(tenant.brand_config);
-  const aiVariants = await generateWithGemini(profile, notes, resolvedSlug);
+  const aiVariants = await generateWithGemini(
+    profile,
+    notes,
+    resolvedSlug,
+    tenantContext,
+  );
   if (aiVariants && aiVariants.length === 3) {
     return aiVariants;
   }
 
-  return buildDeterministicVariants(profile, resolvedSlug);
+  return buildDeterministicVariants(profile, resolvedSlug, tenantContext);
 }

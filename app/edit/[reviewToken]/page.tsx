@@ -21,6 +21,7 @@ import { loadLaunchState, type LaunchState } from "@/lib/waas/launch-state";
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
 import type { ClientEditSession } from "@/lib/waas/client-edit/edit-session";
 import { buildEditableFields } from "@/lib/waas/client-edit/editable-fields";
+import { extractTenantSectionContext } from "@/lib/waas/templates/registry";
 import {
   getTenantPortalData,
   getTenantAuditHistory,
@@ -71,6 +72,50 @@ async function loadSelectedVariantSections(
 
   const sections = (row as { sections_json: unknown }).sections_json;
   return Array.isArray(sections) ? (sections as SectionConfig[]) : [];
+}
+
+function firstNonEmptyString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Fallback lookup for tenant columns (`primary_trade`, `target_location`) used
+ * only if `resolveClientEditSession` did not already expose them on `session`.
+ */
+async function loadTenantEditContext(tenantId: string): Promise<{
+  primaryTrade: string | null;
+  targetLocation: string | null;
+}> {
+  const url = process.env.NEXT_PUBLIC_WAAS_SUPABASE_URL;
+  const key = process.env.WAAS_SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) {
+    return { primaryTrade: null, targetLocation: null };
+  }
+
+  const supabase = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const { data: row } = await supabase
+    .from("tenants")
+    .select("primary_trade, target_location")
+    .eq("id", tenantId)
+    .single();
+
+  if (!row || typeof row !== "object") {
+    return { primaryTrade: null, targetLocation: null };
+  }
+
+  const rec = row as Record<string, unknown>;
+  return {
+    primaryTrade: firstNonEmptyString(rec.primary_trade),
+    targetLocation: firstNonEmptyString(rec.target_location),
+  };
 }
 
 /**
@@ -270,14 +315,47 @@ export default async function ClientEditorPage({
   // ------------------------------------------------------------------
   // Tab: edit or history — load sections + billing and show the editor shell
   // ------------------------------------------------------------------
-  const [sections, billingResult] = await Promise.all([
+  const sessionRecord = session as unknown as Record<string, unknown>;
+  const brandRecord =
+    session.brandConfig && typeof session.brandConfig === "object"
+      ? (session.brandConfig as unknown as Record<string, unknown>)
+      : null;
+  const sessionPrimaryTrade = firstNonEmptyString(
+    sessionRecord.primaryTrade,
+    sessionRecord.primary_trade,
+    brandRecord?.primary_trade,
+    brandRecord?.primaryTrade,
+  );
+  const explicitTargetLocation = firstNonEmptyString(
+    sessionRecord.targetLocation,
+    sessionRecord.target_location,
+  );
+  const sessionContext = extractTenantSectionContext(session);
+  const needsTenantFallback = !sessionPrimaryTrade || !explicitTargetLocation;
+
+  const [sections, billingResult, tenantFallback] = await Promise.all([
     loadSelectedVariantSections(session.tenantId, session.selectedVariantIndex),
     getTenantBillingStatus(session.tenantId),
+    needsTenantFallback
+      ? loadTenantEditContext(session.tenantId)
+      : Promise.resolve(null),
   ]);
+
+  const primaryTrade =
+    sessionPrimaryTrade ?? tenantFallback?.primaryTrade ?? null;
+  const targetLocation =
+    explicitTargetLocation ??
+    tenantFallback?.targetLocation ??
+    sessionContext.targetLocation ??
+    null;
 
   const editableFields = buildEditableFields({
     sections,
     brandConfig: session.brandConfig,
+    primaryTrade,
+    operatingHours: sessionContext.operatingHours ?? null,
+    serviceArea: sessionContext.serviceArea ?? null,
+    targetLocation,
   });
 
   return (
