@@ -36,7 +36,11 @@ export const revalidate = 0;
 
 interface PageProps {
   params: Promise<{ reviewToken: string }>;
-  searchParams: Promise<{ tab?: string; checkout?: string; approve?: string }>;
+  searchParams: Promise<{
+    tab?: string | string[];
+    checkout?: string | string[];
+    approve?: string | string[];
+  }>;
 }
 // ---------------------------------------------------------------------------
 // Server-only helper: load sections_json for the currently-selected variant
@@ -137,7 +141,10 @@ export default async function ClientEditorPage({
 }: PageProps) {
   const { reviewToken } = await params;
   const resolvedSearchParams = await searchParams;
-  const rawTab = resolvedSearchParams?.tab?.trim().toLowerCase();
+  const rawTab =
+    typeof resolvedSearchParams?.tab === "string"
+      ? resolvedSearchParams.tab.trim().toLowerCase()
+      : "";
   const requestedTab = rawTab || "overview";
   const checkoutSuccess = resolvedSearchParams?.checkout === "success";
 
