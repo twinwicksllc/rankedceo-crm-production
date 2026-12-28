@@ -26,7 +26,6 @@ import {
   getRawClient,
   updateTenantWithFallback,
   ensureLogosBucket,
-  resolveTaglineWithUspFallback,
 } from "./_shared";
 import type { ActionResult } from "./_shared";
 import { findTemplateBySlug } from "@/lib/waas/templates/registry";
@@ -208,14 +207,8 @@ export async function saveOnboardingStep4(
       findTemplateBySlug(selectedTemplateSlug)?.slug ??
       extractSelectedTemplateSlugFromBrandConfig(existingConfig);
 
-    const resolvedTagline = resolveTaglineWithUspFallback(
-      existingConfig.tagline,
-      data.usp,
-    );
-
     const updatedBrandConfig = {
       ...existingConfig,
-      ...(resolvedTagline ? { tagline: resolvedTagline } : {}),
       ...(persistedTemplateSlug
         ? { selected_template_slug: persistedTemplateSlug }
         : {}),
