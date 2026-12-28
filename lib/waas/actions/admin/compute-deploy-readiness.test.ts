@@ -261,3 +261,49 @@ test("token-gated preview mounts ThemeProvider, SiteHeader, and SiteFooter", () 
   assert.ok(/<SiteHeader\b/.test(src));
   assert.ok(/<SiteFooter\b/.test(src));
 });
+
+test("computeDeployReadiness keeps packageSummary.sectionCount identical to enabledSections.length", () => {
+  const sections = [
+    { section: "hero", enabled: true, order: 1, config: {} },
+    { section: "answer-first-aeo", enabled: true, order: 2, config: {} },
+    { section: "bento-emergency", enabled: true, order: 3, config: {} },
+    { section: "services", enabled: true, order: 4, config: {} },
+    { section: "trust", enabled: true, order: 5, config: {} },
+    { section: "financing", enabled: true, order: 6, config: {} },
+    { section: "booking", enabled: true, order: 7, config: {} },
+    { section: "reviews", enabled: true, order: 8, config: {} },
+    { section: "about", enabled: true, order: 9, config: {} },
+    { section: "faq", enabled: true, order: 10, config: {} },
+    { section: "how-it-works", enabled: true, order: 11, config: {} },
+    { section: "gallery", enabled: false, order: 12, config: {} },
+    { section: "   ", enabled: true, order: 13, config: {} },
+  ];
+
+  const report = computeDeployReadiness(
+    {
+      id: "tenant-11",
+      slug: "eleven-sections",
+      submitted_by_email: "owner@example.com",
+      brand_config: { selected_template_slug: "emergency" },
+    },
+    {
+      template_id: "tpl-emergency-uuid",
+      client_selected_template_slug: "emergency",
+      active_sections_json: sections,
+      meta_title: "Eleven Sections Plumbing — Emergency Service",
+      meta_description:
+        "Fast 24/7 emergency plumbing services across Chicago with transparent upfront pricing.",
+      site_templates: { slug: "emergency" },
+    },
+  );
+
+  assert.equal(report.packageSummary.enabledSections.length, 11);
+  assert.equal(
+    report.packageSummary.sectionCount,
+    report.packageSummary.enabledSections.length,
+  );
+  const countCheck = report.checks.find(
+    (c) => c.id === "performance_section_count",
+  );
+  assert.match(countCheck?.detail ?? "", /\(11\)/);
+});
