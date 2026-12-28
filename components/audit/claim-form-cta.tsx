@@ -41,7 +41,7 @@ interface ClaimFormCtaProps {
   grade: "A" | "B" | "C" | "D" | "F";
   userEmail?: string;
   userName?: string;
-  /** Valid share token, forwarded so the route may update linked tenant brand_config. */
+  /** Valid share token, forwarded for lead attribution (does not authorize tenant brand_config writes). */
   shareToken?: string;
 }
 
