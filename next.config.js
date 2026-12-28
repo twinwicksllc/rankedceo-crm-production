@@ -21,6 +21,9 @@ const nextConfig = {
   },
   // "@/*" is already resolved via tsconfig.json paths, which Turbopack reads natively.
   turbopack: {},
+  // pdfkit reads its .afm font files relative to __dirname. When bundled, that
+  // path is wrong and every PDF fails with ENOENT, so load it from node_modules.
+  serverExternalPackages: ["pdfkit"],
 };
 
 module.exports = nextConfig;

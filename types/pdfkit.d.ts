@@ -27,6 +27,7 @@ declare module "pdfkit" {
       y?: number,
       options?: TextOptions,
     ): PDFDocument;
+    heightOfString(text: string, options?: TextOptions): number;
 
     fillColor(color: string | number): PDFDocument;
     strokeColor(color: string | number): PDFDocument;
