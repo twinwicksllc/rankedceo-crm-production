@@ -315,7 +315,7 @@ export function BuyNowCta({
           </div>
         </div>
 
-        {/* Pricing teaser */}
+        {/* Offer summary (no hard-coded price claim) */}
         <div
           style={{
             background: isLight ? "rgba(37,99,235,0.08)" : "rgba(37,99,235,0.12)",
@@ -336,40 +336,33 @@ export function BuyNowCta({
             <div
               style={{
                 fontSize: "0.72rem",
-                color: isLight ? "#475569" : "rgba(255,255,255,0.4)",
+                color: isLight ? "#475569" : "rgba(255,255,255,0.5)",
                 marginBottom: 3,
               }}
             >
-              Starting at
+              How it works
             </div>
             <div
               style={{
-                fontSize: "1.6rem",
+                fontSize: "1.15rem",
                 fontWeight: 800,
                 color: isLight ? "#0f172a" : "#ffffff",
-                lineHeight: 1,
+                lineHeight: 1.2,
               }}
             >
-              $39
-              <span
-                style={{
-                  fontSize: "0.9rem",
-                  fontWeight: 400,
-                  color: isLight ? "#64748b" : "rgba(255,255,255,0.4)",
-                }}
-              >
-                /mo
-              </span>
+              Free Starter Website Build
             </div>
           </div>
           <div
             style={{
               fontSize: "0.78rem",
-              color: isLight ? "#475569" : "rgba(255,255,255,0.5)",
-              maxWidth: 240,
+              color: isLight ? "#475569" : "rgba(255,255,255,0.65)",
+              maxWidth: 320,
+              lineHeight: 1.45,
             }}
           >
-            Cancel anytime · No setup fees · Results in 30 days or we work free
+            Your custom starter website build is free to preview. Launching your
+            live site is a one-time fee when you&apos;re ready.
           </div>
         </div>
 
