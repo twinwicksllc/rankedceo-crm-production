@@ -26,13 +26,21 @@ import {
   getRawClient,
   updateTenantWithFallback,
   ensureLogosBucket,
-  isMissingSchemaTable,
 } from "./_shared";
 import type { ActionResult } from "./_shared";
+import { findTemplateBySlug } from "@/lib/waas/templates/registry";
+import {
+  ensureSiteTemplateRecord,
+  extractSelectedTemplateSlugFromBrandConfig,
+  upsertTenantSiteConfigWithFallback,
+} from "@/lib/waas/templates/site-template-db";
 
 // ---------------------------------------------------------------------------
 // Step 4 (PR #94): Save Template Selection
-// Writes client_selected_template_slug to tenant_site_config.
+// Persists the client's chosen template slug on both `tenants.brand_config`
+// (schema-resilient source) and `tenant_site_config` (with `template_id`
+// linked to `site_templates`, auto-seeding registered PR #92 templates when
+// absent instead of overwriting the user's pick with "default").
 // Called after Step 3 (Brand Identity) before Step 5 (Integrations).
 // ---------------------------------------------------------------------------
 
@@ -48,83 +56,77 @@ export async function saveOnboardingStepTemplate(
       return { success: false, error: ONBOARDING_SESSION_ERROR };
     }
     const supabase = getRawClient();
+    const now = new Date().toISOString();
 
-    let selectedTemplateSlug: string | null = data.selected_template_slug;
+    const matchedTemplate = findTemplateBySlug(data.selected_template_slug);
+    const requestedSlug =
+      matchedTemplate?.slug ??
+      (typeof data.selected_template_slug === "string" &&
+      data.selected_template_slug.trim()
+        ? data.selected_template_slug.trim()
+        : null);
 
-    // Production-safe: if the selected slug is not seeded in site_templates,
-    // fall back to an available template instead of failing onboarding.
-    const { data: selectedTemplate, error: selectedTemplateError } = await supabase
-      .from("site_templates")
-      .select("slug")
-      .eq("slug", selectedTemplateSlug)
-      .maybeSingle();
-
-    if (selectedTemplateError) {
-      const msg = selectedTemplateError.message ?? "";
-      if (!isMissingSchemaTable(msg, "site_templates")) {
-        return { success: false, error: msg };
-      }
-      selectedTemplateSlug = null;
-    } else if (!selectedTemplate) {
-      const fallbackCandidates = ["default", "modern", "bold", "trust-first"];
-      const { data: fallbackTemplates, error: fallbackError } = await supabase
-        .from("site_templates")
-        .select("slug")
-        .in("slug", fallbackCandidates);
-
-      if (fallbackError) {
-        const msg = fallbackError.message ?? "";
-        if (!isMissingSchemaTable(msg, "site_templates")) {
-          return { success: false, error: msg };
-        }
-        selectedTemplateSlug = null;
-      } else {
-        const available = new Set(
-          ((fallbackTemplates as Array<{ slug: string }> | null) ?? []).map(
-            (t) => t.slug,
-          ),
-        );
-        selectedTemplateSlug =
-          fallbackCandidates.find((slug) => available.has(slug)) ?? null;
-      }
+    if (!requestedSlug) {
+      return { success: false, error: "Please select a valid template." };
     }
 
-    // Upsert into tenant_site_config
+    // 1. Always persist the chosen template slug onto `tenants.brand_config`
+    //    so it survives even if `site_templates` or `tenant_site_config` has
+    //    schema/FK gaps in an environment.
+    const { data: tenantSnapshot } = await supabase
+      .from("tenants")
+      .select("brand_config")
+      .eq("id", tenantId)
+      .single();
+
+    const existingBrandConfig =
+      (tenantSnapshot as { brand_config?: Record<string, unknown> } | null)
+        ?.brand_config ?? {};
+
+    const { error: tenantUpdateError } = await updateTenantWithFallback(
+      supabase,
+      tenantId,
+      {
+        brand_config: {
+          ...existingBrandConfig,
+          selected_template_slug: requestedSlug,
+          selected_template_at: now,
+        },
+        onboarding_step: 4,
+        updated_at: now,
+      },
+    );
+    if (tenantUpdateError) {
+      return { success: false, error: tenantUpdateError.message };
+    }
+
+    // 2. Ensure the selected template exists in `site_templates` (auto-seeding
+    //    PR #92 templates from TEMPLATE_REGISTRY when missing) so we link the
+    //    real `template_id` and NEVER fall back to "default".
+    const templateRecord = await ensureSiteTemplateRecord(
+      supabase,
+      requestedSlug,
+    );
+
     const upsertPayload: Record<string, unknown> = {
       tenant_id: tenantId,
-      client_selected_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      client_selected_template_slug: requestedSlug,
+      client_selected_at: now,
+      updated_at: now,
     };
 
-    if (selectedTemplateSlug) {
-      upsertPayload.client_selected_template_slug = selectedTemplateSlug;
+    if (templateRecord?.id) {
+      upsertPayload.template_id = templateRecord.id;
     }
 
-    const { error: configError } = await supabase
-      .from("tenant_site_config")
-      .upsert(upsertPayload, { onConflict: "tenant_id" });
+    const { error: configError } = await upsertTenantSiteConfigWithFallback(
+      supabase,
+      upsertPayload,
+    );
 
     if (configError) {
-      // Gracefully handle missing table / column — don't block onboarding
-      const msg = configError.message ?? "";
-      const isSchemaGap =
-        /could not find.*column.*client_selected_template_slug/i.test(msg) ||
-        /could not find.*table.*tenant_site_config/i.test(msg) ||
-        /violates foreign key constraint.*client_selected_template_slug/i.test(
-          msg,
-        );
-
-      if (!isSchemaGap) {
-        return { success: false, error: msg };
-      }
-      // Schema gap: column doesn't exist yet (pre-PR #96 migration) — continue silently
+      return { success: false, error: configError.message };
     }
-
-    // FIX #1: Advance to step 4 (template selection IS step 4 — was incorrectly set to 5)
-    await updateTenantWithFallback(supabase, tenantId, {
-      onboarding_step: 4,
-      updated_at: new Date().toISOString(),
-    });
 
     return { success: true };
   } catch (err) {
@@ -152,6 +154,8 @@ export async function saveOnboardingStep4(
   packageTier: WaasPackageTier = "standard",
   /** The proof step 1 issued when it created this tenant. */
   onboardingProof?: string | null,
+  /** Optional Step 4 template slug passed as belt-and-suspenders propagation. */
+  selectedTemplateSlug?: string | null,
 ): Promise<ActionResult<OnboardingSubmitResult>> {
   try {
     // A tenant ID alone is not enough: without the proof issued to this
@@ -192,8 +196,15 @@ export async function saveOnboardingStep4(
       return { success: false, error: ONBOARDING_RATE_ERROR };
     }
 
+    const persistedTemplateSlug =
+      findTemplateBySlug(selectedTemplateSlug)?.slug ??
+      extractSelectedTemplateSlugFromBrandConfig(existingConfig);
+
     const updatedBrandConfig = {
       ...existingConfig,
+      ...(persistedTemplateSlug
+        ? { selected_template_slug: persistedTemplateSlug }
+        : {}),
       tone: data.tone || null,
       fonts: {
         ...(typeof existingConfig.fonts === "object" && existingConfig.fonts
@@ -320,6 +331,17 @@ export async function saveOnboardingStep4(
         updated_at: new Date().toISOString(),
       };
 
+      if (persistedTemplateSlug) {
+        upsertPayload.client_selected_template_slug = persistedTemplateSlug;
+        const tplRecord = await ensureSiteTemplateRecord(
+          supabase,
+          persistedTemplateSlug,
+        );
+        if (tplRecord?.id) {
+          upsertPayload.template_id = tplRecord.id;
+        }
+      }
+
       if (metaTitleToSet !== undefined) {
         upsertPayload.meta_title = metaTitleToSet;
       }
@@ -332,24 +354,15 @@ export async function saveOnboardingStep4(
 
       // Only upsert if we have something to set
       if (Object.keys(upsertPayload).length > 2) {
-        const { error: upsertError } = await supabase
-          .from("tenant_site_config")
-          .upsert(upsertPayload, { onConflict: "tenant_id" });
+        const { error: upsertError } = await upsertTenantSiteConfigWithFallback(
+          supabase,
+          upsertPayload,
+        );
 
         if (upsertError) {
-          // Gracefully handle missing schema — don't block onboarding
-          const msg = upsertError.message ?? "";
-          const isSchemaGap =
-            /could not find.*column.*meta_title/i.test(msg) ||
-            /could not find.*column.*meta_description/i.test(msg) ||
-            /could not find.*column.*og_image_url/i.test(msg) ||
-            /could not find.*table.*tenant_site_config/i.test(msg);
-
-          if (!isSchemaGap) {
-            // Only return error if it's not a schema gap
-            console.warn(`Failed to populate SEO defaults: ${msg}`);
-          }
-          // Schema gap: continue silently
+          console.warn(
+            `Failed to populate SEO/template defaults: ${upsertError.message}`,
+          );
         }
       }
     }
