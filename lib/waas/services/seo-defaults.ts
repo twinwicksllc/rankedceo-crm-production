@@ -50,6 +50,10 @@ export function generateMetaTitle(tenant: WaasTenant): string {
   return title;
 }
 
+function stripTrailingPunctuation(text: string): string {
+  return text.trim().replace(/[.!?]+$/, "").trimEnd();
+}
+
 /**
  * Generate meta_description from business info.
  * 1-2 sentence blurb derived from USP, trade, and location.
@@ -59,10 +63,10 @@ export function generateMetaDescription(tenant: WaasTenant): string {
   const businessName =
     tenant.legal_name || tenant.brand_config?.business_name || "Our business";
   const primaryTrade = tenant.primary_trade || "services";
-  const tagline = tenant.brand_config?.tagline || "";
-  const usp = tenant.usp || "";
-  const city = tenant.city || "";
-  const state = tenant.state || "";
+  const tagline = stripTrailingPunctuation(tenant.brand_config?.tagline || "");
+  const usp = stripTrailingPunctuation(tenant.usp || "");
+  const city = stripTrailingPunctuation(tenant.city || "");
+  const state = stripTrailingPunctuation(tenant.state || "");
 
   // Build location suffix if available
   const locationSuffix =
@@ -71,9 +75,9 @@ export function generateMetaDescription(tenant: WaasTenant): string {
   // Try to construct from USP first
   let description = "";
   if (usp && usp.length <= 100) {
-    description = `${usp}${locationSuffix}.`;
+    description = `${stripTrailingPunctuation(`${usp}${locationSuffix}`)}.`;
   } else if (tagline) {
-    description = `${tagline}${locationSuffix}.`;
+    description = `${stripTrailingPunctuation(`${tagline}${locationSuffix}`)}.`;
   } else {
     description = `Professional ${primaryTrade} services${locationSuffix}. ${businessName} is committed to delivering quality results.`;
   }
@@ -83,11 +87,8 @@ export function generateMetaDescription(tenant: WaasTenant): string {
     // Try to intelligently truncate at word boundary
     const truncated = description.substring(0, 157);
     const lastSpace = truncated.lastIndexOf(" ");
-    if (lastSpace > 70) {
-      description = truncated.substring(0, lastSpace) + ".";
-    } else {
-      description = truncated + ".";
-    }
+    const base = lastSpace > 70 ? truncated.substring(0, lastSpace) : truncated;
+    description = `${base.trimEnd().replace(/[.!?,;:]+$/, "")}.`;
   }
 
   // Ensure minimum length. A short USP/tagline is kept and padded with fixed
