@@ -23,6 +23,7 @@ import { SiteSettingsForm } from "./site-settings-form";
 import { VersionRollbackButton } from "./version-rollback-button";
 import { AIVariantsPanel } from "./ai-variants-panel";
 import { ChangePlanForm } from "./change-plan-form";
+import { LocalTime } from "../local-time";
 import {
   ReadinessChips,
   ReadinessScore,
@@ -96,6 +97,18 @@ export default async function TenantDetailPage({
   const { score: healthScore, total: healthTotal } =
     getReadinessScore(healthChecks);
 
+  const funnelStage = parseFunnelStage(tenant.funnel_stage);
+  const locationLabel =
+    [tenant.city, tenant.state].filter(Boolean).join(", ") || "—";
+  const subtitleText = [
+    tenant.primary_trade ?? "—",
+    locationLabel,
+    `${tenant.package_tier} plan`,
+    ...(funnelStage
+      ? [`Funnel: ${WAAS_FUNNEL_STAGE_LABELS[funnelStage]}`]
+      : []),
+  ].join(" \u2022 ");
+
   return (
     <div>
       {/* Back */}
@@ -129,18 +142,7 @@ export default async function TenantDetailPage({
           <h1 className="text-2xl font-bold text-white">
             {brand?.business_name ?? tenant.legal_name ?? "Unnamed Business"}
           </h1>
-          <p className="text-white/40 text-sm mt-0.5">
-            {tenant.primary_trade ?? "—"} &bull;{" "}
-            {tenant.city ? `${tenant.city}, ${tenant.state}` : "—"} &bull;{" "}
-            {tenant.package_tier} plan
-            {parseFunnelStage(tenant.funnel_stage) && (
-              <>
-                {" "}
-                &bull; Funnel:{" "}
-                {WAAS_FUNNEL_STAGE_LABELS[parseFunnelStage(tenant.funnel_stage)!]}
-              </>
-            )}
-          </p>
+          <p className="text-white/40 text-sm mt-0.5">{subtitleText}</p>
         </div>
         {/* Deploy Site */}
         {(tenant.status === "pending_review" ||
@@ -459,9 +461,15 @@ export default async function TenantDetailPage({
                       {effectiveTemplateInfo
                         ? `${effectiveTemplateInfo.name} (${effectiveTemplateInfo.slug})`
                         : effectiveSelectedTemplateSlug}
-                      {siteConfig?.client_selected_at
-                        ? ` • ${new Date(siteConfig.client_selected_at).toLocaleString()}`
-                        : ""}
+                      {siteConfig?.client_selected_at && (
+                        <>
+                          {" \u2022 "}
+                          <LocalTime
+                            iso={siteConfig.client_selected_at}
+                            mode="datetime"
+                          />
+                        </>
+                      )}
                     </p>
                     {siteConfig &&
                       Array.isArray(siteConfig.client_mix_source_templates) &&
@@ -469,9 +477,15 @@ export default async function TenantDetailPage({
                         <p className="text-violet-200/90 text-xs">
                           Mixed with:{" "}
                           {siteConfig.client_mix_source_templates.join(", ")}
-                          {siteConfig.client_mix_submitted_at
-                            ? ` • ${new Date(siteConfig.client_mix_submitted_at).toLocaleString()}`
-                            : ""}
+                          {siteConfig.client_mix_submitted_at && (
+                            <>
+                              {" \u2022 "}
+                              <LocalTime
+                                iso={siteConfig.client_mix_submitted_at}
+                                mode="datetime"
+                              />
+                            </>
+                          )}
                         </p>
                       )}
                   </div>
@@ -508,7 +522,7 @@ export default async function TenantDetailPage({
                               {version.summary ? ` • ${version.summary}` : ""}
                             </p>
                             <p className="text-white/35 text-[10px] mt-0.5">
-                              {new Date(version.created_at).toLocaleString()}
+                              <LocalTime iso={version.created_at} mode="datetime" />
                             </p>
                           </div>
                           <VersionRollbackButton
@@ -664,10 +678,7 @@ export default async function TenantDetailPage({
                     </p>
                     <p className="text-white/70 text-xs mt-1">
                       Paid on{" "}
-                      {new Date(launchPayment.paidAt).toLocaleDateString(
-                        "en-US",
-                        { month: "short", day: "numeric", year: "numeric" },
-                      )}
+                      <LocalTime iso={launchPayment.paidAt} mode="date" />
                     </p>
                     <p className="text-white/40 text-[10px] mt-1">
                       Amount and payment reference are not shown here; see
@@ -758,7 +769,10 @@ export default async function TenantDetailPage({
                           </p>
                           <p className="text-white/50 text-[11px] mt-0.5">
                             By {deployment.deployed_by} •{" "}
-                            {new Date(deployment.created_at).toLocaleString()}
+                            <LocalTime
+                              iso={deployment.created_at}
+                              mode="datetime"
+                            />
                             {sectionCount !== null
                               ? ` • ${sectionCount} sections`
                               : ""}
@@ -796,7 +810,11 @@ export default async function TenantDetailPage({
               </span>
             )}
           </div>
-          <AIVariantsPanel tenantId={tenant.id} initialVariants={variants} />
+          <AIVariantsPanel
+            tenantId={tenant.id}
+            reviewToken={realReviewToken}
+            initialVariants={variants}
+          />
         </div>
       )}
 
