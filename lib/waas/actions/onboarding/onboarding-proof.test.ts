@@ -178,7 +178,7 @@ test("client-review.ts has no tenant-ID fallback and never mints tokens", () => 
 test("onboarding-flow passes the proof through steps 1 and 4", () => {
   const src = readFileSync("app/get-started/onboarding-flow.tsx", "utf8");
   assert.ok(/setOnboardingProof\(result\.data\.onboardingProof\)/.test(src));
-  assert.ok(/saveOnboardingStep4\(tenantId, data, initialTier, onboardingProof\)/.test(src));
+  assert.ok(/saveOnboardingStep4\(\s*tenantId,\s*data,\s*initialTier,\s*onboardingProof,\s*selectedTemplateSlug,?\s*\)/.test(src));
 });
 
 // ---------------------------------------------------------------------------
