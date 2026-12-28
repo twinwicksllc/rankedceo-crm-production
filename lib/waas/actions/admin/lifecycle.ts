@@ -1,7 +1,5 @@
 "use server";
 import { revalidatePath } from "next/cache";
-import type { WaasTenant } from "@/lib/waas/types";
-import { generateSiteVariants } from "@/lib/waas/services/generate-site-content";
 import { getAdminClient, isMissingSchemaTable } from "./_shared";
 import type { ActionResult } from "./_shared";
 import { saveTenantSiteVersion, normalizeLifecycleReason } from "./_versioning";
@@ -11,6 +9,7 @@ import {
   getVariantReviewReadiness,
   saveVariantHistorySnapshot,
 } from "./variants";
+import { generateAndStoreSiteVariantsUnguarded } from "./_generate-variants";
 import { ensureClientReviewToken } from "./_review-token";
 import { getPortalUrl } from "@/lib/waas/portal-url";
 import { adminGuard } from "./_guard";
@@ -137,56 +136,9 @@ export async function generateAndStoreSiteVariants(
 ): Promise<ActionResult<void>> {
   const denied = await adminGuard();
   if (denied) return denied;
-  try {
-    const supabase = getAdminClient();
-    const { data: tenant, error: tenantError } = await supabase
-      .from("tenants")
-      .select("*")
-      .eq("id", tenantId)
-      .single();
-    if (tenantError || !tenant)
-      return {
-        success: false,
-        error: tenantError?.message ?? "Tenant not found",
-      };
-    const variants = await generateSiteVariants(tenant as WaasTenant, notes);
-    const now = new Date().toISOString();
-    const payload = variants.map((variant) => ({
-      tenant_id: tenantId,
-      variant_index: variant.variantIndex,
-      variant_label: variant.variantLabel,
-      variant_rationale: variant.variantRationale,
-      template_slug: variant.templateSlug,
-      sections_json: variant.sections,
-      generation_notes: notes ?? null,
-      status: "generated",
-      generated_at: now,
-      updated_at: now,
-    }));
-    const { error: upsertError } = await supabase
-      .from("tenant_site_variants")
-      .upsert(payload, { onConflict: "tenant_id,variant_index" });
-    if (upsertError) {
-      if (isMissingSchemaTable(upsertError.message)) return { success: true };
-      return { success: false, error: upsertError.message };
-    }
-    for (const variant of variants) {
-      await saveVariantHistorySnapshot(
-        tenantId,
-        variant.variantIndex,
-        `Snapshot after generating variant ${variant.variantIndex}`,
-      );
-    }
-    revalidatePath(`/admin/dashboard/${tenantId}`);
-    revalidatePath(`/review/${tenantId}`);
-    revalidatePath(`/_preview/${tenantId}`);
-    return { success: true };
-  } catch (err) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : "Unknown error",
-    };
-  }
+  return generateAndStoreSiteVariantsUnguarded(tenantId, notes, {
+    saveSnapshot: saveVariantHistorySnapshot,
+  });
 }
 
 export async function markVariantsSentToReview(

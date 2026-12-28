@@ -36,12 +36,19 @@ const VIEWPORT_WIDTH: Record<Viewport, string> = {
   mobile: "390px",
 };
 
+function getVariantOptionKey(variant: ReviewVariant): string {
+  return typeof variant.variantIndex === "number"
+    ? `variant:${variant.variantIndex}`
+    : `slug:${variant.slug}`;
+}
+
 export function ReviewClient({
   tenantId,
   slug,
   businessName,
   reviewToken,
   initialSelectedTemplate,
+  initialSelectedVariantIndex,
   initialFeedback,
   initialMix,
   versions,
@@ -53,6 +60,7 @@ export function ReviewClient({
   businessName: string;
   reviewToken: string;
   initialSelectedTemplate: string | null;
+  initialSelectedVariantIndex?: number | null;
   initialFeedback: ClientVariantFeedback;
   initialMix: ClientVariantMix;
   versions: ClientReviewVersion[];
@@ -78,10 +86,34 @@ export function ReviewClient({
     return [...DEFAULT_VARIANTS];
   }, [variants]);
 
+  const hasDuplicateSlugs = useMemo(() => {
+    const slugs = resolvedVariants.map((variant) => variant.slug);
+    return new Set(slugs).size < slugs.length;
+  }, [resolvedVariants]);
+
+  const derivedInitialVariantIndex =
+    initialSelectedVariantIndex ??
+    variants.find((variant) => variant.status === "selected")?.variantIndex ??
+    null;
+
+  const initialPrimaryVariant =
+    (derivedInitialVariantIndex != null
+      ? resolvedVariants.find(
+          (variant) => variant.variantIndex === derivedInitialVariantIndex,
+        )
+      : undefined) ??
+    resolvedVariants.find(
+      (variant) => variant.slug === initialSelectedTemplate,
+    ) ??
+    resolvedVariants[0];
+
   const [viewport, setViewport] = useState<Viewport>("desktop");
   const [selected, setSelected] = useState<string | null>(
     initialSelectedTemplate,
   );
+  const [selectedVariantIndex, setSelectedVariantIndex] = useState<
+    number | null
+  >(derivedInitialVariantIndex);
   const [message, setMessage] = useState<string | null>(null);
   const [feedbackTone, setFeedbackTone] = useState<string>(
     initialFeedback.tone ?? "",
@@ -94,12 +126,22 @@ export function ReviewClient({
   const [feedbackNotes, setFeedbackNotes] = useState<string>(
     initialFeedback.notes ?? "",
   );
-  const [mixPrimary, setMixPrimary] = useState<string>(
-    initialSelectedTemplate ?? resolvedVariants[0]?.slug ?? "modern",
+  const [mixPrimaryKey, setMixPrimaryKey] = useState<string>(
+    initialPrimaryVariant
+      ? getVariantOptionKey(initialPrimaryVariant)
+      : "slug:modern",
   );
-  const [mixSourceTemplates, setMixSourceTemplates] = useState<string[]>(
-    initialMix.sourceTemplates ?? [],
-  );
+  const [mixSourceKeys, setMixSourceKeys] = useState<string[]>(() => {
+    const saved = initialMix.sourceTemplates ?? [];
+    if (saved.length === 0) return [];
+    return resolvedVariants
+      .filter(
+        (variant) =>
+          saved.includes(variant.label) ||
+          (!hasDuplicateSlugs && saved.includes(variant.slug)),
+      )
+      .map(getVariantOptionKey);
+  });
   const [isPending, startTransition] = useTransition();
 
   // Initiative 12: client-facing regeneration comparison state. Each entry
@@ -116,7 +158,11 @@ export function ReviewClient({
   // The preview route requires the tenant's review token (no bare-ID renders).
   const previewAuth = `token=${encodeURIComponent(reviewToken)}`;
 
-  const handleSelect = (templateSlug: string) => {
+  const handleSelect = (
+    templateSlug: string,
+    variantIndex?: number,
+    variantLabel?: string,
+  ) => {
     setMessage(null);
     startTransition(async () => {
       const result = await selectClientVariantByReviewToken(
@@ -128,6 +174,7 @@ export function ReviewClient({
           layoutPreference: feedbackLayoutPreference || null,
           notes: feedbackNotes || null,
         },
+        typeof variantIndex === "number" ? variantIndex : null,
       );
       if (!result.success) {
         setMessage(
@@ -136,32 +183,50 @@ export function ReviewClient({
         return;
       }
       setSelected(templateSlug);
+      setSelectedVariantIndex(
+        typeof variantIndex === "number" ? variantIndex : null,
+      );
       setMessage(
-        `Selected ${templateSlug} and saved your feedback. Our team has been notified for final deployment prep.`,
+        `Selected ${variantLabel ?? templateSlug} and saved your feedback. Our team has been notified for final deployment prep.`,
       );
     });
   };
 
-  const toggleMixTemplate = (slug: string) => {
-    setMixSourceTemplates((prev) => {
-      if (prev.includes(slug)) return prev.filter((item) => item !== slug);
-      return [...prev, slug];
+  const toggleMixVariant = (optionKey: string) => {
+    setMixSourceKeys((prev) => {
+      if (prev.includes(optionKey)) {
+        return prev.filter((item) => item !== optionKey);
+      }
+      return [...prev, optionKey];
     });
   };
 
   const handleSaveMixedDirection = () => {
     setMessage(null);
+    const primaryVariant =
+      resolvedVariants.find(
+        (variant) => getVariantOptionKey(variant) === mixPrimaryKey,
+      ) ?? resolvedVariants[0];
+    if (!primaryVariant) return;
+
+    const mixSources = resolvedVariants
+      .filter((variant) => mixSourceKeys.includes(getVariantOptionKey(variant)))
+      .map((variant) => (hasDuplicateSlugs ? variant.label : variant.slug));
+
     startTransition(async () => {
       const result = await mixClientVariantsByReviewToken(
         reviewToken,
-        mixPrimary,
-        mixSourceTemplates,
+        primaryVariant.slug,
+        mixSources,
         {
           tone: feedbackTone || null,
           ctaIntensity: feedbackCtaIntensity || null,
           layoutPreference: feedbackLayoutPreference || null,
           notes: feedbackNotes || null,
         },
+        typeof primaryVariant.variantIndex === "number"
+          ? primaryVariant.variantIndex
+          : null,
       );
 
       if (!result.success) {
@@ -171,10 +236,15 @@ export function ReviewClient({
         return;
       }
 
-      setSelected(mixPrimary);
-      const summary = mixSourceTemplates.length
-        ? `Saved mixed direction with ${mixPrimary} as primary and influences from ${mixSourceTemplates.join(", ")}.`
-        : `Saved mixed direction with ${mixPrimary} as primary.`;
+      setSelected(primaryVariant.slug);
+      setSelectedVariantIndex(
+        typeof primaryVariant.variantIndex === "number"
+          ? primaryVariant.variantIndex
+          : null,
+      );
+      const summary = mixSources.length
+        ? `Saved mixed direction with ${primaryVariant.label} as primary and influences from ${mixSources.join(", ")}.`
+        : `Saved mixed direction with ${primaryVariant.label} as primary.`;
       setMessage(summary);
     });
   };
@@ -182,7 +252,11 @@ export function ReviewClient({
   const handleRegenerate = () => {
     setMessage(null);
     startTransition(async () => {
-      const templateSlug = selected ?? mixPrimary;
+      const primaryVariant =
+        resolvedVariants.find(
+          (variant) => getVariantOptionKey(variant) === mixPrimaryKey,
+        ) ?? resolvedVariants[0];
+      const templateSlug = selected ?? primaryVariant?.slug ?? "modern";
       const result = await regenerateSelectedVariantByReviewToken(
         reviewToken,
         templateSlug,
@@ -357,38 +431,41 @@ export function ReviewClient({
               <label className="text-sm">
                 <div className="mb-2 text-white/70">Primary direction</div>
                 <select
-                  value={mixPrimary}
-                  onChange={(e) => setMixPrimary(e.target.value)}
+                  value={mixPrimaryKey}
+                  onChange={(e) => setMixPrimaryKey(e.target.value)}
                   className="w-full rounded-xl border border-white/15 bg-slate-900/80 px-3 py-2 text-white outline-none transition focus:border-cyan-400"
                 >
-                  {resolvedVariants.map((variant) => (
-                    <option
-                      key={`${variant.slug}-${variant.variantIndex ?? variant.label}`}
-                      value={variant.slug}
-                    >
-                      {variant.label}
-                    </option>
-                  ))}
+                  {resolvedVariants.map((variant) => {
+                    const optionKey = getVariantOptionKey(variant);
+                    return (
+                      <option key={optionKey} value={optionKey}>
+                        {variant.label}
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
 
               <div className="text-sm">
                 <div className="mb-2 text-white/70">Influence from</div>
                 <div className="flex flex-wrap gap-2">
-                  {resolvedVariants.map((variant) => (
-                    <button
-                      key={`${variant.slug}-${variant.variantIndex ?? variant.label}`}
-                      type="button"
-                      onClick={() => toggleMixTemplate(variant.slug)}
-                      className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
-                        mixSourceTemplates.includes(variant.slug)
-                          ? "border-cyan-300/60 bg-cyan-400/20 text-cyan-100"
-                          : "border-white/15 bg-white/5 text-white/65 hover:bg-white/10"
-                      }`}
-                    >
-                      {variant.label}
-                    </button>
-                  ))}
+                  {resolvedVariants.map((variant) => {
+                    const optionKey = getVariantOptionKey(variant);
+                    return (
+                      <button
+                        key={optionKey}
+                        type="button"
+                        onClick={() => toggleMixVariant(optionKey)}
+                        className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                          mixSourceKeys.includes(optionKey)
+                            ? "border-cyan-300/60 bg-cyan-400/20 text-cyan-100"
+                            : "border-white/15 bg-white/5 text-white/65 hover:bg-white/10"
+                        }`}
+                      >
+                        {variant.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -448,7 +525,10 @@ export function ReviewClient({
 
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
           {resolvedVariants.map((variant) => {
-            const isSelected = selected === variant.slug;
+            const isSelected =
+              typeof variant.variantIndex === "number"
+                ? selectedVariantIndex === variant.variantIndex
+                : selected === variant.slug;
             const previewSrc =
               typeof variant.variantIndex === "number"
                 ? `${previewBase}?variant=${variant.variantIndex}&${previewAuth}`
@@ -456,7 +536,7 @@ export function ReviewClient({
 
             return (
               <section
-                key={`${variant.slug}-${variant.variantIndex ?? variant.label}`}
+                key={getVariantOptionKey(variant)}
                 className="rounded-2xl border border-white/15 bg-white/[0.03] p-4 backdrop-blur"
               >
                 <div className="mb-4 flex items-start justify-between gap-3">
@@ -490,7 +570,13 @@ export function ReviewClient({
                 </div>
 
                 <button
-                  onClick={() => handleSelect(variant.slug)}
+                  onClick={() =>
+                    handleSelect(
+                      variant.slug,
+                      variant.variantIndex,
+                      variant.label,
+                    )
+                  }
                   disabled={isPending}
                   className={`w-full rounded-xl px-4 py-3 text-sm font-semibold transition-all ${
                     isPending

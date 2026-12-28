@@ -12,6 +12,7 @@ import { sendTenantNotification } from "@/lib/waas/services/notifications";
 import { getPortalUrl } from "@/lib/waas/portal-url";
 import { getTenantAiAccess } from "@/lib/waas/ai-access";
 import { advanceFunnelStage } from "@/lib/waas/funnel";
+import { upsertTenantSiteConfigWithFallback } from "@/lib/waas/templates/site-template-db";
 
 export type { InitialSiteBuildResult } from "./types";
 
@@ -51,15 +52,12 @@ export async function generateInitialSiteFromTemplate(
     const aiAccess = await getTenantAiAccess(supabase, tenantId);
     const tier2Dispatched =
       Boolean(process.env.GEMINI_API_KEY) && aiAccess.unlocked;
-    await supabase.from("tenant_site_config").upsert(
-      {
-        tenant_id: tenantId,
-        initial_build_completed_at: new Date().toISOString(),
-        ai_enhancement_status: tier2Dispatched ? "in_progress" : null,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "tenant_id" },
-    );
+    await upsertTenantSiteConfigWithFallback(supabase, {
+      tenant_id: tenantId,
+      initial_build_completed_at: new Date().toISOString(),
+      ai_enhancement_status: tier2Dispatched ? "in_progress" : null,
+      updated_at: new Date().toISOString(),
+    });
 
     // ── Tier 2: Gemini enhancement — tracked promise chain (was fire-and-forget) ──
     const profile = buildProfile(tenant);
@@ -137,14 +135,11 @@ export async function generateInitialSiteFromTemplate(
             `[WaaS] Tier 2 Gemini enhancement failed for tenant ${tenantId}:`,
             message,
           );
-          await supabase.from("tenant_site_config").upsert(
-            {
-              tenant_id: tenantId,
-              ai_enhancement_status: "failed",
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: "tenant_id" },
-          );
+          await upsertTenantSiteConfigWithFallback(supabase, {
+            tenant_id: tenantId,
+            ai_enhancement_status: "failed",
+            updated_at: new Date().toISOString(),
+          });
         })
         .catch((err: unknown) => {
           // Status bookkeeping above can itself fail; never let this reject.
@@ -167,14 +162,11 @@ export async function generateInitialSiteFromTemplate(
     // FIX #5: Record Tier 1 failure to DB so the admin dashboard can surface it
     try {
       const supabase = getAdminClient();
-      await supabase.from("tenant_site_config").upsert(
-        {
-          tenant_id: tenantId,
-          ai_enhancement_status: "failed",
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "tenant_id" },
-      );
+      await upsertTenantSiteConfigWithFallback(supabase, {
+        tenant_id: tenantId,
+        ai_enhancement_status: "failed",
+        updated_at: new Date().toISOString(),
+      });
     } catch {
       // Best-effort — don't mask the original Tier 1 error
     }

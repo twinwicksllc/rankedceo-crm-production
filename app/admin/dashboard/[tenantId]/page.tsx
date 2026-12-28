@@ -12,6 +12,7 @@ import {
   getSiteVariants,
   getTenantDetail,
 } from "@/lib/waas/actions/admin";
+import { getTenantBillingStatus } from "@/lib/waas/actions/billing";
 import { ensureClientReviewToken } from "@/lib/waas/actions/admin/_review-token";
 import { DeploySiteButton } from "./deploy-site-button";
 import { ReviewHoldControl } from "./review-hold-control";
@@ -34,6 +35,9 @@ import {
   WAAS_FUNNEL_STAGE_LABELS,
   parseFunnelStage,
 } from "@/lib/waas/funnel";
+import { isAiUnlocked } from "@/lib/waas/ai-access";
+import { findTemplateBySlug } from "@/lib/waas/templates/registry";
+import { resolveEffectiveSelectedTemplateSlug } from "@/lib/waas/templates/site-template-db";
 
 interface PageProps {
   params: Promise<{ tenantId: string }>;
@@ -54,6 +58,8 @@ export default async function TenantDetailPage({
   const brand = tenant.brand_config;
   const colors = brand?.colors;
   const activeTab = resolvedSearchParams?.tab ?? "overview";
+  const billingResult = await getTenantBillingStatus(tenant.id);
+  const launchPayment = billingResult.data?.launchPayment ?? null;
   const tokenResult = await ensureClientReviewToken(tenant.id);
   const readinessResult = await getDeployReadiness(tenant.id);
   const variantsResult = await getSiteVariants(tenant.id);
@@ -62,13 +68,29 @@ export default async function TenantDetailPage({
   const deployReadiness = readinessResult.success
     ? (readinessResult.data ?? null)
     : null;
-  const reviewToken = tokenResult.data ?? tenant.id;
+  const realReviewToken = tokenResult.success ? (tokenResult.data ?? null) : null;
+  const reviewToken = realReviewToken ?? tenant.id;
+  const effectiveSelectedTemplateSlug = resolveEffectiveSelectedTemplateSlug({
+    linkedSlug: siteConfig?.site_templates?.slug ?? null,
+    clientSelectedSlug: siteConfig?.client_selected_template_slug ?? null,
+    brandConfig: brand,
+    fallbackToRaw: true,
+  });
+  const effectiveTemplateInfo = findTemplateBySlug(effectiveSelectedTemplateSlug);
+  const aiUnlocked = isAiUnlocked({
+    funnelStage: tenant.funnel_stage,
+    tenantStatus: tenant.status,
+  });
+  const hasMismatchedVariant = Boolean(
+    effectiveTemplateInfo &&
+      variants.some((v) => v.template_slug !== effectiveTemplateInfo.slug),
+  );
 
   // Build an AdminTenantListItem-compatible object by enriching tenant with the
-  // selected template slug from siteConfig so ReadinessChips can show it.
+  // resolved selected template slug so ReadinessChips can show it accurately.
   const tenantWithHealth: AdminTenantListItem = {
     ...tenant,
-    client_selected_template_slug: siteConfig?.site_templates?.slug ?? null,
+    client_selected_template_slug: effectiveSelectedTemplateSlug,
   };
   const healthChecks = getTenantReadiness(tenantWithHealth);
   const { score: healthScore, total: healthTotal } =
@@ -427,18 +449,22 @@ export default async function TenantDetailPage({
                 </a>
               </div>
               <div className="p-5 text-sm">
-                {siteConfig?.client_selected_template_slug ? (
+                {effectiveSelectedTemplateSlug ? (
                   <div className="space-y-2">
                     <p className="text-emerald-300 font-semibold">
                       Client has selected a direction.
                     </p>
                     <p className="text-white/70 text-xs">
-                      Template: {siteConfig.client_selected_template_slug}
-                      {siteConfig.client_selected_at
+                      Template:{" "}
+                      {effectiveTemplateInfo
+                        ? `${effectiveTemplateInfo.name} (${effectiveTemplateInfo.slug})`
+                        : effectiveSelectedTemplateSlug}
+                      {siteConfig?.client_selected_at
                         ? ` • ${new Date(siteConfig.client_selected_at).toLocaleString()}`
                         : ""}
                     </p>
-                    {Array.isArray(siteConfig.client_mix_source_templates) &&
+                    {siteConfig &&
+                      Array.isArray(siteConfig.client_mix_source_templates) &&
                       siteConfig.client_mix_source_templates.length > 0 && (
                         <p className="text-violet-200/90 text-xs">
                           Mixed with:{" "}
@@ -622,7 +648,33 @@ export default async function TenantDetailPage({
                   Site Settings
                 </h2>
               </div>
-              <div className="p-5">
+              <div className="p-5 space-y-4">
+                {!billingResult.success && (
+                  <p className="text-amber-300 text-xs">
+                    Launch payment status is unavailable.
+                  </p>
+                )}
+                {launchPayment && (
+                  <div
+                    className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2.5"
+                    data-testid="launch-payment-record"
+                  >
+                    <p className="text-emerald-300 text-xs font-semibold">
+                      Launch fee paid (one-time)
+                    </p>
+                    <p className="text-white/70 text-xs mt-1">
+                      Paid on{" "}
+                      {new Date(launchPayment.paidAt).toLocaleDateString(
+                        "en-US",
+                        { month: "short", day: "numeric", year: "numeric" },
+                      )}
+                    </p>
+                    <p className="text-white/40 text-[10px] mt-1">
+                      Amount and payment reference are not shown here; see
+                      Stripe.
+                    </p>
+                  </div>
+                )}
                 <SiteSettingsForm
                   tenantId={tenant.id}
                   initialMetaTitle={siteConfig?.meta_title ?? ""}
@@ -723,7 +775,29 @@ export default async function TenantDetailPage({
       )}
 
       {activeTab === "ai-variants" && (
-        <AIVariantsPanel tenantId={tenant.id} initialVariants={variants} />
+        <div className="space-y-4">
+          <div className="rounded-xl border border-white/10 bg-white/5 px-5 py-4 text-xs text-white/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <p className="font-semibold text-white/90">
+                Selected Template:{" "}
+                {effectiveTemplateInfo
+                  ? `${effectiveTemplateInfo.name} (${effectiveTemplateInfo.slug})`
+                  : (effectiveSelectedTemplateSlug ?? "None selected")}
+              </p>
+              <p className="text-white/50 mt-0.5">
+                {aiUnlocked
+                  ? "Tier 2 AI copy enhancement is unlocked for this tenant."
+                  : "Pre-AI Starter Build (Tier 1 deterministic). Tier 2 AI enhancement unlocks after launch payment."}
+              </p>
+            </div>
+            {hasMismatchedVariant && (
+              <span className="inline-flex items-center rounded-full border border-amber-400/40 bg-amber-500/15 px-3 py-1 text-[11px] font-medium text-amber-200">
+                Variant template differs from selected template
+              </span>
+            )}
+          </div>
+          <AIVariantsPanel tenantId={tenant.id} initialVariants={variants} />
+        </div>
       )}
 
       {/* Tab: Live Preview */}
@@ -731,11 +805,9 @@ export default async function TenantDetailPage({
         <PreviewTab
           tenantId={tenant.id}
           slug={tenant.slug}
-          currentTheme={siteConfig?.site_templates?.slug ?? null}
-          reviewToken={reviewToken}
-          clientSelectedTemplate={
-            siteConfig?.client_selected_template_slug ?? null
-          }
+          currentTheme={effectiveSelectedTemplateSlug}
+          reviewToken={realReviewToken}
+          clientSelectedTemplate={effectiveSelectedTemplateSlug}
           clientSelectedAt={siteConfig?.client_selected_at ?? null}
         />
       )}

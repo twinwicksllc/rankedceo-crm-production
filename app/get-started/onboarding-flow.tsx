@@ -219,6 +219,8 @@ export function OnboardingFlow({
   const [selectedTemplateSlug, setSelectedTemplateSlug] = useState<
     string | null
   >(null);
+  // Tracks the last template slug confirmed persisted to the server by Step 4.
+  const persistedTemplateSlugRef = useRef<string | null>(null);
   // primaryTrade captured from Step 1 for use in Step 4 recommendations
   const [primaryTrade, setPrimaryTrade] = useState<string | null>(null);
 
@@ -436,7 +438,7 @@ export function OnboardingFlow({
   };
 
   // PR #94 — Step 4: Template selection
-  const handleStep4Next = async () => {
+  const handleStep4Next = async (explicitSlug?: string) => {
     if (!tenantId) {
       handleError("Session expired. Please refresh.");
       return;
@@ -446,8 +448,10 @@ export function OnboardingFlow({
 
     // Auto-select the #1 recommended template if user never explicitly picked
     const slugToSave =
-      selectedTemplateSlug ?? getRecommendedTemplateSlugs(primaryTrade)[0];
-    if (!selectedTemplateSlug) {
+      explicitSlug ??
+      selectedTemplateSlug ??
+      getRecommendedTemplateSlugs(primaryTrade)[0];
+    if (slugToSave !== selectedTemplateSlug) {
       setSelectedTemplateSlug(slugToSave);
     }
 
@@ -457,8 +461,10 @@ export function OnboardingFlow({
       onboardingProof,
     );
 
-    // Non-blocking: if schema not yet migrated, still advance
-    if (!result.success) {
+    // Non-blocking: if schema not yet migrated, still advance (Step 5 retries template sync)
+    if (result.success) {
+      persistedTemplateSlugRef.current = slugToSave;
+    } else {
       console.warn(
         "[Onboarding] saveOnboardingStepTemplate error (non-blocking):",
         result.error,
@@ -471,7 +477,7 @@ export function OnboardingFlow({
       step: 4,
       stepName: "template",
       templateSlug: slugToSave,
-      wasAutoSelected: !selectedTemplateSlug,
+      wasAutoSelected: !explicitSlug && !selectedTemplateSlug,
       tier: initialTier,
     });
     setCurrentStep(5);
@@ -492,6 +498,24 @@ export function OnboardingFlow({
     // to the success screen without a stored portal token.
     let result: Awaited<ReturnType<typeof saveOnboardingStep4>>;
     try {
+      if (
+        selectedTemplateSlug &&
+        persistedTemplateSlugRef.current !== selectedTemplateSlug
+      ) {
+        const templateSync = await saveOnboardingStepTemplate(
+          tenantId,
+          { selected_template_slug: selectedTemplateSlug },
+          onboardingProof,
+        );
+        if (templateSync.success) {
+          persistedTemplateSlugRef.current = selectedTemplateSlug;
+        } else {
+          console.warn(
+            "[Onboarding] Step 5 template sync error (non-blocking):",
+            templateSync.error,
+          );
+        }
+      }
       result = await saveOnboardingStep4(tenantId, data, initialTier, onboardingProof);
     } catch {
       setRetryData(data);

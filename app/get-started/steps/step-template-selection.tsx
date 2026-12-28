@@ -64,7 +64,7 @@ interface Props {
   primaryTrade: string | null;
   selectedSlug: string | null;
   setSelectedSlug: (slug: string) => void;
-  onNext: () => void;
+  onNext: (resolvedSlug?: string) => void;
   onBack: () => void;
   isLoading: boolean;
 }
@@ -105,16 +105,21 @@ export function StepTemplateSelection({
 
   // Handle "Continue" — auto-select rank-1 if user never picked
   const handleContinue = useCallback(() => {
+    const resolvedSlug = selectedSlug ?? defaultSlug;
     if (!selectedSlug) {
-      setSelectedSlug(defaultSlug);
+      setSelectedSlug(resolvedSlug);
     }
-    onNext();
+    onNext(resolvedSlug);
   }, [selectedSlug, defaultSlug, setSelectedSlug, onNext]);
 
   const handleModalConfirm = useCallback(() => {
+    const resolvedSlug = selectedSlug ?? defaultSlug;
+    if (!selectedSlug) {
+      setSelectedSlug(resolvedSlug);
+    }
     setModalOpen(false);
-    onNext();
-  }, [onNext]);
+    onNext(resolvedSlug);
+  }, [selectedSlug, defaultSlug, setSelectedSlug, onNext]);
 
   const stepNumber = 4; // this step's display number (out of 5)
 

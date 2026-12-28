@@ -3,7 +3,11 @@ import { revalidatePath } from "next/cache";
 import type { SiteVariantRecord } from "@/lib/waas/types";
 import type { SectionConfig, SectionId } from "@/lib/waas/templates/types";
 import { assignMissingIds } from "@/lib/waas/sections/section-ids";
-import { getTemplate } from "@/lib/waas/templates/registry";
+import { findTemplateBySlug, getTemplate } from "@/lib/waas/templates/registry";
+import {
+  ensureSiteTemplateRecord,
+  upsertTenantSiteConfigWithFallback,
+} from "@/lib/waas/templates/site-template-db";
 import { getAdminClient, isMissingSchemaTable } from "./_shared";
 import type { ActionResult } from "./_shared";
 import { CLIENT_REGEN_DEFAULT_QUOTA } from "./_shared";
@@ -14,11 +18,21 @@ import {
 import { applyTemplateUnguarded } from "./_apply-template";
 import { AI_LOCKED_MESSAGE, getTenantAiAccess } from "@/lib/waas/ai-access";
 
+function safeRevalidatePath(path: string, type?: "layout" | "page"): void {
+  try {
+    revalidatePath(path, type);
+  } catch {
+    // Best-effort cache invalidation: outside a Next.js request/action context
+    // (e.g. unit tests or background jobs), Next.js throws missing-store errors.
+  }
+}
+
 export interface ClientReviewSession {
   tenantId: string;
   slug: string;
   businessName: string;
   selectedTemplateSlug: string | null;
+  selectedVariantIndex: number | null;
   reviewToken: string;
   feedback: ClientVariantFeedback;
   mix: ClientVariantMix;
@@ -166,6 +180,11 @@ export async function getClientReviewSession(
         ? brandConfig.business_name
         : "Your Business";
 
+    const selectedVariantRow = variants.find((v) => v.status === "selected");
+    const selectedVariantIndex = selectedVariantRow
+      ? selectedVariantRow.variantIndex
+      : null;
+
     return {
       success: true,
       data: {
@@ -178,6 +197,7 @@ export async function getClientReviewSession(
               client_selected_template_slug?: string | null;
             } | null
           )?.client_selected_template_slug ?? null,
+        selectedVariantIndex,
         reviewToken: safeToken,
         feedback: {
           tone:
@@ -237,6 +257,168 @@ export async function getClientReviewSession(
   }
 }
 
+interface IntendedVariantRow {
+  variantIndex: number;
+  templateSlug: string;
+  sections: SectionConfig[];
+}
+
+type IntendedVariantLookup =
+  | { kind: "found"; row: IntendedVariantRow }
+  | { kind: "none" }
+  | { kind: "table_missing" }
+  | { kind: "not_found"; error: string }
+  | { kind: "error"; error: string };
+
+async function resolveIntendedVariantRow(
+  supabase: ReturnType<typeof getAdminClient>,
+  tenantId: string,
+  templateSlug: string,
+  variantIndex?: number | null,
+): Promise<IntendedVariantLookup> {
+  const hasExplicitIndex =
+    typeof variantIndex === "number" && Number.isInteger(variantIndex);
+
+  const query = hasExplicitIndex
+    ? supabase
+        .from("tenant_site_variants")
+        .select("variant_index, template_slug, sections_json")
+        .eq("tenant_id", tenantId)
+        .eq("variant_index", variantIndex)
+        .maybeSingle()
+    : supabase
+        .from("tenant_site_variants")
+        .select("variant_index, template_slug, sections_json")
+        .eq("tenant_id", tenantId)
+        .eq("template_slug", templateSlug)
+        .order("variant_index", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+  const { data, error } = await query;
+  if (error) {
+    if (isMissingSchemaTable(error.message)) return { kind: "table_missing" };
+    return { kind: "error", error: error.message };
+  }
+  if (!data) {
+    if (hasExplicitIndex) {
+      return {
+        kind: "not_found",
+        error: `Selected variant ${variantIndex} not found.`,
+      };
+    }
+    return { kind: "none" };
+  }
+
+  const record = data as Record<string, unknown>;
+  const resolvedIndex =
+    typeof record.variant_index === "number"
+      ? record.variant_index
+      : (variantIndex ?? 1);
+  const resolvedSlug =
+    typeof record.template_slug === "string" && record.template_slug.trim()
+      ? record.template_slug.trim()
+      : templateSlug;
+  const rawSections = Array.isArray(record.sections_json)
+    ? (record.sections_json as SectionConfig[])
+    : [];
+
+  return {
+    kind: "found",
+    row: {
+      variantIndex: resolvedIndex,
+      templateSlug: resolvedSlug,
+      sections: rawSections,
+    },
+  };
+}
+
+async function syncSiteConfigFromVariantRow(
+  supabase: ReturnType<typeof getAdminClient>,
+  tenantId: string,
+  variant: IntendedVariantRow,
+  now: string,
+): Promise<ActionResult<string>> {
+  const resolvedSlug =
+    findTemplateBySlug(variant.templateSlug)?.slug ?? variant.templateSlug;
+  const ensuredRecord = await ensureSiteTemplateRecord(supabase, resolvedSlug);
+  let templateId: string | null = ensuredRecord?.id ?? null;
+
+  if (!templateId) {
+    const { data: tplRow } = await supabase
+      .from("site_templates")
+      .select("id")
+      .eq("slug", resolvedSlug)
+      .maybeSingle();
+    if (tplRow && typeof (tplRow as { id?: unknown }).id === "string") {
+      templateId = (tplRow as { id: string }).id;
+    }
+  }
+
+  const activeSections =
+    variant.sections.length > 0
+      ? assignMissingIds(variant.sections)
+      : assignMissingIds(
+          getTemplate(resolvedSlug).default_layout_json.map((s, i) => ({
+            ...s,
+            order: i + 1,
+            config: { ...s.config },
+            content: s.content ? { ...s.content } : undefined,
+          })),
+        );
+
+  const configPayload: Record<string, unknown> = {
+    tenant_id: tenantId,
+    ...(templateId ? { template_id: templateId } : {}),
+    active_sections_json: activeSections,
+    client_selected_template_slug: resolvedSlug,
+    updated_at: now,
+  };
+
+  const { error } = await upsertTenantSiteConfigWithFallback(
+    supabase,
+    configPayload,
+  );
+  if (error) {
+    return { success: false, error: error.message };
+  }
+  return { success: true, data: resolvedSlug };
+}
+
+async function markSingleVariantSelected(
+  supabase: ReturnType<typeof getAdminClient>,
+  tenantId: string,
+  variantIndex: number,
+  now: string,
+): Promise<ActionResult<void>> {
+  const { error: clearStatusError } = await supabase
+    .from("tenant_site_variants")
+    .update({
+      status: "sent_to_review",
+      updated_at: now,
+    })
+    .eq("tenant_id", tenantId);
+
+  if (clearStatusError) {
+    if (isMissingSchemaTable(clearStatusError.message)) {
+      return { success: true };
+    }
+    return { success: false, error: clearStatusError.message };
+  }
+
+  const { error: markSelectedError } = await supabase
+    .from("tenant_site_variants")
+    .update({ status: "selected", updated_at: now })
+    .eq("tenant_id", tenantId)
+    .eq("variant_index", variantIndex);
+
+  if (markSelectedError && !isMissingSchemaTable(markSelectedError.message)) {
+    return { success: false, error: markSelectedError.message };
+  }
+
+  return { success: true };
+}
+
 export async function selectClientVariantByReviewToken(
   reviewToken: string,
   templateSlug: string,
@@ -246,6 +428,7 @@ export async function selectClientVariantByReviewToken(
     layoutPreference?: string | null;
     notes?: string | null;
   },
+  variantIndex?: number | null,
 ): Promise<ActionResult<void>> {
   try {
     const supabase = getAdminClient();
@@ -263,27 +446,71 @@ export async function selectClientVariantByReviewToken(
       return { success: false, error: "Review link not found." };
     }
 
-    const apply = await applyTemplateUnguarded(tenantId, templateSlug);
-    if (!apply.success) {
-      return {
-        success: false,
-        error: apply.error ?? "Failed to apply template",
-      };
+    const now = new Date().toISOString();
+    const intended = await resolveIntendedVariantRow(
+      supabase,
+      tenantId,
+      templateSlug,
+      variantIndex,
+    );
+    if (intended.kind === "not_found" || intended.kind === "error") {
+      return { success: false, error: intended.error };
+    }
+
+    let effectiveTemplateSlug = templateSlug;
+    let selectedIndex: number | null = null;
+
+    if (intended.kind === "found") {
+      // Synchronize tenant_site_config directly from the chosen variant row
+      // instead of resetting active_sections_json to generic template defaults.
+      const synced = await syncSiteConfigFromVariantRow(
+        supabase,
+        tenantId,
+        intended.row,
+        now,
+      );
+      if (!synced.success || !synced.data) {
+        return {
+          success: false,
+          error: synced.error ?? "Failed to synchronize selected variant",
+        };
+      }
+      effectiveTemplateSlug = synced.data;
+      selectedIndex = intended.row.variantIndex;
+
+      const marked = await markSingleVariantSelected(
+        supabase,
+        tenantId,
+        selectedIndex,
+        now,
+      );
+      if (!marked.success) {
+        return { success: false, error: marked.error };
+      }
+    } else {
+      // Fallback for tenants without stored tenant_site_variants rows.
+      const apply = await applyTemplateUnguarded(tenantId, templateSlug);
+      if (!apply.success) {
+        return {
+          success: false,
+          error: apply.error ?? "Failed to apply template",
+        };
+      }
     }
 
     const metadataUpdate: Record<string, unknown> = {
-      client_selected_template_slug: templateSlug,
-      client_selected_at: new Date().toISOString(),
+      client_selected_template_slug: effectiveTemplateSlug,
+      client_selected_at: now,
       client_feedback_tone: feedback?.tone ?? null,
       client_feedback_cta_intensity: feedback?.ctaIntensity ?? null,
       client_feedback_layout_preference: feedback?.layoutPreference ?? null,
       client_feedback_notes: feedback?.notes?.trim()
         ? feedback.notes.trim().slice(0, 3000)
         : null,
-      client_feedback_submitted_at: new Date().toISOString(),
+      client_feedback_submitted_at: now,
       client_mix_source_templates: null,
       client_mix_submitted_at: null,
-      updated_at: new Date().toISOString(),
+      updated_at: now,
     };
 
     const { error } = await supabase
@@ -293,15 +520,23 @@ export async function selectClientVariantByReviewToken(
 
     if (error) {
       // Keep backward compatibility if migration 010 has not yet been applied.
-      revalidatePath(`/admin/dashboard/${tenantId}`);
-      revalidatePath(`/review/${reviewToken}`);
+      safeRevalidatePath(`/admin/dashboard/${tenantId}`);
+      safeRevalidatePath(`/review/${reviewToken}`);
+      safeRevalidatePath(`/edit/${reviewToken}`);
+      safeRevalidatePath(`/_preview/${tenantId}`);
+      safeRevalidatePath("/_sites", "layout");
       return { success: true };
     }
+
+    const selectionLabel =
+      selectedIndex != null
+        ? `${effectiveTemplateSlug} (variant ${selectedIndex})`
+        : effectiveTemplateSlug;
 
     await saveTenantSiteVersion(
       tenantId,
       "client_selected_variant",
-      `Client selected ${templateSlug} with feedback preferences`,
+      `Client selected ${selectionLabel} with feedback preferences`,
       {
         lifecycleMeta: {
           reasonCategory: "client_request",
@@ -310,31 +545,11 @@ export async function selectClientVariantByReviewToken(
       },
     );
 
-    const { error: clearStatusError } = await supabase
-      .from("tenant_site_variants")
-      .update({
-        status: "sent_to_review",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("tenant_id", tenantId);
-
-    if (!clearStatusError) {
-      const { error: markSelectedError } = await supabase
-        .from("tenant_site_variants")
-        .update({ status: "selected", updated_at: new Date().toISOString() })
-        .eq("tenant_id", tenantId)
-        .eq("template_slug", templateSlug);
-
-      if (
-        markSelectedError &&
-        !isMissingSchemaTable(markSelectedError.message)
-      ) {
-        return { success: false, error: markSelectedError.message };
-      }
-    }
-
-    revalidatePath(`/admin/dashboard/${tenantId}`);
-    revalidatePath(`/review/${reviewToken}`);
+    safeRevalidatePath(`/admin/dashboard/${tenantId}`);
+    safeRevalidatePath(`/review/${reviewToken}`);
+    safeRevalidatePath(`/edit/${reviewToken}`);
+    safeRevalidatePath(`/_preview/${tenantId}`);
+    safeRevalidatePath("/_sites", "layout");
     return { success: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";
@@ -352,6 +567,7 @@ export async function mixClientVariantsByReviewToken(
     layoutPreference?: string | null;
     notes?: string | null;
   },
+  primaryVariantIndex?: number | null,
 ): Promise<ActionResult<void>> {
   try {
     const supabase = getAdminClient();
@@ -369,12 +585,53 @@ export async function mixClientVariantsByReviewToken(
       return { success: false, error: "Review link not found." };
     }
 
-    const apply = await applyTemplateUnguarded(tenantId, primaryTemplateSlug);
-    if (!apply.success) {
-      return {
-        success: false,
-        error: apply.error ?? "Failed to apply mixed template direction",
-      };
+    const now = new Date().toISOString();
+    const intended = await resolveIntendedVariantRow(
+      supabase,
+      tenantId,
+      primaryTemplateSlug,
+      primaryVariantIndex,
+    );
+    if (intended.kind === "not_found" || intended.kind === "error") {
+      return { success: false, error: intended.error };
+    }
+
+    let effectiveTemplateSlug = primaryTemplateSlug;
+    let selectedIndex: number | null = null;
+
+    if (intended.kind === "found") {
+      const synced = await syncSiteConfigFromVariantRow(
+        supabase,
+        tenantId,
+        intended.row,
+        now,
+      );
+      if (!synced.success || !synced.data) {
+        return {
+          success: false,
+          error: synced.error ?? "Failed to synchronize mixed variant direction",
+        };
+      }
+      effectiveTemplateSlug = synced.data;
+      selectedIndex = intended.row.variantIndex;
+
+      const marked = await markSingleVariantSelected(
+        supabase,
+        tenantId,
+        selectedIndex,
+        now,
+      );
+      if (!marked.success) {
+        return { success: false, error: marked.error };
+      }
+    } else {
+      const apply = await applyTemplateUnguarded(tenantId, primaryTemplateSlug);
+      if (!apply.success) {
+        return {
+          success: false,
+          error: apply.error ?? "Failed to apply mixed template direction",
+        };
+      }
     }
 
     const normalizedMix = Array.from(
@@ -382,18 +639,18 @@ export async function mixClientVariantsByReviewToken(
     ).slice(0, 3);
 
     const metadataUpdate: Record<string, unknown> = {
-      client_selected_template_slug: primaryTemplateSlug,
-      client_selected_at: new Date().toISOString(),
+      client_selected_template_slug: effectiveTemplateSlug,
+      client_selected_at: now,
       client_feedback_tone: feedback?.tone ?? null,
       client_feedback_cta_intensity: feedback?.ctaIntensity ?? null,
       client_feedback_layout_preference: feedback?.layoutPreference ?? null,
       client_feedback_notes: feedback?.notes?.trim()
         ? feedback.notes.trim().slice(0, 3000)
         : null,
-      client_feedback_submitted_at: new Date().toISOString(),
+      client_feedback_submitted_at: now,
       client_mix_source_templates: normalizedMix,
-      client_mix_submitted_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      client_mix_submitted_at: now,
+      updated_at: now,
     };
 
     const { error } = await supabase
@@ -402,14 +659,21 @@ export async function mixClientVariantsByReviewToken(
       .eq("tenant_id", tenantId);
 
     if (error) {
-      revalidatePath(`/admin/dashboard/${tenantId}`);
-      revalidatePath(`/review/${reviewToken}`);
+      safeRevalidatePath(`/admin/dashboard/${tenantId}`);
+      safeRevalidatePath(`/review/${reviewToken}`);
+      safeRevalidatePath(`/edit/${reviewToken}`);
+      safeRevalidatePath(`/_preview/${tenantId}`);
+      safeRevalidatePath("/_sites", "layout");
       return { success: true };
     }
 
+    const selectionLabel =
+      selectedIndex != null
+        ? `${effectiveTemplateSlug} (variant ${selectedIndex})`
+        : effectiveTemplateSlug;
     const mixSummary = normalizedMix.length
-      ? `Client selected ${primaryTemplateSlug} mixed with ${normalizedMix.join(", ")}`
-      : `Client selected ${primaryTemplateSlug} as mixed direction`;
+      ? `Client selected ${selectionLabel} mixed with ${normalizedMix.join(", ")}`
+      : `Client selected ${selectionLabel} as mixed direction`;
 
     await saveTenantSiteVersion(tenantId, "client_mixed_variant", mixSummary, {
       lifecycleMeta: {
@@ -422,31 +686,11 @@ export async function mixClientVariantsByReviewToken(
       },
     });
 
-    const { error: clearStatusError } = await supabase
-      .from("tenant_site_variants")
-      .update({
-        status: "sent_to_review",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("tenant_id", tenantId);
-
-    if (!clearStatusError) {
-      const { error: markSelectedError } = await supabase
-        .from("tenant_site_variants")
-        .update({ status: "selected", updated_at: new Date().toISOString() })
-        .eq("tenant_id", tenantId)
-        .eq("template_slug", primaryTemplateSlug);
-
-      if (
-        markSelectedError &&
-        !isMissingSchemaTable(markSelectedError.message)
-      ) {
-        return { success: false, error: markSelectedError.message };
-      }
-    }
-
-    revalidatePath(`/admin/dashboard/${tenantId}`);
-    revalidatePath(`/review/${reviewToken}`);
+    safeRevalidatePath(`/admin/dashboard/${tenantId}`);
+    safeRevalidatePath(`/review/${reviewToken}`);
+    safeRevalidatePath(`/edit/${reviewToken}`);
+    safeRevalidatePath(`/_preview/${tenantId}`);
+    safeRevalidatePath("/_sites", "layout");
     return { success: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";

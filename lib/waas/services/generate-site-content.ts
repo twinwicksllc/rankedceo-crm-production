@@ -1,6 +1,7 @@
 import { stripUnverifiedReviewData } from "@/lib/waas/reviews";
 import type { GeneratedSiteVariant, WaasTenant } from "@/lib/waas/types";
-import { getTemplate } from "@/lib/waas/templates/registry";
+import { findTemplateBySlug, getTemplate } from "@/lib/waas/templates/registry";
+import { extractSelectedTemplateSlugFromBrandConfig } from "@/lib/waas/templates/site-template-db";
 import { assignMissingIds } from "@/lib/waas/sections/section-ids";
 import type {
   AboutSectionContent,
@@ -210,6 +211,7 @@ function buildProcessContent(
 
 function buildDeterministicVariants(
   profile: GenerationProfile,
+  selectedTemplateSlug?: string | null,
 ): GeneratedSiteVariant[] {
   const services =
     profile.services.length > 0
@@ -228,6 +230,10 @@ function buildDeterministicVariants(
     highlights: profile.valuePropositions.slice(0, 4),
   };
 
+  const selectedTemplate = findTemplateBySlug(selectedTemplateSlug);
+
+  // When the client selected a template, all variants derive from that
+  // template (varying copy angle, never switching to an unrelated default).
   const commonPatches: Array<
     Partial<GeneratedSiteVariant> & {
       templateSlug: string;
@@ -235,29 +241,50 @@ function buildDeterministicVariants(
       variantLabel: string;
       variantRationale: string;
     }
-  > = [
-    {
-      variantIndex: 1,
-      variantLabel: "Conversion-First",
-      variantRationale:
-        "Leads with USP and direct calls-to-action for high-intent visitors.",
-      templateSlug: "bold",
-    },
-    {
-      variantIndex: 2,
-      variantLabel: "Brand Story",
-      variantRationale:
-        "Highlights credibility and narrative to build trust quickly.",
-      templateSlug: "trust-first",
-    },
-    {
-      variantIndex: 3,
-      variantLabel: "Authority Process",
-      variantRationale:
-        "Focuses on expertise, process clarity, and FAQ confidence builders.",
-      templateSlug: "modern",
-    },
-  ];
+  > = selectedTemplate
+    ? [
+        {
+          variantIndex: 1,
+          variantLabel: `${selectedTemplate.name} — Conversion-First`,
+          variantRationale: `Built on the selected "${selectedTemplate.name}" template, leading with USP and direct calls-to-action for high-intent visitors.`,
+          templateSlug: selectedTemplate.slug,
+        },
+        {
+          variantIndex: 2,
+          variantLabel: `${selectedTemplate.name} — Brand Story`,
+          variantRationale: `Built on the selected "${selectedTemplate.name}" template, highlighting credibility and narrative to build trust quickly.`,
+          templateSlug: selectedTemplate.slug,
+        },
+        {
+          variantIndex: 3,
+          variantLabel: `${selectedTemplate.name} — Authority Process`,
+          variantRationale: `Built on the selected "${selectedTemplate.name}" template, focusing on expertise, process clarity, and FAQ confidence builders.`,
+          templateSlug: selectedTemplate.slug,
+        },
+      ]
+    : [
+        {
+          variantIndex: 1,
+          variantLabel: "Conversion-First",
+          variantRationale:
+            "Leads with USP and direct calls-to-action for high-intent visitors.",
+          templateSlug: "bold",
+        },
+        {
+          variantIndex: 2,
+          variantLabel: "Brand Story",
+          variantRationale:
+            "Highlights credibility and narrative to build trust quickly.",
+          templateSlug: "trust-first",
+        },
+        {
+          variantIndex: 3,
+          variantLabel: "Authority Process",
+          variantRationale:
+            "Focuses on expertise, process clarity, and FAQ confidence builders.",
+          templateSlug: "modern",
+        },
+      ];
 
   return commonPatches.map((base) => {
     let sections = cloneSections(
@@ -392,9 +419,11 @@ function sanitizeSectionsRaw(value: unknown): SectionConfig[] {
 function sanitizeVariants(
   raw: unknown,
   profile: GenerationProfile,
+  selectedTemplateSlug?: string | null,
 ): GeneratedSiteVariant[] {
   if (!Array.isArray(raw)) return [];
 
+  const enforcedSlug = findTemplateBySlug(selectedTemplateSlug)?.slug ?? null;
   const out: GeneratedSiteVariant[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
@@ -402,10 +431,10 @@ function sanitizeVariants(
 
     const variantIndex =
       typeof row.variantIndex === "number" ? row.variantIndex : out.length + 1;
+    const rawSlug =
+      typeof row.templateSlug === "string" ? row.templateSlug.trim() : "";
     const templateSlug =
-      typeof row.templateSlug === "string" && row.templateSlug.trim()
-        ? row.templateSlug.trim()
-        : "modern";
+      enforcedSlug ?? findTemplateBySlug(rawSlug)?.slug ?? "modern";
     const sections = sanitizeSections(row.sections);
     if (sections.length === 0) continue;
 
@@ -430,9 +459,15 @@ function sanitizeVariants(
 async function generateWithGemini(
   profile: GenerationProfile,
   notes?: string,
+  selectedTemplateSlug?: string | null,
 ): Promise<GeneratedSiteVariant[] | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
+
+  const enforcedTemplate = findTemplateBySlug(selectedTemplateSlug);
+  const templateConstraint = enforcedTemplate
+    ? `All 3 variants MUST use templateSlug "${enforcedTemplate.slug}" (${enforcedTemplate.name}).`
+    : "Allowed templateSlug values: modern, bold, trust-first.";
 
   const prompt = [
     "Generate exactly 3 website variants for a local business based on onboarding data.",
@@ -440,7 +475,7 @@ async function generateWithGemini(
     "Each item must include: variantIndex, variantLabel, variantRationale, templateSlug, sections.",
     "Each sections item must include: section, enabled, order, config, content.",
     "Allowed section values: hero, answer-first-aeo, bento-emergency, services, trust, financing, booking, reviews, about, faq, how-it-works, gallery.",
-    "Allowed templateSlug values: modern, bold, trust-first.",
+    templateConstraint,
     "Use onboarding inputs as source of truth; do not invent factual claims or certifications.",
     "Never invent customer reviews, testimonials, star ratings, or review counts. For the reviews section return only eyebrow, headline, and subheadline.",
     "Use the business USP, tagline, CTA, and about narrative as core source text.",
@@ -493,7 +528,7 @@ async function generateWithGemini(
     if (typeof text !== "string" || !text.trim()) return null;
 
     const parsed = parseJsonResponse(text);
-    const sanitized = sanitizeVariants(parsed, profile);
+    const sanitized = sanitizeVariants(parsed, profile, selectedTemplateSlug);
     return sanitized.length === 3 ? sanitized : null;
   } catch {
     return null;
@@ -503,12 +538,16 @@ async function generateWithGemini(
 export async function generateSiteVariants(
   tenant: WaasTenant,
   notes?: string,
+  selectedTemplateSlug?: string | null,
 ): Promise<GeneratedSiteVariant[]> {
   const profile = buildProfile(tenant);
-  const aiVariants = await generateWithGemini(profile, notes);
+  const resolvedSlug =
+    findTemplateBySlug(selectedTemplateSlug)?.slug ??
+    extractSelectedTemplateSlugFromBrandConfig(tenant.brand_config);
+  const aiVariants = await generateWithGemini(profile, notes, resolvedSlug);
   if (aiVariants && aiVariants.length === 3) {
     return aiVariants;
   }
 
-  return buildDeterministicVariants(profile);
+  return buildDeterministicVariants(profile, resolvedSlug);
 }

@@ -151,18 +151,23 @@ export async function saveOnboardingStep1(
 
     if (tenantId) {
       // Update existing tenant. The update replaces brand_config, so carry over
-      // the stored onboarding meta (creator IP hash) or the per-IP submit cap
-      // would silently stop applying after a back/next through step 1.
+      // the stored onboarding meta (creator IP hash) and any selected template
+      // so a back/next through step 1 never drops them.
       let keptMeta: unknown;
+      let keptSelectedTemplateSlug: unknown;
+      let keptSelectedTemplateAt: unknown;
       try {
         const { data: prior } = await supabase
           .from("tenants")
           .select("brand_config")
           .eq("id", tenantId)
           .single();
-        keptMeta = (
+        const priorBrand = (
           prior as { brand_config?: Record<string, unknown> } | null
-        )?.brand_config?.[ONBOARDING_META_KEY];
+        )?.brand_config;
+        keptMeta = priorBrand?.[ONBOARDING_META_KEY];
+        keptSelectedTemplateSlug = priorBrand?.selected_template_slug;
+        keptSelectedTemplateAt = priorBrand?.selected_template_at;
       } catch {
         keptMeta = undefined;
       }
@@ -171,6 +176,12 @@ export async function saveOnboardingStep1(
         brand_config: {
           ...payload.brand_config,
           ...(keptMeta ? { [ONBOARDING_META_KEY]: keptMeta } : {}),
+          ...(typeof keptSelectedTemplateSlug === "string"
+            ? { selected_template_slug: keptSelectedTemplateSlug }
+            : {}),
+          ...(typeof keptSelectedTemplateAt === "string"
+            ? { selected_template_at: keptSelectedTemplateAt }
+            : {}),
         },
       });
       if (error) return { success: false, error: error.message };

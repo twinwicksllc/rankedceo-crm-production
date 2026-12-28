@@ -10,7 +10,7 @@
 // Exports:
 //   createBillingPortalSession   — returns a Stripe Billing Portal URL for tenant
 //   createCheckoutSession        — creates a Stripe Checkout session to subscribe
-//   getTenantBillingStatus       — reads plan tier + Stripe IDs for a tenant
+//   getTenantBillingStatus       — reads plan tier, Stripe IDs + launch payment
 //   adminUpdateTenantPlan        — admin override: set plan_interval + tier
 //   createLaunchCheckoutSession  — one-time "Launch my site" payment (F4)
 //   getLaunchOffer               — launch amount, read from Stripe (F4)
@@ -106,6 +106,8 @@ export interface TenantBillingStatus {
   stripeSubscriptionId: string | null;
   hasActiveSubscription: boolean;
   planDisplay: WaasPlanDisplay;
+  /** One-time launch payment; null until tenants.launch_paid_at is set. */
+  launchPayment: { paidAt: string } | null;
 }
 
 export async function getTenantBillingStatus(
@@ -113,23 +115,28 @@ export async function getTenantBillingStatus(
 ): Promise<ActionResult<TenantBillingStatus>> {
   try {
     const supabase = getAdminClient();
-    const { data: row, error } = await supabase
-      .from("tenants")
-      .select(
-        "package_tier, plan_interval, stripe_customer_id, stripe_subscription_id",
-      )
-      .eq("id", tenantId)
-      .single();
+    const readTenant = (columns: string) =>
+      supabase.from("tenants").select(columns).eq("id", tenantId).single();
+    const columns =
+      "package_tier, plan_interval, stripe_customer_id, stripe_subscription_id";
+    let { data: row, error } = await readTenant(`${columns}, launch_paid_at`);
+    // Before migration 037 the column is absent: keep the rest of the billing
+    // status. 42703 is Postgres "undefined_column".
+    if (error?.code === "42703" && error.message.includes("launch_paid_at")) {
+      ({ data: row, error } = await readTenant(columns));
+    }
 
     if (error || !row) {
       return { success: false, error: "Tenant not found" };
     }
 
-    const t = row as {
+    // Cast via unknown: a runtime column string leaves supabase-js no row type.
+    const t = row as unknown as {
       package_tier: string;
       plan_interval: string | null;
       stripe_customer_id: string | null;
       stripe_subscription_id: string | null;
+      launch_paid_at?: string | null;
     };
 
     const tier = (t.package_tier ?? "hosting") as WaasPackageTier;
@@ -143,6 +150,7 @@ export async function getTenantBillingStatus(
         stripeSubscriptionId: t.stripe_subscription_id ?? null,
         hasActiveSubscription: !!t.stripe_subscription_id && tier !== "hosting",
         planDisplay: WAAS_PLAN_DISPLAY[tier],
+        launchPayment: t.launch_paid_at ? { paidAt: t.launch_paid_at } : null,
       },
     };
   } catch (err) {

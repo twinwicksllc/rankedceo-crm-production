@@ -2,6 +2,7 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { getTemplate, resolveSections } from "@/lib/waas/templates/registry";
+import { resolveEffectiveSelectedTemplateSlug } from "@/lib/waas/templates/site-template-db";
 import type {
   ResolvedTenant,
   BrandConfig,
@@ -63,10 +64,16 @@ export async function getTenantPage(slug: string): Promise<{
     source_audit_id: row.source_audit_id as string | null,
   };
 
-  // Resolve which template to use
+  // Resolve which template to use (prefers explicit registered client
+  // selection over linked row, then brand_config, then "modern").
   const configRow = siteConfigRow as
     (TenantSiteConfig & { site_templates?: { slug: string } }) | null;
-  const templateSlug = configRow?.site_templates?.slug ?? "modern";
+  const templateSlug =
+    resolveEffectiveSelectedTemplateSlug({
+      linkedSlug: configRow?.site_templates?.slug ?? null,
+      clientSelectedSlug: configRow?.client_selected_template_slug ?? null,
+      brandConfig: tenant.brand_config,
+    }) ?? "modern";
   const template = getTemplate(templateSlug);
 
   // Merge tenant section overrides onto template defaults

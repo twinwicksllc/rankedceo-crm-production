@@ -17,68 +17,14 @@
 // =============================================================================
 
 import type { TenantPortalSiteStatus } from "@/lib/waas/actions/client-edit";
+import {
+  buildJourneySteps,
+  isStarterBuildReady,
+  type JourneyStep,
+  type StepState,
+} from "./build-status";
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-type StepState = "complete" | "active" | "pending";
-
-interface JourneyStep {
-  key: string;
-  label: string;
-  state: StepState;
-  date: string | null; // ISO timestamp if completed
-  sla: string; // shown when pending
-}
-
-// ---------------------------------------------------------------------------
-// Derive journey steps from siteStatus
-// ---------------------------------------------------------------------------
-
-export function buildJourneySteps(s: TenantPortalSiteStatus): JourneyStep[] {
-  const isLive = s.tenantStatus === "active" && s.approvalLocked;
-  // A site approved before F3 counts as launched.
-  const launched = Boolean(s.approvalAt) || isLive;
-
-  return [
-    {
-      key: "signup",
-      label: "Signed Up",
-      state: "complete",
-      date: s.tenantCreatedAt,
-      sla: "",
-    },
-    {
-      key: "built",
-      label: "Free Starter Build",
-      state: s.initialBuildCompletedAt ? "complete" : "active",
-      date: s.initialBuildCompletedAt,
-      sla: "~2 min",
-    },
-    {
-      key: "launch",
-      label: "Launch",
-      // While held the launch path is paused: neutral, never "ready".
-      state: launched
-        ? "complete"
-        : s.launchHeld
-          ? "pending"
-          : s.initialBuildCompletedAt
-            ? "active"
-            : "pending",
-      date: s.approvalAt,
-      sla: s.launchHeld ? "" : "When you\u2019re ready",
-    },
-    {
-      key: "live",
-      label: "Live",
-      state: isLive ? "complete" : launched ? "active" : "pending",
-      date: null, // no dedicated column
-      sla: "",
-    },
-  ];
-}
+export { buildJourneySteps, isStarterBuildReady, type JourneyStep, type StepState };
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -172,7 +118,7 @@ export function StatusStrip({ siteStatus }: StatusStripProps) {
           Your Launch Journey
         </h2>
         <span className="text-[11px] text-slate-400">
-          Step {Math.min(activeIndex + 2, steps.length)} of {steps.length}
+          Step {Math.min(activeIndex + 1, steps.length)} of {steps.length}
         </span>
       </div>
 
@@ -200,10 +146,10 @@ export function StatusStrip({ siteStatus }: StatusStripProps) {
                   {step.label}
                 </span>
                 <span className="text-[10px] text-center leading-tight text-slate-400">
-                  {step.state === "complete" && formatShortDate(step.date)
-                    ? formatShortDate(step.date)
+                  {step.state === "complete"
+                    ? (formatShortDate(step.date) ?? step.completeLabel ?? "Done")
                     : step.state === "active"
-                      ? "In progress"
+                      ? (step.activeLabel ?? "In progress")
                       : step.sla
                         ? `Est. ${step.sla}`
                         : null}
@@ -232,13 +178,15 @@ export function StatusStrip({ siteStatus }: StatusStripProps) {
                 >
                   {step.label}
                 </span>
-                {step.state === "complete" && formatShortDate(step.date) && (
+                {step.state === "complete" && (
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    {formatShortDate(step.date)}
+                    {formatShortDate(step.date) ?? step.completeLabel ?? "Done"}
                   </p>
                 )}
                 {step.state === "active" && (
-                  <p className="text-[11px] text-sky-500 mt-0.5">In progress</p>
+                  <p className="text-[11px] text-sky-500 mt-0.5">
+                    {step.activeLabel ?? "In progress"}
+                  </p>
                 )}
                 {step.state === "pending" && step.sla && (
                   <p className="text-[11px] text-slate-400 mt-0.5">

@@ -22,6 +22,11 @@ export interface WaasRevenueStats {
   mrr: number;
   arr: number;
   activePaidCount: number;
+  /**
+   * Tenants that paid the one-time launch fee, all-time. Not part of MRR/ARR.
+   * Null when the count could not be read (e.g. migration 037 not applied).
+   */
+  launchPaidCount: number | null;
   planBreakdown: Record<string, number>;
   recentSubscriptions: Array<{
     tenantId: string;
@@ -155,6 +160,16 @@ export async function getWaasRevenueStats(): Promise<
       .is("deleted_at", null)
       .order("created_at", { ascending: false });
     if (error) throw new Error(error.message);
+    // All-time, so archived tenants are deliberately included.
+    const launchRes = await supabase
+      .from("tenants")
+      .select("id", { count: "exact", head: true })
+      .not("launch_paid_at", "is", null);
+    // A failed launch count must not hide the subscription figures. Any error
+    // degrades: a head request has no body, so the cause can't be identified.
+    if (launchRes.error) {
+      console.warn("[waas revenue] launch-fee count unavailable", launchRes.error);
+    }
     const rows = (data ?? []) as Array<{
       id: string;
       brand_config: Record<string, unknown> | null;
@@ -205,6 +220,7 @@ export async function getWaasRevenueStats(): Promise<
         mrr,
         arr,
         activePaidCount: rows.length,
+        launchPaidCount: launchRes.error ? null : (launchRes.count ?? 0),
         planBreakdown,
         recentSubscriptions,
       },

@@ -3,7 +3,7 @@
 // Phase 8.6 — Admin WaaS Revenue Dashboard Widget
 //
 // Server component — receives pre-fetched WaasRevenueStats as props.
-// Shows MRR, ARR, active paid count, plan breakdown bar, and recent subs table.
+// Shows MRR, ARR, active paid count, launch fees, plan breakdown, and recent subs.
 // =============================================================================
 
 import type { WaasRevenueStats } from "@/lib/waas/actions/admin";
@@ -150,8 +150,14 @@ export function RevenueWidget({ stats }: RevenueWidgetProps) {
     );
   }
 
-  const { mrr, arr, activePaidCount, planBreakdown, recentSubscriptions } =
-    stats;
+  const {
+    mrr,
+    arr,
+    activePaidCount,
+    launchPaidCount,
+    planBreakdown,
+    recentSubscriptions,
+  } = stats;
 
   return (
     <section className="space-y-5">
@@ -185,6 +191,25 @@ export function RevenueWidget({ stats }: RevenueWidgetProps) {
           sub="Active subscriptions"
           colour="text-white"
         />
+      </div>
+
+      {/* One-time launch fees: revenue, but not recurring */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 rounded-xl border border-white/10 px-5 py-4"
+        data-testid="launch-fees-line"
+      >
+        <p className="text-xs font-semibold uppercase tracking-widest text-slate-400">
+          Launch fees (one-time, all-time)
+        </p>
+        {launchPaidCount === null ? (
+          <p className="text-sm text-slate-500">Launch count unavailable.</p>
+        ) : (
+          <p className="text-sm text-slate-300">
+            <span className="font-bold text-emerald-400">{launchPaidCount}</span>{" "}
+            launch-paid tenant{launchPaidCount !== 1 ? "s" : ""}
+            <span className="text-slate-500"> · amounts not shown here; see Stripe</span>
+          </p>
+        )}
       </div>
 
       {/* Plan breakdown */}
@@ -255,7 +280,7 @@ export function RevenueWidget({ stats }: RevenueWidgetProps) {
             No paid WaaS subscriptions yet.
           </p>
           <p className="text-xs text-slate-500 mt-1">
-            Revenue will appear here as tenants subscribe.
+            Recurring revenue will appear here as tenants subscribe.
           </p>
         </div>
       )}
