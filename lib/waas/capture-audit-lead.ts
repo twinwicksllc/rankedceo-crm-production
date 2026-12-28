@@ -60,6 +60,43 @@ function isMissingRpcSignatureError(error: RpcErrorLike): boolean {
   );
 }
 
+export interface TenantBrandConfigAuthInput {
+  /** Email of the authenticated Supabase session user (never a share token or form body email). */
+  sessionUserEmail: string | null | undefined;
+  /** Pre-capture `audits.requestor_email` (read before capture_audit_lead can backfill NULL). */
+  auditRequestorEmail: string | null | undefined;
+  /** Linked tenant's `tenants.submitted_by_email`, when a tenant exists. */
+  tenantSubmittedByEmail?: string | null | undefined;
+}
+
+/**
+ * Authorizes updating a linked tenant's `brand_config` during lead capture.
+ *
+ * Requires an authenticated session whose email matches either the audit's
+ * pre-existing `requestor_email` or the linked tenant's `submitted_by_email`.
+ * Share tokens (`?token=`) and unauthenticated form-body emails are never
+ * accepted: a shared report link authorizes lead capture and audit-lead
+ * linking, not overwriting another tenant's contact settings.
+ */
+export function canUpdateTenantBrandConfig(
+  input: TenantBrandConfigAuthInput,
+): boolean {
+  const sessionEmail = (input.sessionUserEmail ?? "").trim().toLowerCase();
+  if (!sessionEmail) return false;
+
+  const auditEmail = (input.auditRequestorEmail ?? "").trim().toLowerCase();
+  if (auditEmail !== "" && sessionEmail === auditEmail) {
+    return true;
+  }
+
+  const tenantEmail = (input.tenantSubmittedByEmail ?? "").trim().toLowerCase();
+  if (tenantEmail !== "" && sessionEmail === tenantEmail) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Invokes the `capture_audit_lead` RPC through the provided service-role client.
  *
@@ -68,6 +105,9 @@ function isMissingRpcSignatureError(error: RpcErrorLike): boolean {
  * production still only has the 12-argument signature from migration 003
  * (manual migration drift), retries once with the 12-argument payload and logs
  * a warning so lead capture keeps working until the migration is applied.
+ * When `optimization_requested` is true on the fallback path, logs an error
+ * with recovery context (audit id, email, lead id) because the legacy 12-arg
+ * schema cannot persist that flag.
  */
 export async function executeCaptureAuditLead(
   client: RpcClientLike,
@@ -105,7 +145,18 @@ export async function executeCaptureAuditLead(
       );
       const fallback = await client.rpc("capture_audit_lead", baseParams);
       if (!fallback.error) {
-        return { leadId: fallback.data as string, error: null };
+        const leadId = fallback.data as string;
+        if (input.optimization_requested) {
+          console.error(
+            `[WaaS] optimization_requested dropped by legacy-schema fallback — apply migration 039 and re-check this lead (audit_id=${input.audit_id}, email=${input.email}, lead_id=${leadId})`,
+            {
+              audit_id: input.audit_id,
+              email: input.email,
+              lead_id: leadId,
+            },
+          );
+        }
+        return { leadId, error: null };
       }
       return { leadId: null, error: formatRpcError(fallback.error) };
     }
