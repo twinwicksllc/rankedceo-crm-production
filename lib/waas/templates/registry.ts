@@ -1775,6 +1775,18 @@ function cleanAuthoritativeHours(value: unknown): string | null {
 }
 
 /**
+ * Returns non-empty entered service area, ignoring legacy template
+ * placeholders (`LEGACY_BENTO_SERVICE_AREA_DEFAULTS`).
+ */
+function cleanAuthoritativeServiceArea(value: unknown): string | null {
+  const cleaned = cleanOptionalText(value);
+  if (!cleaned || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+/**
  * Resolve authoritative operating hours using explicit precedence tiers
  * (highest to lowest) so entered/top-level hours always win over nested
  * legacy copies:
@@ -1859,18 +1871,21 @@ export function extractTenantSectionContext(
     intake,
   );
 
-  const serviceArea = firstOptionalText(
-    src.serviceArea,
-    src.service_area,
-    onboarding?.service_area,
-    onboarding?.serviceArea,
-    brand?.service_area,
-    brand?.serviceArea,
-    seo?.service_area,
-    seo?.serviceArea,
-    contact?.service_area,
-    contact?.serviceArea,
-  );
+  const serviceArea =
+    [
+      src.serviceArea,
+      src.service_area,
+      onboarding?.service_area,
+      onboarding?.serviceArea,
+      brand?.service_area,
+      brand?.serviceArea,
+      seo?.service_area,
+      seo?.serviceArea,
+      contact?.service_area,
+      contact?.serviceArea,
+    ]
+      .map(cleanAuthoritativeServiceArea)
+      .find((value): value is string => value !== null) ?? null;
 
   const city = cleanOptionalText(src.city) ?? cleanOptionalText(contact?.city);
   const state =
@@ -2086,16 +2101,19 @@ function gateSectionContent(
 
 /**
  * Apply tenant-entered onboarding details (operating hours, service area)
- * onto resolved sections so entered values always win over template defaults
- * and legacy placeholders without fabricating numeric fields or brands, and
- * gate 24/7 / same-day template assertions on actual tenant data (JOB-012).
+ * onto resolved sections so authoritative entered values always win over
+ * template defaults, legacy placeholders, and stale stored section values
+ * without fabricating numeric fields or brands, and gate 24/7 / same-day
+ * template assertions on actual tenant data (JOB-012).
  */
 export function applyTenantContextToSections(
   sections: SectionConfig[],
   tenantContext?: TenantSectionContext,
 ): SectionConfig[] {
   const enteredHours = cleanAuthoritativeHours(tenantContext?.operatingHours);
-  const enteredServiceArea = cleanOptionalText(tenantContext?.serviceArea);
+  const enteredServiceArea = cleanAuthoritativeServiceArea(
+    tenantContext?.serviceArea,
+  );
   const targetLocation = cleanOptionalText(tenantContext?.targetLocation);
 
   // Only consult non-legacy hours stored on bento-emergency when no higher-
@@ -2138,32 +2156,38 @@ export function applyTenantContextToSections(
     let configChanged = false;
 
     if (section.section === "bento-emergency") {
-      const existingHours = cleanOptionalText(currentConfig.operatingHours);
-      const existingArea = cleanOptionalText(currentConfig.serviceArea);
-
-      if (
-        enteredHours &&
-        (!existingHours ||
-          LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(existingHours))
-      ) {
-        currentConfig.operatingHours = enteredHours;
-        configChanged = true;
+      // Authoritative entered operating hours always win over any stored
+      // section value (including non-legacy values snapshotted by an earlier
+      // generation). When no entered hours exist, leave any stored value
+      // untouched without fabricating one.
+      if (enteredHours) {
+        if (currentConfig.operatingHours !== enteredHours) {
+          currentConfig.operatingHours = enteredHours;
+          configChanged = true;
+        }
       }
 
-      if (
-        enteredServiceArea &&
-        (!existingArea || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(existingArea))
-      ) {
-        currentConfig.serviceArea = enteredServiceArea;
-        configChanged = true;
+      // Same precedence for authoritative entered serviceArea: entered value
+      // wins regardless of any stored section value. When no entered
+      // serviceArea exists, targetLocation only fills missing/legacy values
+      // so custom stored serviceArea values stay untouched.
+      const existingArea = cleanOptionalText(currentConfig.serviceArea);
+      if (enteredServiceArea) {
+        if (currentConfig.serviceArea !== enteredServiceArea) {
+          currentConfig.serviceArea = enteredServiceArea;
+          configChanged = true;
+        }
       } else if (
         targetLocation &&
         (!existingArea || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(existingArea))
       ) {
-        currentConfig.serviceArea = /^serving\b/i.test(targetLocation)
+        const derivedArea = /^serving\b/i.test(targetLocation)
           ? targetLocation
           : `Serving ${targetLocation}`;
-        configChanged = true;
+        if (currentConfig.serviceArea !== derivedArea) {
+          currentConfig.serviceArea = derivedArea;
+          configChanged = true;
+        }
       }
     }
 
