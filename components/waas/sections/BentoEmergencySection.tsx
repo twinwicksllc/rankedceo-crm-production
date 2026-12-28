@@ -8,15 +8,11 @@ import type {
   ResolvedTenant,
   SectionConfig,
 } from "@/lib/waas/templates/types";
-import {
-  readConfigString,
-  readConfigStringArray,
-} from "@/lib/waas/utils/section-config";
+import { readConfigString } from "@/lib/waas/utils/section-config";
 import {
   getBentoDefaultsForTrade,
   type BentoItem,
 } from "@/lib/waas/utils/bento-trade-defaults";
-import { getContentPack } from "@/lib/waas/content-packs";
 import {
   LEGACY_BENTO_OPERATING_HOURS_DEFAULTS,
   LEGACY_BENTO_SERVICE_AREA_DEFAULTS,
@@ -218,23 +214,36 @@ export function resolveBentoServiceArea(
   return resolveTenantServiceArea(tenant);
 }
 
+/**
+ * Resolve tenant-entered brands from `bento-emergency` section config.
+ * Never falls back to content-pack `defaultBrands` — stored and rendered
+ * brands must stay empty unless the tenant explicitly entered them so the
+ * portal editor and live site agree (JOB-010 / JOB-012).
+ */
 export function resolveBentoBrands(
   config: SectionConfig["config"],
-  defaultBrands: string[],
+  _defaultBrands?: string[],
 ): string[] {
-  if (config && Object.prototype.hasOwnProperty.call(config, "brands")) {
-    const raw = config.brands;
-    if (raw === "" || (Array.isArray(raw) && raw.length === 0)) {
-      return [];
-    }
-    if (typeof raw === "string") {
-      return raw
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean);
-    }
+  if (!config || !Object.prototype.hasOwnProperty.call(config, "brands")) {
+    return [];
   }
-  return readConfigStringArray(config, "brands", defaultBrands);
+  const raw = config.brands;
+  if (raw === null || raw === undefined || raw === "") {
+    return [];
+  }
+  if (typeof raw === "string") {
+    return raw
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
 }
 
 export function BentoEmergencySection({
@@ -244,7 +253,6 @@ export function BentoEmergencySection({
 }: BentoEmergencySectionProps) {
   const trade = tenant.primary_trade ?? tenant.target_industry ?? "default";
   const displayTrade = trade === "default" ? "Local Service" : trade;
-  const contentPack = getContentPack(trade);
   const fallbackItems = getBentoDefaultsForTrade(trade);
 
   const itemCards: BentoItem[] = content?.items?.length
@@ -292,8 +300,7 @@ export function BentoEmergencySection({
   );
   const operatingHours = resolveBentoOperatingHours(tenant, config);
   const serviceArea = resolveBentoServiceArea(tenant, config);
-  const defaultBrands = contentPack.defaultBrands ?? [];
-  const brands = resolveBentoBrands(config, defaultBrands);
+  const brands = resolveBentoBrands(config);
 
   const snapshotSummary = (() => {
     if (responseMinutes !== null && dispatchFee !== null) {
