@@ -1,6 +1,7 @@
 "use server";
 
 import type { AuditReportData } from "@/lib/waas/types";
+import { getDisplayScore } from "@/lib/waas/services/audit-engine/scoring";
 import { getRawClient } from "./_shared";
 import {
   isSameBusinessAsAudit,
@@ -32,8 +33,11 @@ export interface AuditPreFillData {
 export async function extractAuditDataForPreFill(
   auditId: string | null | undefined,
   targetBusinessName?: string | null,
-): Promise<{ audit_enhancements: Record<string, unknown> | null }> {
-  if (!auditId) return { audit_enhancements: null };
+): Promise<{
+  audit_enhancements: Record<string, unknown> | null;
+  audit_matched: boolean;
+}> {
+  if (!auditId) return { audit_enhancements: null, audit_matched: false };
 
   try {
     const supabase = getRawClient();
@@ -43,7 +47,7 @@ export async function extractAuditDataForPreFill(
       .eq("id", auditId)
       .single();
 
-    if (!audit) return { audit_enhancements: null };
+    if (!audit) return { audit_enhancements: null, audit_matched: false };
 
     const row = audit as {
       report_data: unknown;
@@ -52,12 +56,24 @@ export async function extractAuditDataForPreFill(
       location_detected?: string | null;
     };
     const report = row.report_data as AuditReportData | null;
-    if (!report) return { audit_enhancements: null };
+
+    // Prefer exact resolved city/state over raw area/county strings
+    const resolvedLoc = resolveLocationFromAudit({
+      locationDetected: row.location_detected,
+      report,
+    });
+    const resolvedLocationLabel =
+      resolvedLoc.city && resolvedLoc.state
+        ? `${resolvedLoc.city}, ${resolvedLoc.state}`
+        : (row.location_detected ??
+          report?.provider_meta?.keyword_detected_location ??
+          null);
 
     // Cross-contamination guard: when the caller supplies the business name
     // being onboarded and it does not match the audited business, refuse to
-    // carry over the audited business's keywords, competitors, or metadata.
-    if (targetBusinessName) {
+    // carry over the audited business's keywords, competitors, or metadata
+    // and instruct callers to detach `source_audit_id`.
+    if (targetBusinessName !== undefined && targetBusinessName !== null) {
       const auditedName = resolveBusinessNameFromAudit({
         requestorCompany: row.requestor_company,
         targetUrl: row.target_url,
@@ -67,11 +83,14 @@ export async function extractAuditDataForPreFill(
         !isSameBusinessAsAudit(targetBusinessName, {
           auditedName,
           targetUrl: row.target_url,
+          location: resolvedLocationLabel,
         })
       ) {
-        return { audit_enhancements: null };
+        return { audit_enhancements: null, audit_matched: false };
       }
     }
+
+    if (!report) return { audit_enhancements: null, audit_matched: true };
 
     const enhancements: Record<string, unknown> = {};
 
@@ -85,18 +104,8 @@ export async function extractAuditDataForPreFill(
       enhancements.keywords_from_audit = keywords;
     }
 
-    // Prefer exact resolved city/state over raw area/county strings
-    const resolvedLoc = resolveLocationFromAudit({
-      locationDetected: row.location_detected,
-      report,
-    });
-    if (resolvedLoc.city && resolvedLoc.state) {
-      enhancements.detected_location = `${resolvedLoc.city}, ${resolvedLoc.state}`;
-    } else if (row.location_detected) {
-      enhancements.detected_location = row.location_detected;
-    } else if (report.provider_meta?.keyword_detected_location) {
-      enhancements.detected_location =
-        report.provider_meta.keyword_detected_location;
+    if (resolvedLocationLabel) {
+      enhancements.detected_location = resolvedLocationLabel;
     }
 
     if (report.provider_meta?.keyword_detected_industry) {
@@ -124,10 +133,11 @@ export async function extractAuditDataForPreFill(
       enhancements.page_speed_from_audit = report.page_speed;
     }
 
-    // Store audit scores for reference
+    // Store audit scores for reference (route overall through getDisplayScore
+    // so stored and displayed scores stay consistent across surfaces).
     if (report.summary) {
       enhancements.audit_scores = {
-        overall: report.summary.overall_score,
+        overall: getDisplayScore(report.summary).score,
         performance: report.summary.performance_score,
         seo: report.summary.seo_score,
         mobile: report.summary.mobile_score,
@@ -138,10 +148,11 @@ export async function extractAuditDataForPreFill(
     return {
       audit_enhancements:
         Object.keys(enhancements).length > 0 ? enhancements : null,
+      audit_matched: true,
     };
   } catch (err) {
     console.error("Error extracting audit data:", err);
-    return { audit_enhancements: null };
+    return { audit_enhancements: null, audit_matched: false };
   }
 }
 
