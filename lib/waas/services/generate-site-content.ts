@@ -9,8 +9,7 @@ import {
   getTemplate,
   neutralizeUngated247Text,
   neutralizeUngatedSameDayText,
-  tenantClaims247,
-  tenantClaimsSameDay,
+  resolveTenantClaimAuthority,
   type TenantSectionContext,
 } from "@/lib/waas/templates/registry";
 import { extractSelectedTemplateSlugFromBrandConfig } from "@/lib/waas/templates/site-template-db";
@@ -588,8 +587,10 @@ export function buildDeterministicVariants(
   existing?: ExistingVariantInput,
 ): GeneratedSiteVariant[] {
   const existingBento = resolveExistingBentoInput(existing);
-  const allow247 = tenantClaims247(tenantContext);
-  const allowSameDay = tenantClaimsSameDay(tenantContext);
+  const { allow247, allowSameDay } = resolveTenantClaimAuthority(
+    tenantContext,
+    existingBento?.operatingHours,
+  );
   const services =
     profile.services.length > 0
       ? profile.services
@@ -753,7 +754,11 @@ export function buildDeterministicVariants(
       variantRationale: base.variantRationale,
       templateSlug: base.templateSlug,
       sections: normalizeOrder(
-        applyTenantContextToSections(sections, tenantContext),
+        applyTenantContextToSections(
+          sections,
+          tenantContext,
+          existingBento?.operatingHours,
+        ),
       ),
     };
   });
@@ -862,29 +867,6 @@ function sanitizeSectionsRaw(
     });
 }
 
-function resolveEffectiveVariantClaimContext(
-  tenantContext?: TenantSectionContext,
-  existingBento?: ExistingBentoConfig | null,
-): TenantSectionContext | undefined {
-  if (!existingBento?.operatingHours) return tenantContext;
-  const topLevelHours =
-    typeof tenantContext?.operatingHours === "string"
-      ? tenantContext.operatingHours.trim()
-      : "";
-  if (
-    topLevelHours.length > 0 &&
-    !LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(topLevelHours)
-  ) {
-    return tenantContext;
-  }
-  return {
-    operatingHours: existingBento.operatingHours,
-    serviceArea: tenantContext?.serviceArea,
-    targetLocation: tenantContext?.targetLocation,
-    tenantClaimText: tenantContext?.tenantClaimText,
-  };
-}
-
 function gateVariantMetadataText(
   text: string,
   kind: "heading" | "body",
@@ -911,12 +893,10 @@ export function sanitizeVariants(
   if (!Array.isArray(raw)) return [];
 
   const enforcedSlug = findTemplateBySlug(selectedTemplateSlug)?.slug ?? null;
-  const effectiveClaimContext = resolveEffectiveVariantClaimContext(
+  const { allow247, allowSameDay } = resolveTenantClaimAuthority(
     tenantContext,
-    existingBento,
+    existingBento?.operatingHours,
   );
-  const allow247 = tenantClaims247(effectiveClaimContext);
-  const allowSameDay = tenantClaimsSameDay(effectiveClaimContext);
 
   const out: GeneratedSiteVariant[] = [];
   for (const item of raw) {
@@ -957,7 +937,11 @@ export function sanitizeVariants(
       ),
       templateSlug,
       sections: normalizeOrder(
-        applyTenantContextToSections(sections, tenantContext),
+        applyTenantContextToSections(
+          sections,
+          tenantContext,
+          existingBento?.operatingHours,
+        ),
       ),
     });
   }
@@ -980,8 +964,9 @@ async function generateWithGemini(
     ? `All 3 variants MUST use templateSlug "${enforcedTemplate.slug}" (${enforcedTemplate.name}).`
     : "Allowed templateSlug values: modern, bold, trust-first.";
 
-  const allow247 = tenantClaims247(tenantContext);
-  const allowSameDay = tenantClaimsSameDay(tenantContext);
+  const { allow247, allowSameDay, effectiveOperatingHours } =
+    resolveTenantClaimAuthority(tenantContext, existingBento?.operatingHours);
+  const promptOperatingHours = effectiveOperatingHours ?? profile.operatingHours;
 
   const prompt = [
     "Generate exactly 3 website variants for a local business based on onboarding data.",
@@ -1011,7 +996,7 @@ async function generateWithGemini(
     `Industry: ${profile.industry}`,
     `Location: ${profile.location}`,
     `Service area: ${profile.serviceArea}`,
-    profile.operatingHours ? `Operating hours: ${profile.operatingHours}` : "",
+    promptOperatingHours ? `Operating hours: ${promptOperatingHours}` : "",
     `Target audience: ${profile.targetAudience}`,
     `USP: ${profile.usp}`,
     `Tagline: ${profile.tagline || "none provided"}`,
