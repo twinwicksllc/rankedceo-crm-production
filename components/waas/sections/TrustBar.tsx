@@ -26,7 +26,8 @@ interface AuditSummary {
 
 // Default trust badges when no tenant-provided badges are configured.
 // Kept intentionally neutral — never invent licensure, insurance, certification,
-// guarantees, free estimates, same-day availability, star ratings, review counts, or awards.
+// experience claims, residential/commercial scope claims, guarantees, free
+// estimates, same-day availability, star ratings, review counts, or awards.
 export const DEFAULT_TRUST_BADGES = [
   {
     icon: "📍",
@@ -45,8 +46,8 @@ export const DEFAULT_TRUST_BADGES = [
   },
   {
     icon: "🔧",
-    label: "Experienced Technicians",
-    sub: "Practical solutions for residential and commercial jobs",
+    label: "Straightforward Service",
+    sub: "Practical solutions tailored to your specific service needs",
   },
 ];
 
