@@ -42,12 +42,27 @@ export async function applyTemplateUnguarded(
       : [];
 
     if (!templateId) {
-      const { data: template } = await supabase
+      // Schema-compatible lookup: `default_layout_json` is absent on the
+      // consolidated schema (migration 008), so fall back to selecting `id`
+      // only when that column is unavailable.
+      let { data: template, error: tplError } = await supabase
         .from("site_templates")
-        .select("id, default_layout_json")
+        .select(defaultSections.length > 0 ? "id" : "id, default_layout_json")
         .eq("slug", templateSlug)
         .maybeSingle();
-      if (template && typeof template.id === "string") {
+      if (
+        tplError &&
+        /default_layout_json/i.test(tplError.message ?? "")
+      ) {
+        const retry = await supabase
+          .from("site_templates")
+          .select("id")
+          .eq("slug", templateSlug)
+          .maybeSingle();
+        template = retry.data;
+        tplError = retry.error;
+      }
+      if (!tplError && template && typeof template.id === "string") {
         templateId = template.id;
         if (
           defaultSections.length === 0 &&
@@ -73,20 +88,6 @@ export async function applyTemplateUnguarded(
       configPayload,
     );
     if (upsertError) throw new Error(upsertError.message);
-
-    // Keep the selected variant row aligned so the preview iframe reflects the
-    // newly applied template immediately.
-    if (defaultSections.length > 0) {
-      await supabase
-        .from("tenant_site_variants")
-        .update({
-          template_slug: registryTemplate?.slug ?? templateSlug,
-          sections_json: defaultSections,
-          updated_at: now,
-        })
-        .eq("tenant_id", tenantId)
-        .eq("status", "selected");
-    }
 
     revalidatePath(`/admin/dashboard/${tenantId}`);
     revalidatePath("/_sites", "layout");
