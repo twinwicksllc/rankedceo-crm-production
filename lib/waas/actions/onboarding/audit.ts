@@ -2,7 +2,11 @@
 
 import type { AuditReportData } from "@/lib/waas/types";
 import { getRawClient } from "./_shared";
-import { taglineFromOpportunities } from "@/lib/waas/services/audit-engine/findings";
+import {
+  isSameBusinessAsAudit,
+  resolveBusinessNameFromAudit,
+  resolveLocationFromAudit,
+} from "./audit-prefill-helpers";
 
 // ---------------------------------------------------------------------------
 // Audit Data Extraction Helper
@@ -21,175 +25,13 @@ export interface AuditPreFillData {
   city_guess?: string | null;
   state_guess?: string | null;
   email_guess?: string | null;
-}
-
-/**
- * Extract location parts from a string like "New York, NY" or "Chicago, Illinois"
- */
-function parseLocationString(location: string | null | undefined): {
-  city: string | null;
-  state: string | null;
-} {
-  if (!location) return { city: null, state: null };
-
-  const parts = location.split(",").map((p) => p.trim());
-  if (parts.length === 2) {
-    return { city: parts[0] || null, state: parts[1] || null };
-  }
-  if (parts.length === 1) {
-    // Might be just a city or just a state — return as city
-    return { city: parts[0] || null, state: null };
-  }
-  return { city: null, state: null };
-}
-
-function titleCaseBusinessName(value: string): string {
-  return value
-    .trim()
-    .replace(/\s+/g, " ")
-    .split(" ")
-    .map((word) => {
-      if (word.length === 0) return word;
-      if (word.length <= 3 && word === word.toUpperCase()) return word;
-      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
-    })
-    .join(" ");
-}
-
-function businessNameFromTargetUrl(targetUrl?: string | null): string | null {
-  if (!targetUrl) return null;
-
-  try {
-    const hostname = new URL(targetUrl).hostname.replace(/^www\./, "");
-    const base = hostname.split(".")[0] ?? "";
-    if (!base) return null;
-
-    const cleaned = base
-      .replace(/[-_]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    if (cleaned.length < 2) return null;
-    return titleCaseBusinessName(cleaned);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Extract services list from audit keywords and opportunities.
- */
-function titleCaseWords(value: string): string {
-  return value
-    .split(" ")
-    .map((part) =>
-      part.length <= 2 ? part.toUpperCase() : part[0].toUpperCase() + part.slice(1),
-    )
-    .join(" ");
-}
-
-function normalizeServicePhrase(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9\s&/+-]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function cleanKeywordToServicePhrase(
-  keyword: string,
-  locationWords: Set<string>,
-): string | null {
-  if (!keyword) return null;
-
-  let cleaned = normalizeServicePhrase(keyword)
-    // Strip common local SEO fillers while keeping core service phrases.
-    .replace(/\b(near me|in my area|in the area|company|companies|contractor|contractors|services|service|best|top|local|quote|quotes|cost|pricing|price)\b/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (!cleaned) return null;
-
-  const parts = cleaned
-    .split(" ")
-    .filter((part) => part.length > 0 && !locationWords.has(part));
-
-  if (parts.length === 0) return null;
-
-  cleaned = parts.join(" ").trim();
-  if (!cleaned) return null;
-
-  // Keep realistic service phrase lengths (1-5 words).
-  if (parts.length > 5) {
-    cleaned = parts.slice(0, 5).join(" ");
-  }
-
-  return cleaned;
-}
-
-function extractServicesList(report: AuditReportData): string[] | null {
-  const services = new Set<string>();
-
-  const detectedLocation = report.provider_meta?.keyword_detected_location;
-  const locationWords = new Set(
-    normalizeServicePhrase(detectedLocation ?? "")
-      .split(" ")
-      .filter((w) => w.length > 1),
-  );
-
-  // Prefer full keyword phrases so input like
-  // "web design, ai development" stays phrase-level in prefill.
-  if (report.rankings && Array.isArray(report.rankings)) {
-    report.rankings.slice(0, 8).forEach((r) => {
-      const phrase = cleanKeywordToServicePhrase(r.keyword ?? "", locationWords);
-      if (phrase) {
-        services.add(phrase);
-      }
-    });
-  }
-
-  // Secondary source when rankings are sparse.
-  if (services.size === 0 && report.opportunities && Array.isArray(report.opportunities)) {
-    report.opportunities.slice(0, 4).forEach((opp) => {
-      const phrase = cleanKeywordToServicePhrase(
-        `${opp.type ?? ""} ${opp.description ?? ""}`,
-        locationWords,
-      );
-      if (phrase) {
-        services.add(phrase);
-      }
-    });
-  }
-
-  if (services.size === 0) return null;
-
-  return Array.from(services)
-    .slice(0, 6)
-    .map((service) => titleCaseWords(service));
-}
-
-/**
- * Suggest a tagline based on audit opportunities and scores.
- */
-function suggestTagline(report: AuditReportData): string | null {
-  // Build tagline from top opportunities and performance summary
-  if (!report.summary) return null;
-
-  // If we have high-impact opportunities, suggest improving them (ranked, with
-  // readable wording rather than machine ids; see findings.ts).
-  const fromOpportunities = taglineFromOpportunities(report.opportunities);
-  if (fromOpportunities) return fromOpportunities;
-
-  // Fallback: generic tagline based on overall score
-  if (report.summary.overall_score && report.summary.overall_score < 70) {
-    return "Your complete digital transformation partner.";
-  }
-
-  return null;
+  /** The audited URL, used by Step 1 to verify business identity and avoid cross-contamination. */
+  audited_target_url?: string | null;
 }
 
 export async function extractAuditDataForPreFill(
   auditId: string | null | undefined,
+  targetBusinessName?: string | null,
 ): Promise<{ audit_enhancements: Record<string, unknown> | null }> {
   if (!auditId) return { audit_enhancements: null };
 
@@ -197,15 +39,39 @@ export async function extractAuditDataForPreFill(
     const supabase = getRawClient();
     const { data: audit } = await supabase
       .from("audits")
-      .select("report_data")
+      .select("report_data, requestor_company, target_url, location_detected")
       .eq("id", auditId)
       .single();
 
     if (!audit) return { audit_enhancements: null };
 
-    const report = (audit as { report_data: unknown } | null)
-      ?.report_data as AuditReportData | null;
+    const row = audit as {
+      report_data: unknown;
+      requestor_company?: string | null;
+      target_url?: string | null;
+      location_detected?: string | null;
+    };
+    const report = row.report_data as AuditReportData | null;
     if (!report) return { audit_enhancements: null };
+
+    // Cross-contamination guard: when the caller supplies the business name
+    // being onboarded and it does not match the audited business, refuse to
+    // carry over the audited business's keywords, competitors, or metadata.
+    if (targetBusinessName) {
+      const auditedName = resolveBusinessNameFromAudit({
+        requestorCompany: row.requestor_company,
+        targetUrl: row.target_url,
+        report,
+      });
+      if (
+        !isSameBusinessAsAudit(targetBusinessName, {
+          auditedName,
+          targetUrl: row.target_url,
+        })
+      ) {
+        return { audit_enhancements: null };
+      }
+    }
 
     const enhancements: Record<string, unknown> = {};
 
@@ -219,16 +85,23 @@ export async function extractAuditDataForPreFill(
       enhancements.keywords_from_audit = keywords;
     }
 
-    // Extract location and industry from provider_meta
-    if (report.provider_meta) {
-      if (report.provider_meta.keyword_detected_location) {
-        enhancements.detected_location =
-          report.provider_meta.keyword_detected_location;
-      }
-      if (report.provider_meta.keyword_detected_industry) {
-        enhancements.detected_industry =
-          report.provider_meta.keyword_detected_industry;
-      }
+    // Prefer exact resolved city/state over raw area/county strings
+    const resolvedLoc = resolveLocationFromAudit({
+      locationDetected: row.location_detected,
+      report,
+    });
+    if (resolvedLoc.city && resolvedLoc.state) {
+      enhancements.detected_location = `${resolvedLoc.city}, ${resolvedLoc.state}`;
+    } else if (row.location_detected) {
+      enhancements.detected_location = row.location_detected;
+    } else if (report.provider_meta?.keyword_detected_location) {
+      enhancements.detected_location =
+        report.provider_meta.keyword_detected_location;
+    }
+
+    if (report.provider_meta?.keyword_detected_industry) {
+      enhancements.detected_industry =
+        report.provider_meta.keyword_detected_industry;
     }
 
     // Extract competitors for "interesting sites" reference
@@ -273,10 +146,11 @@ export async function extractAuditDataForPreFill(
 }
 
 /**
- * Aggressive audit-to-onboarding pre-fill.
- * Derives Step 1 fields from audit metadata to minimize manual entry.
- * All values are optional and always shown as editable suggestions ("From your audit").
- * Never silently submitted — user always reviews and confirms.
+ * Audit-to-onboarding pre-fill for Step 1.
+ * Derives only exact identity/location fields that belong to the audited
+ * business (never truncating the legal name, never filling a county as a city,
+ * and never fabricating a tagline or scraping search keywords into services).
+ * All values remain editable suggestions ("From your audit").
  */
 export async function extractAuditPreFillForStep1(
   auditId: string | null | undefined,
@@ -287,46 +161,48 @@ export async function extractAuditPreFillForStep1(
     const supabase = getRawClient();
     const { data: audit } = await supabase
       .from("audits")
-      .select("report_data, requestor_email, requestor_company, target_url")
+      .select(
+        "report_data, requestor_email, requestor_company, target_url, location_detected",
+      )
       .eq("id", auditId)
       .single();
 
     if (!audit) return {};
 
-    const report = (audit as { report_data: unknown } | null)
-      ?.report_data as AuditReportData | null;
+    const row = audit as {
+      report_data: unknown;
+      requestor_email?: string | null;
+      requestor_company?: string | null;
+      target_url?: string | null;
+      location_detected?: string | null;
+    };
+    const report = row.report_data as AuditReportData | null;
     if (!report) return {};
 
-    const preFill: AuditPreFillData = {};
+    const preFill: AuditPreFillData = {
+      audited_target_url: row.target_url ?? null,
+      // Never pre-fill fabricated SEO remediation taglines or raw audit
+      // search keywords into the onboarding business's tagline/services fields.
+      suggested_tagline: null,
+      services_list: null,
+    };
 
-    // Use requestor email from audit record
-    if (audit.requestor_email) {
-      preFill.email_guess = audit.requestor_email;
+    if (row.requestor_email) {
+      preFill.email_guess = row.requestor_email;
     }
 
-    // Prefer explicit company captured on audit, fallback to domain-derived name.
-    if (audit.requestor_company && audit.requestor_company.trim().length >= 2) {
-      preFill.business_name_guess = titleCaseBusinessName(
-        audit.requestor_company,
-      );
-    } else {
-      preFill.business_name_guess = businessNameFromTargetUrl(audit.target_url);
-    }
+    preFill.business_name_guess = resolveBusinessNameFromAudit({
+      requestorCompany: row.requestor_company,
+      targetUrl: row.target_url,
+      report,
+    });
 
-    // Extract services from keywords and opportunities
-    preFill.services_list = extractServicesList(report);
-
-    // Suggest tagline from top opportunities
-    preFill.suggested_tagline = suggestTagline(report);
-
-    // Parse location from provider_meta
-    if (report.provider_meta?.keyword_detected_location) {
-      const { city, state } = parseLocationString(
-        report.provider_meta.keyword_detected_location,
-      );
-      preFill.city_guess = city;
-      preFill.state_guess = state;
-    }
+    const { city, state } = resolveLocationFromAudit({
+      locationDetected: row.location_detected,
+      report,
+    });
+    preFill.city_guess = city;
+    preFill.state_guess = state;
 
     return preFill;
   } catch (err) {
