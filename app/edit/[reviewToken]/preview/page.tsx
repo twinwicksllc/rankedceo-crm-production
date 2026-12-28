@@ -8,6 +8,7 @@ import { notFound } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
 import { SectionRenderer } from "@/components/waas/SectionRenderer";
 import { getTemplate, resolveSections } from "@/lib/waas/templates/registry";
+import { resolveEffectiveSelectedTemplateSlug } from "@/lib/waas/templates/site-template-db";
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
 import type {
   ResolvedTenant,
@@ -92,7 +93,14 @@ async function loadPreviewData(session: {
     (TenantSiteConfig & { site_templates?: { slug: string } }) | null;
 
   const templateSlug =
-    session.selectedTemplateSlug ?? configRow?.site_templates?.slug ?? "modern";
+    resolveEffectiveSelectedTemplateSlug({
+      linkedSlug: configRow?.site_templates?.slug ?? null,
+      clientSelectedSlug:
+        session.selectedTemplateSlug ??
+        configRow?.client_selected_template_slug ??
+        null,
+      brandConfig: tenant.brand_config,
+    }) ?? "modern";
   const template = getTemplate(templateSlug);
 
   // Prefer the selected variant's sections_json; fall back to tenant's
@@ -109,6 +117,22 @@ async function loadPreviewData(session: {
 
     const variantSections = (variantRow as { sections_json?: unknown } | null)
       ?.sections_json;
+    if (Array.isArray(variantSections) && variantSections.length > 0) {
+      sections = variantSections as SectionConfig[];
+    }
+  } else {
+    const { data: selectedVariantRow } = await supabase
+      .from("tenant_site_variants")
+      .select("sections_json")
+      .eq("tenant_id", session.tenantId)
+      .eq("status", "selected")
+      .order("variant_index", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    const variantSections = (
+      selectedVariantRow as { sections_json?: unknown } | null
+    )?.sections_json;
     if (Array.isArray(variantSections) && variantSections.length > 0) {
       sections = variantSections as SectionConfig[];
     }
