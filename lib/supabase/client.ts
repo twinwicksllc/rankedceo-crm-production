@@ -5,20 +5,39 @@ import {
   type SupabaseClient,
 } from "@supabase/supabase-js";
 import * as React from "react";
+import {
+  getBrowserCookieOptions,
+  getSupabaseAuthTokenFamily,
+  getSupabaseCookieDomain,
+  isSharedCookieSubdomain,
+  migrateHostOnlyAuthCookieFamilies,
+} from "./cookie-domain";
 
 // ---------------------------------------------------------------------------
-// One-time auth storage/cookie normalization
-// Runs once per browser session via a sessionStorage flag so it never
-// blocks the main thread on subsequent page loads or React re-renders.
+// Auth storage/cookie normalization & host-only token-family migration
+//
+// Host-only cookie-family migration runs outside the one-time sessionStorage
+// tab guard (and again on auth state changes) so duplicate/trailing-chunk
+// shadows created by a later refresh in the same tab are always cleaned up.
+// localStorage / PKCE cleanup remains guarded once per tab session.
 // ---------------------------------------------------------------------------
 
 function runStorageNormalization() {
   if (typeof window === "undefined") return;
 
-  // Guard: only run once per browser tab session
+  // Always check for duplicate or mixed (base + chunked) host-only auth-token
+  // families on *.rankedceo.com subdomains, even if the one-time storage pass
+  // already ran earlier in this tab.
+  migrateHostOnlyAuthCookieFamilies({ force: false });
+
+  // Guard: only run localStorage / PKCE / legacy JSON normalization once per tab
   const FLAG = "__sb_norm_done";
-  if (window.sessionStorage.getItem(FLAG) === "1") return;
-  window.sessionStorage.setItem(FLAG, "1");
+  try {
+    if (window.sessionStorage.getItem(FLAG) === "1") return;
+    window.sessionStorage.setItem(FLAG, "1");
+  } catch {
+    // sessionStorage may be blocked (private browsing, sandboxed iframe)
+  }
 
   // --- 1. Fix malformed localStorage auth tokens ---
   try {
@@ -28,7 +47,7 @@ function runStorageNormalization() {
       if (!key || !key.startsWith("sb-") || !key.endsWith("-auth-token"))
         continue;
       const raw = ls.getItem(key);
-      if (!raw) continue;
+      if (!raw || raw.startsWith("base64-")) continue;
       try {
         const parsed = JSON.parse(raw);
         if (typeof parsed === "string") {
@@ -71,13 +90,16 @@ function runStorageNormalization() {
     // Safe to ignore
   }
 
-  // --- 3. Fix malformed cookies (single-pass, no reflows) ---
+  // --- 3. Normalize legacy double-encoded JSON auth cookies (never delete SDK-encoded values) ---
   try {
     const cookieStr = document.cookie; // single read
     const entries = cookieStr
       .split(";")
       .map((c) => c.trim())
       .filter(Boolean);
+    const sharedDomain = getSupabaseCookieDomain(window.location.hostname);
+    const isSubdomain = isSharedCookieSubdomain(window.location.hostname);
+    const isHttps = window.location.protocol === "https:";
 
     for (const entry of entries) {
       const eqIdx = entry.indexOf("=");
@@ -85,29 +107,47 @@ function runStorageNormalization() {
       const key = entry.slice(0, eqIdx).trim();
       const rawValue = entry.slice(eqIdx + 1);
 
-      if (!key.startsWith("sb-") || !key.includes("-auth-token")) continue;
-      if (key.match(/\.\d+$/)) continue;
+      // Only inspect unchunked sb-*-auth-token cookies; leave chunks (.0, .1, ...)
+      // and non-token cookies (e.g. -code-verifier) untouched.
+      const family = getSupabaseAuthTokenFamily(key);
+      if (!family || key !== family) continue;
 
-      const decoded = decodeURIComponent(rawValue || "");
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(rawValue || "");
+      } catch {
+        // Leave non-URI-encoded / SDK-managed values for Supabase to decode.
+        continue;
+      }
+
+      // @supabase/ssr encodes session cookies with a "base64-" prefix rather
+      // than plain JSON. Leave SDK-encoded values for Supabase to decode.
+      if (!decoded || decoded.startsWith("base64-")) continue;
+
       try {
         const parsed = JSON.parse(decoded);
         if (typeof parsed === "string") {
           try {
             const reparsed = JSON.parse(parsed);
             if (reparsed && typeof reparsed === "object") {
-              document.cookie = `${key}=${encodeURIComponent(JSON.stringify(reparsed))}; Path=/; SameSite=Lax`;
+              const domainPart = sharedDomain ? `; domain=${sharedDomain}` : "";
+              const securePart = isHttps ? "; Secure" : "";
+              document.cookie = `${key}=${encodeURIComponent(JSON.stringify(reparsed))}; Path=/; SameSite=Lax${domainPart}${securePart}`;
             }
           } catch {
-            /* inner JSON invalid — leave it */
+            /* inner JSON invalid — leave it for Supabase */
           }
         } else if (!parsed || typeof parsed !== "object") {
-          expireCookie(key);
+          if (!sharedDomain || isSubdomain) {
+            expireCookie(key, undefined, isHttps);
+          }
+          if (sharedDomain) {
+            expireCookie(key, sharedDomain, isHttps);
+          }
         }
       } catch {
-        expireCookie(key);
-        if (window.location.hostname.endsWith(".rankedceo.com")) {
-          expireCookie(key, ".rankedceo.com");
-        }
+        // Non-JSON values may be SDK-encoded; leave them for Supabase to decode
+        // rather than deleting the session cookie.
       }
     }
   } catch {
@@ -115,15 +155,46 @@ function runStorageNormalization() {
   }
 }
 
-function expireCookie(name: string, domain?: string) {
+function expireCookie(name: string, domain?: string, isHttps = false) {
   const domainPart = domain ? `; domain=${domain}` : "";
-  document.cookie = `${name}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; SameSite=Lax${domainPart}`;
+  const securePart = isHttps ? "; Secure" : "";
+  document.cookie = `${name}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; SameSite=Lax${domainPart}${securePart}`;
+}
+
+function attachHostOnlyCookieMigration(client: SupabaseClient): void {
+  if (typeof window === "undefined") return;
+  if (!isSharedCookieSubdomain(window.location.hostname)) return;
+
+  // Clean up any pre-existing duplicate or mixed host-only family before the
+  // client reads its first session.
+  migrateHostOnlyAuthCookieFamilies({ force: false });
+
+  // Whenever the client writes shared .rankedceo.com cookies (login, token
+  // refresh, user update) or signs out later in the same tab, expire the
+  // complete legacy host-only token family (base + all .0..N chunks) so
+  // trailing chunks like .2 cannot corrupt refreshed sessions and logout
+  // leaves no host-only cookies behind.
+  if (typeof client.auth?.onAuthStateChange === "function") {
+    client.auth.onAuthStateChange((event: AuthChangeEvent) => {
+      if (
+        event === "SIGNED_IN" ||
+        event === "TOKEN_REFRESHED" ||
+        event === "SIGNED_OUT" ||
+        event === "USER_UPDATED"
+      ) {
+        migrateHostOnlyAuthCookieFamilies({ force: true });
+      } else if (event === "INITIAL_SESSION") {
+        migrateHostOnlyAuthCookieFamilies({ force: false });
+      }
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Supabase browser client
 // createClient() is intentionally lightweight — normalization runs separately
-// at app boot (see below) and is guarded to run at most once per tab session.
+// at app boot (see below) while host-only cookie-family migration also reacts
+// to every auth state transition (login, refresh, sign-out).
 // ---------------------------------------------------------------------------
 
 // Typed alias so callers and hooks have a stable, explicit return type
@@ -132,11 +203,23 @@ type BrowserSupabaseClient = SupabaseClient;
 let _client: BrowserSupabaseClient | null = null;
 
 export function createClient(): BrowserSupabaseClient {
-  if (!_client) {
-    _client = createBrowserClient(
+  if (typeof window === "undefined") {
+    return createBrowserClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     );
+  }
+  if (!_client) {
+    const cookieOptions = getBrowserCookieOptions(
+      window.location.hostname,
+      window.location.protocol,
+    );
+    _client = createBrowserClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      cookieOptions ? { cookieOptions } : undefined,
+    );
+    attachHostOnlyCookieMigration(_client);
   }
   return _client;
 }

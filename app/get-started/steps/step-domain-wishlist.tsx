@@ -6,6 +6,7 @@
 
 import React, { useState } from "react";
 import type { DomainWishlistItem } from "@/lib/waas/types";
+import { domainPlaceholderFromBusinessName } from "../trade-placeholders";
 
 const EXTENSIONS: DomainWishlistItem["extension"][] = [
   ".com",
@@ -24,6 +25,8 @@ const EXTENSIONS: DomainWishlistItem["extension"][] = [
 interface Props {
   domains: DomainWishlistItem[];
   setDomains: (d: DomainWishlistItem[]) => void;
+  businessName?: string;
+  primaryTrade?: string | null;
   onNext: () => void;
   onBack: () => void;
   isLoading: boolean;
@@ -32,10 +35,16 @@ interface Props {
 export function StepDomainWishlist({
   domains,
   setDomains,
+  businessName,
+  primaryTrade,
   onNext,
   onBack,
   isLoading,
 }: Props) {
+  const domainPlaceholder = domainPlaceholderFromBusinessName(
+    businessName,
+    primaryTrade,
+  );
   const [domainInput, setDomainInput] = useState("");
   const [selectedExt, setSelectedExt] =
     useState<DomainWishlistItem["extension"]>(".com");
@@ -106,7 +115,7 @@ export function StepDomainWishlist({
       <div className="mb-8">
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/20 mb-4">
           <span className="text-blue-400 text-xs font-semibold uppercase tracking-wider">
-            Step 2 of 4
+            Step 2 of 5 · Domains
           </span>
         </div>
         <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight">
@@ -135,7 +144,7 @@ export function StepDomainWishlist({
               value={domainInput}
               onChange={(e) => setDomainInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="acmeplumbing"
+              placeholder={domainPlaceholder}
               maxLength={50}
               className="flex-1 h-full px-4 bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/25 text-sm sm:text-base outline-none"
             />
@@ -289,7 +298,7 @@ export function StepDomainWishlist({
             </>
           ) : (
             <>
-              Continue to Brand Identity <span className="ml-1">→</span>
+              Continue to Brand <span className="ml-1">→</span>
             </>
           )}
         </button>

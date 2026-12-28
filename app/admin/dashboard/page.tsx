@@ -21,6 +21,7 @@ import type {
   ArchivedTenantListItem,
 } from "@/lib/waas/actions/admin";
 import { TenantList } from "./tenant-list";
+import { LocalTime } from "./local-time";
 import { RevenueWidget } from "@/components/waas/admin/RevenueWidget";
 
 // ---------------------------------------------------------------------------
@@ -260,7 +261,7 @@ export default async function AdminDashboardPage({
                     </p>
                     <p className="text-[11px] text-white/40">
                       {tenant.submitted_by_email ?? "No email"} • Archived{" "}
-                      {new Date(tenant.deleted_at).toLocaleString()}
+                      <LocalTime iso={tenant.deleted_at} mode="datetime" />
                     </p>
                   </div>
                   <form
@@ -470,11 +471,7 @@ function TenantTable({
                   )}
                 </td>
                 <td className="px-5 py-4 text-white/40 text-xs">
-                  {new Date(t.created_at).toLocaleDateString("en-US", {
-                    month: "short",
-                    day: "numeric",
-                    year: "numeric",
-                  })}
+                  <LocalTime iso={t.created_at} mode="date" />
                 </td>
                 <td className="px-5 py-4">
                   <div className="flex items-center gap-3">

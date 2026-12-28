@@ -210,10 +210,13 @@ export async function runAuditJob(
       const fullPdfUrl = `${baseUrl}/api/audit/${auditId}/pdf${tokenQuery}`;
 
       const summary = engineResult.reportData.summary;
-      const score = summary ? getDisplayScore(summary).score : 0;
+      const display = summary ? getDisplayScore(summary) : null;
+      const score = display?.score ?? 0;
       const grade =
+        display?.grade ??
         ((engineResult.reportData as Record<string, unknown>)
-          .grade as string) ?? "F";
+          .grade as string) ??
+        "F";
       const opps = (engineResult.reportData.opportunities ?? [])
         .slice(0, 3)
         .map(

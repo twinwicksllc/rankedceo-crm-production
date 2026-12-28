@@ -19,6 +19,7 @@ import {
   generateSeoKeywords,
   updateTenantAnalytics,
 } from "@/lib/waas/actions/admin";
+import { LocalTime } from "../local-time";
 
 interface SiteSettingsFormProps {
   tenantId: string;
@@ -250,20 +251,6 @@ export function SiteSettingsForm({
     return null;
   };
 
-  const formatDate = (iso: string | null) => {
-    if (!iso) return null;
-    try {
-      return new Intl.DateTimeFormat("en-US", {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      }).format(new Date(iso));
-    } catch {
-      return null;
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* ── Hero Background Image ─────────────────────────────────────── */}
@@ -462,7 +449,12 @@ export function SiteSettingsForm({
             {/* Last-generated timestamp */}
             {lastGeneratedAt && (
               <span className="text-[10px] text-white/30">
-                Generated {formatDate(lastGeneratedAt)}
+                Generated{" "}
+                <LocalTime
+                  iso={lastGeneratedAt}
+                  mode="short-datetime"
+                  fallback=""
+                />
               </span>
             )}
           </div>

@@ -497,7 +497,7 @@ export function StepBrandIdentity({
       <div className="mb-8">
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/20 mb-4">
           <span className="text-blue-400 text-xs font-semibold uppercase tracking-wider">
-            Step 3 of 4
+            Step 3 of 5 · Brand
           </span>
         </div>
         <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight">
@@ -937,7 +937,7 @@ export function StepBrandIdentity({
             </>
           ) : (
             <>
-              Continue to Integrations <span className="ml-1">→</span>
+              Continue to Template <span className="ml-1">→</span>
             </>
           )}
         </button>

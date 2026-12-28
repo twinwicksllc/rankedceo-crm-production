@@ -11,6 +11,7 @@ import {
   extractAuditPreFillForStep1,
   type AuditPreFillData,
 } from "@/lib/waas/actions/onboarding/audit";
+import { getTradePlaceholders } from "../trade-placeholders";
 
 const TRADES = [
   "Plumbing",
@@ -36,14 +37,18 @@ interface Props {
   onSubmit: (data: Step1FormData) => void;
   isLoading: boolean;
   auditId?: string | null;
+  onAuditIdentityLoaded?: (identity: {
+    auditedName?: string | null;
+    targetUrl?: string | null;
+    location?: string | null;
+  }) => void;
+  onDetachAudit?: () => void;
 }
 
 interface PreFilledFields {
   business_name: boolean;
   city: boolean;
   state: boolean;
-  tagline: boolean;
-  services_offered: boolean;
   email: boolean;
 }
 
@@ -52,6 +57,8 @@ export function StepBusinessIdentity({
   onSubmit,
   isLoading,
   auditId,
+  onAuditIdentityLoaded,
+  onDetachAudit,
 }: Props) {
   const {
     register,
@@ -61,14 +68,15 @@ export function StepBusinessIdentity({
     setValue,
   } = form;
   const selectedTrade = watch("primary_trade");
+  const placeholders = getTradePlaceholders(selectedTrade);
   const [showOptionalDetails, setShowOptionalDetails] = useState(false);
-  const [, setAuditPreFill] = useState<AuditPreFillData | null>(null);
+  const [auditPreFill, setAuditPreFill] = useState<AuditPreFillData | null>(
+    null,
+  );
   const [preFilledFields, setPreFilledFields] = useState<PreFilledFields>({
     business_name: false,
     city: false,
     state: false,
-    tagline: false,
-    services_offered: false,
     email: false,
   });
 
@@ -76,18 +84,29 @@ export function StepBusinessIdentity({
   useEffect(() => {
     if (!auditId) return;
 
+    let cancelled = false;
+
     const fetchPreFill = async () => {
       try {
         const preFill = await extractAuditPreFillForStep1(auditId);
+        if (cancelled) return;
         setAuditPreFill(preFill);
+        const preFillLocation =
+          preFill.city_guess && preFill.state_guess
+            ? `${preFill.city_guess}, ${preFill.state_guess}`
+            : (preFill.city_guess ?? preFill.state_guess ?? null);
+        onAuditIdentityLoaded?.({
+          auditedName: preFill.business_name_guess ?? null,
+          targetUrl: preFill.audited_target_url ?? null,
+          location: preFillLocation,
+        });
 
-        // Apply pre-fill values using setValue, marking which fields were pre-filled
+        // Apply only exact identity/location fields from the business's own
+        // audit; never carry over fabricated taglines or audit keyword lists.
         const filled: PreFilledFields = {
           business_name: false,
           city: false,
           state: false,
-          tagline: false,
-          services_offered: false,
           email: false,
         };
 
@@ -115,32 +134,32 @@ export function StepBusinessIdentity({
           filled.state = true;
         }
 
-        if (preFill.suggested_tagline) {
-          setValue("tagline", preFill.suggested_tagline, {
-            shouldValidate: true,
-          });
-          filled.tagline = true;
-        }
-
-        if (preFill.services_list && preFill.services_list.length > 0) {
-          const servicesList = preFill.services_list.join(", ");
-          setValue("services_offered", servicesList, { shouldValidate: true });
-          filled.services_offered = true;
-        }
-
         setPreFilledFields(filled);
-
-        // If we filled some optional fields, expand the optional section so user sees them
-        if (filled.tagline || filled.services_offered) {
-          setShowOptionalDetails(true);
-        }
       } catch (err) {
         console.error("Error loading audit pre-fill:", err);
       }
     };
 
     fetchPreFill();
-  }, [auditId, setValue]);
+    return () => {
+      cancelled = true;
+    };
+  }, [auditId, onAuditIdentityLoaded, setValue]);
+
+  const handleClearAuditPreFill = () => {
+    if (preFilledFields.business_name) setValue("legal_name", "");
+    if (preFilledFields.email) setValue("email", "");
+    if (preFilledFields.city) setValue("city", "");
+    if (preFilledFields.state) setValue("state", "");
+    setPreFilledFields({
+      business_name: false,
+      city: false,
+      state: false,
+      email: false,
+    });
+    setAuditPreFill(null);
+    onDetachAudit?.();
+  };
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate>
@@ -148,7 +167,7 @@ export function StepBusinessIdentity({
       <div className="mb-8">
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/20 mb-4">
           <span className="text-blue-400 text-xs font-semibold uppercase tracking-wider">
-            Step 1 of 4
+            Step 1 of 5 · Business
           </span>
         </div>
         <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight">
@@ -158,7 +177,7 @@ export function StepBusinessIdentity({
           This forms the foundation of your RankedCEO website.
         </p>
         {auditId && (
-          <div className="mt-3 flex items-center gap-2 text-emerald-600 dark:text-emerald-400 text-xs">
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-emerald-600 dark:text-emerald-400 text-xs">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
               <circle cx="7" cy="7" r="6" stroke="#34D399" strokeWidth="1.5" />
               <path
@@ -169,7 +188,22 @@ export function StepBusinessIdentity({
                 strokeLinejoin="round"
               />
             </svg>
-            Linked to your SEO audit report — some fields pre-filled below
+            <span>
+              Linked to your SEO audit report
+              {auditPreFill?.business_name_guess
+                ? ` for ${auditPreFill.business_name_guess}`
+                : ""}{" "}
+              — review or edit below.
+            </span>
+            {onDetachAudit && (
+              <button
+                type="button"
+                onClick={handleClearAuditPreFill}
+                className="underline text-slate-500 dark:text-white/60 hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                Onboarding a different business? Clear pre-fill
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -195,7 +229,7 @@ export function StepBusinessIdentity({
             {...register("legal_name")}
             id="bi-legal-name"
             type="text"
-            placeholder="e.g. Acme Plumbing LLC"
+            placeholder={placeholders.businessName}
             className={inputClass(!!errors.legal_name)}
           />
           {errors.legal_name && (
@@ -411,19 +445,12 @@ export function StepBusinessIdentity({
             <div className="mt-5 space-y-5 p-4 rounded-lg bg-slate-50 dark:bg-white/5">
               <div className="grid sm:grid-cols-2 gap-4">
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <label
-                      htmlFor="bi-tagline"
-                      className="block text-sm font-medium text-slate-700 dark:text-white/70"
-                    >
-                      Tagline
-                    </label>
-                    {preFilledFields.tagline && (
-                      <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400">
-                        From audit
-                      </span>
-                    )}
-                  </div>
+                  <label
+                    htmlFor="bi-tagline"
+                    className="block text-sm font-medium text-slate-700 dark:text-white/70 mb-2"
+                  >
+                    Tagline
+                  </label>
                   <input
                     {...register("tagline")}
                     id="bi-tagline"
@@ -500,24 +527,17 @@ export function StepBusinessIdentity({
               </div>
 
               <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <label
-                    htmlFor="bi-services-offered"
-                    className="block text-sm font-medium text-slate-700 dark:text-white/70"
-                  >
-                    Services / Products
-                  </label>
-                  {preFilledFields.services_offered && (
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400">
-                      From audit
-                    </span>
-                  )}
-                </div>
+                <label
+                  htmlFor="bi-services-offered"
+                  className="block text-sm font-medium text-slate-700 dark:text-white/70 mb-2"
+                >
+                  Services / Products
+                </label>
                 <textarea
                   {...register("services_offered")}
                   id="bi-services-offered"
                   rows={3}
-                  placeholder="List your top services (comma separated), e.g. Drain cleaning, water heater repair, sewer line replacement"
+                  placeholder={placeholders.servicesOffered}
                   className={inputClass(!!errors.services_offered)}
                 />
                 {errors.services_offered && (
@@ -538,7 +558,7 @@ export function StepBusinessIdentity({
                   {...register("target_audience")}
                   id="bi-target-audience"
                   type="text"
-                  placeholder="e.g. Homeowners in Chicago metro"
+                  placeholder={placeholders.targetAudience}
                   className={inputClass(!!errors.target_audience)}
                 />
                 {errors.target_audience && (
@@ -585,7 +605,7 @@ export function StepBusinessIdentity({
             </>
           ) : (
             <>
-              Continue to Domain Selection
+              Continue to Domains
               <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
                 <path
                   d="M3.75 9h10.5M9.75 4.5L14.25 9l-4.5 4.5"

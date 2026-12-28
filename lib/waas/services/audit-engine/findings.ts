@@ -143,6 +143,129 @@ export interface OpportunityInputs {
     severity: string;
     impact: string;
   }>;
+  /**
+   * Explicit homepage meta-description presence evidence from the on-page crawl.
+   * When true, contradictory missing-meta-description findings from Lighthouse
+   * or stale sources are suppressed.
+   */
+  homepageHasMetaDescription?: boolean | null;
+}
+
+/**
+ * Return true if a finding/diagnostic/opportunity claims the page is missing
+ * a meta description (either from the on-page crawl or Lighthouse).
+ */
+export function isMissingMetaDescriptionFinding(
+  type: string | undefined,
+  description?: string | undefined,
+): boolean {
+  const normalizedType = (type ?? "").toLowerCase().replace(/[_\s-]+/g, "-");
+  if (normalizedType === "on-page-missing-meta-description") return true;
+  if (normalizedType === "meta-description") {
+    const desc = (description ?? "").toLowerCase();
+    return (
+      desc.includes("no meta description") ||
+      desc.includes("missing meta description") ||
+      desc.includes("does not have a meta description") ||
+      desc.length === 0
+    );
+  }
+  const desc = (description ?? "").toLowerCase();
+  return (
+    desc.includes("no meta description found") ||
+    desc.includes("missing meta description") ||
+    desc.includes("does not have a meta description")
+  );
+}
+
+/**
+ * Determine homepage meta-description presence from an on-page crawl result.
+ * Returns true if confirmed present, false if confirmed missing, or null if
+ * the homepage was not crawled.
+ */
+export function detectHomepageMetaDescriptionPresence(
+  onPage: {
+    pagesCrawled?: number;
+    findings?: ReadonlyArray<{ id?: string }>;
+    pages?: ReadonlyArray<{
+      meta_description?: string | null;
+      metaDescription?: string | null;
+    }>;
+  } | null | undefined,
+): boolean | null {
+  if (!onPage) return null;
+
+  // Prefer explicit page-level crawl data (`AuditOnPage.pages[].meta_description`)
+  // when available.
+  if (Array.isArray(onPage.pages) && onPage.pages.length > 0) {
+    const home = onPage.pages[0];
+    const meta = home?.meta_description ?? home?.metaDescription;
+    if (typeof meta === "string") {
+      return meta.trim().length > 0;
+    }
+    if (meta === null) {
+      return false;
+    }
+  }
+
+  const findings = Array.isArray(onPage.findings) ? onPage.findings : [];
+  if (findings.some((f) => f.id === "on_page_meta_description_length")) {
+    return true;
+  }
+  if (findings.some((f) => f.id === "on_page_missing_meta_description")) {
+    return false;
+  }
+  if (typeof onPage.pagesCrawled === "number" && onPage.pagesCrawled > 0) {
+    return true;
+  }
+  return null;
+}
+
+/**
+ * Determine from a stored audit report whether the real on-page crawl
+ * confirmed a homepage meta description exists. Reads the fields the engine
+ * actually persists (`provider_meta.on_page_homepage_has_meta_description`,
+ * `on_page.pages[].meta_description`, and `on_page_meta_description_length`).
+ */
+export function hasPersistedHomepageMetaDescription(
+  report: {
+    provider_meta?: Record<string, unknown> | null;
+    on_page?: {
+      pages?: ReadonlyArray<{
+        meta_description?: string | null;
+        metaDescription?: string | null;
+      }> | null;
+    } | null;
+    opportunities?: ReadonlyArray<{ type?: string }> | null;
+    technical_issues?: ReadonlyArray<{ type?: string }> | null;
+  } | null | undefined,
+): boolean {
+  if (!report) return false;
+
+  const metaFlag = report.provider_meta?.on_page_homepage_has_meta_description;
+  if (typeof metaFlag === "boolean") {
+    return metaFlag;
+  }
+
+  const pages = report.on_page?.pages;
+  if (Array.isArray(pages) && pages.length > 0) {
+    const home = pages[0];
+    const meta = home?.meta_description ?? home?.metaDescription;
+    if (typeof meta === "string" && meta.trim().length > 0) {
+      return true;
+    }
+  }
+
+  const hasLengthFinding = (
+    items: ReadonlyArray<{ type?: string }> | null | undefined,
+  ): boolean =>
+    Array.isArray(items) &&
+    items.some((item) => item.type === "on_page_meta_description_length");
+
+  return (
+    hasLengthFinding(report.opportunities) ||
+    hasLengthFinding(report.technical_issues)
+  );
 }
 
 /**
@@ -153,6 +276,21 @@ export interface OpportunityInputs {
 export function buildOpportunities(
   input: OpportunityInputs,
 ): Array<AuditOpportunity & { effort: AuditOpportunityEffort }> {
+  // Reconcile contradictory meta-description findings: if the real crawl found
+  // a meta description (explicitly or via length finding), drop any stale or
+  // Lighthouse "missing meta description" finding so web report and PDF agree.
+  const hasPresentMetaDescription =
+    input.homepageHasMetaDescription === true ||
+    input.onPage.some((f) => f.id === "on_page_meta_description_length");
+  const reconciledOnPage = hasPresentMetaDescription
+    ? input.onPage.filter((f) => f.id !== "on_page_missing_meta_description")
+    : input.onPage;
+  const reconciledSpeed = hasPresentMetaDescription
+    ? input.speed.filter(
+        (o) => !isMissingMetaDescriptionFinding(o.id, o.title),
+      )
+    : input.speed;
+
   const pool: AuditOpportunity[] = [
     ...input.missingKeywords
       .slice(0, MAX_MISSING_KEYWORD_OPPORTUNITIES)
@@ -161,7 +299,7 @@ export function buildOpportunities(
       description: g.description,
       estimated_impact: normalizeImpact(g.impact),
     })),
-    ...input.speed.slice(0, MAX_SPEED_OPPORTUNITIES).map((o) => ({
+    ...reconciledSpeed.slice(0, MAX_SPEED_OPPORTUNITIES).map((o) => ({
       type: o.id,
       description: `${o.title} (saves ~${Math.round(o.savings_ms / 100) / 10}s)`,
       estimated_impact: normalizeImpact(o.impact),
@@ -171,7 +309,7 @@ export function buildOpportunities(
       description: `${f.title}. ${f.fix}`,
       estimated_impact: normalizeImpact(f.impact),
     })),
-    ...input.onPage
+    ...reconciledOnPage
       .filter((f) => f.severity !== "info")
       .slice(0, MAX_ON_PAGE_OPPORTUNITIES)
       .map((f) => ({

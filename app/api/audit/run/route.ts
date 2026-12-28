@@ -11,7 +11,6 @@ import { signAuditToken } from "@/lib/waas/audit-share-token";
 import type { WaasAuditInsert } from "@/lib/waas/supabase";
 import type { AuditSeoProvider } from "@/lib/waas/types";
 import { runAuditJob } from "@/lib/waas/services/audit-jobs";
-import { isPlacesAvailable } from "@/lib/waas/services/audit-engine/local-pack";
 import { createClient } from "@/lib/supabase/server";
 import { authorizeAuditAccess } from "@/lib/waas/audit-access-server";
 
@@ -55,28 +54,22 @@ export async function POST(req: NextRequest) {
       url.trim().startsWith("http") ? url.trim() : `https://${url.trim()}`;
 
     const normalizedTarget = normalizeUrl(String(target_url));
-    const normalizedCompetitors = ((competitor_urls ?? []) as unknown[])
+    // Competitors are always optional: typed competitors win when provided,
+    // local-pack discovery fills remaining slots when available, and the engine
+    // gracefully skips competitor comparison if none are found.
+    const normalizedCompetitors = (
+      Array.isArray(competitor_urls) ? competitor_urls : []
+    )
+      .map((u) => (typeof u === "string" ? u.trim() : ""))
       .filter(Boolean)
       .slice(0, 3)
-      .map((u) => normalizeUrl(String(u)));
+      .map((u) => normalizeUrl(u));
 
     try {
       new URL(normalizedTarget);
     } catch {
       return NextResponse.json(
         { error: "target_url must be a valid URL" },
-        { status: 400 },
-      );
-    }
-
-    // With the local-pack lookup available (A7) the engine finds competitors
-    // itself, so a competitor is only required when it is not.
-    if (
-      normalizedCompetitors.length === 0 &&
-      !isPlacesAvailable(process.env.WAAS_SEO_PROVIDER ?? "serper")
-    ) {
-      return NextResponse.json(
-        { error: "At least one competitor_url is required" },
         { status: 400 },
       );
     }

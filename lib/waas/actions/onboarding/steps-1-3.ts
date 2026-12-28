@@ -100,8 +100,11 @@ export async function saveOnboardingStep1(
 
     const locationLabel = `${data.city}, ${data.state}`;
 
-    // Extract audit data to pre-fill builder fields
-    const { audit_enhancements } = await extractAuditDataForPreFill(auditId);
+    // Validate audit identity server-side against the submitted legal name before
+    // merging audit enhancements or persisting source_audit_id; detach mismatched audits.
+    const { audit_enhancements, audit_matched } =
+      await extractAuditDataForPreFill(auditId, data.legal_name);
+    const effectiveAuditId = auditId && audit_matched ? auditId : null;
 
     const baseBrandConfig = {
       business_name: data.legal_name,
@@ -130,10 +133,11 @@ export async function saveOnboardingStep1(
       },
     };
 
-    // Merge audit enhancements if available
-    const brand_config = audit_enhancements
-      ? { ...baseBrandConfig, ...audit_enhancements }
-      : baseBrandConfig;
+    // Merge audit enhancements only when the audit matches this business
+    const brand_config =
+      effectiveAuditId && audit_enhancements
+        ? { ...baseBrandConfig, ...audit_enhancements }
+        : baseBrandConfig;
 
     const payload = {
       legal_name: data.legal_name,
@@ -141,7 +145,7 @@ export async function saveOnboardingStep1(
       primary_trade: data.primary_trade,
       target_industry: data.primary_trade,
       target_location: locationLabel,
-      source_audit_id: auditId ?? null,
+      source_audit_id: effectiveAuditId,
       submitted_by_email: email ?? null,
       status: "onboarding",
       onboarding_step: 2,

@@ -35,6 +35,7 @@ import type { DomainWishlistItem, WaasPackageTier } from "@/lib/waas/types";
 import { getRecommendedTemplateSlugs } from "@/lib/waas/templates/registry";
 import { getAuditFunnelProperties } from "@/lib/analytics/audit-funnel";
 import { trackEvent } from "@/lib/analytics/track-event";
+import { isSameBusinessAsAudit } from "@/lib/waas/actions/onboarding/audit-prefill-helpers";
 
 // ---------------------------------------------------------------------------
 // Zod Schemas
@@ -190,6 +191,16 @@ export function OnboardingFlow({
   initialTier = "standard",
 }: OnboardingFlowProps) {
   const [currentStep, setCurrentStep] = useState(1);
+  // Active audit link for this session; cleared if the user detaches it or
+  // onboards a different business than the one audited.
+  const [activeAuditId, setActiveAuditId] = useState<string | null>(
+    auditId ?? null,
+  );
+  const [auditedIdentity, setAuditedIdentity] = useState<{
+    auditedName?: string | null;
+    targetUrl?: string | null;
+    location?: string | null;
+  } | null>(null);
   const [tenantId, setTenantId] = useState<string | null>(null);
   // Issued by step 1 with the new tenant; the server requires it from step 4 on.
   const [onboardingProof, setOnboardingProof] = useState<string | null>(null);
@@ -331,8 +342,20 @@ export function OnboardingFlow({
         ? (data.primary_trade_other ?? "").trim()
         : data.primary_trade;
 
-    // Capture trade for Step 4 template recommendations
+    // Capture trade for Step 4 template recommendations and Step 5 placeholders
     setPrimaryTrade(resolvedPrimaryTrade || null);
+
+    // Prevent cross-contamination: only attach the audit to the new tenant if
+    // the user did not detach it AND the business being onboarded matches the
+    // audited business.
+    const auditMatchesBusiness =
+      activeAuditId != null &&
+      (!auditedIdentity ||
+        isSameBusinessAsAudit(data.legal_name, auditedIdentity));
+    const effectiveAuditId = auditMatchesBusiness ? activeAuditId : null;
+    if (!auditMatchesBusiness && activeAuditId) {
+      setActiveAuditId(null);
+    }
 
     const result = await saveOnboardingStep1(
       tenantId,
@@ -350,7 +373,7 @@ export function OnboardingFlow({
         business_hours: data.business_hours,
         target_audience: data.target_audience,
       },
-      auditId,
+      effectiveAuditId,
       data.email,
       onboardingProof,
       { website: honeypot, shownAt },
@@ -610,7 +633,7 @@ export function OnboardingFlow({
           {currentStep}
         </div>
         <span className="text-slate-600 dark:text-white/60 text-sm font-medium">
-          Step {currentStep}: {stepLabels[currentStep - 1]}
+          Step {currentStep} of {TOTAL_STEPS}: {stepLabels[currentStep - 1]}
         </span>
       </div>
 
@@ -748,13 +771,20 @@ export function OnboardingFlow({
                   form={step1Form}
                   onSubmit={handleStep1Submit}
                   isLoading={isLoading}
-                  auditId={auditId}
+                  auditId={activeAuditId}
+                  onAuditIdentityLoaded={setAuditedIdentity}
+                  onDetachAudit={() => {
+                    setActiveAuditId(null);
+                    setAuditedIdentity(null);
+                  }}
                 />
               )}
               {currentStep === 2 && (
                 <StepDomainWishlist
                   domains={domains}
                   setDomains={setDomains}
+                  businessName={businessName}
+                  primaryTrade={primaryTrade}
                   onNext={handleStep2Next}
                   onBack={goBack}
                   isLoading={isLoading}
@@ -790,6 +820,7 @@ export function OnboardingFlow({
               {currentStep === 5 && (
                 <StepIntegrations
                   form={step4Form}
+                  primaryTrade={primaryTrade}
                   onSubmit={handleStep5Submit}
                   onBack={goBack}
                   isLoading={isLoading}

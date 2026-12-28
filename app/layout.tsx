@@ -14,10 +14,9 @@ const poppins = Poppins({
 });
 
 export const metadata: Metadata = {
-  title: "Smile Pro by Ranked CEO - #1 Dentist CRM Solution",
+  title: "RankedCEO — Website Builder & Growth Platform",
   description:
-    "Transform your dental practice with Smile Pro. The all-in-one CRM solution designed specifically for dentists. Manage patients, appointments, and grow your practice.",
-  generator: "v0.app",
+    "Build, preview, and launch a high-converting website for your local service business with RankedCEO.",
   icons: {
     icon: [
       {

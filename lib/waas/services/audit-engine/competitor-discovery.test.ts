@@ -106,4 +106,48 @@ describe("mergeCompetitors", () => {
   it("returns an empty list when nothing typed and nothing discovered", () => {
     assert.deepEqual(mergeCompetitors([], []), { urls: [], discoveredUrls: [] });
   });
+
+  it("ignores blank or whitespace-only competitor inputs so discovery fills all slots", () => {
+    const places = [
+      place(1, "https://local1.com"),
+      place(2, "https://local2.com"),
+      place(3, "https://local3.com"),
+    ];
+    const discovered = discoverCompetitors({
+      places,
+      targetUrl: "https://client.com",
+      typedCompetitorUrls: ["", "   "],
+    });
+    const merged = mergeCompetitors(["", "   "], discovered);
+    assert.deepEqual(merged.urls, [
+      "https://local1.com",
+      "https://local2.com",
+      "https://local3.com",
+    ]);
+    assert.deepEqual(merged.discoveredUrls, merged.urls);
+  });
+
+  it("keeps a provided competitor first and discovers remaining local competitors without duplicates", () => {
+    const places = [
+      place(1, "https://www.rival1.com/contact"),
+      place(2, "https://local2.com"),
+      place(3, "https://local3.com"),
+    ];
+    const typed = ["https://rival1.com"];
+    const discovered = discoverCompetitors({
+      places,
+      targetUrl: "https://client.com",
+      typedCompetitorUrls: typed,
+    });
+    const merged = mergeCompetitors(typed, discovered);
+    assert.deepEqual(merged.urls, [
+      "https://rival1.com",
+      "https://local2.com",
+      "https://local3.com",
+    ]);
+    assert.deepEqual(merged.discoveredUrls, [
+      "https://local2.com",
+      "https://local3.com",
+    ]);
+  });
 });

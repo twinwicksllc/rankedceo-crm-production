@@ -515,11 +515,10 @@ export function PendingReviewCard({ businessName }: { businessName: string }) {
         </span>
       </div>
       <h1 className="mt-2 text-2xl font-bold text-slate-900">
-        We&apos;re building {businessName || "your website"}
+        {`We're building ${businessName || "your website"}`}
       </h1>
       <p className="mt-2 text-sm text-slate-500">
-        Your answers are in. {STARTER_BUILD_LABEL} This page is your link
-        back: bookmark it and check in any time.
+        {`Your answers are in. ${STARTER_BUILD_LABEL} This page is your link back: bookmark it and check in any time.`}
       </p>
       <ol className="mt-5 space-y-3">
         {steps.map((s, i) => (

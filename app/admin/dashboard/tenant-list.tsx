@@ -33,6 +33,7 @@ import {
   ReadinessChips,
   ReadinessScore,
 } from "@/components/waas/admin/ReadinessChips";
+import { LocalTime, formatLocalDate } from "./local-time";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -106,12 +107,7 @@ function getBusinessName(t: AdminTenantListItem): string {
 }
 
 function formatDate(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  return new Date(iso).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  return formatLocalDate(iso);
 }
 
 // ---------------------------------------------------------------------------
@@ -466,7 +462,7 @@ export function TenantList({ initialTenants }: TenantListProps) {
                       <ReadinessChips tenant={tenant} />
                     </td>
                     <td className="px-4 py-3 hidden lg:table-cell text-white/40 text-xs">
-                      {formatDate(tenant.created_at)}
+                      <LocalTime iso={tenant.created_at} mode="date" />
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-2">
@@ -474,7 +470,7 @@ export function TenantList({ initialTenants }: TenantListProps) {
                           <ReadinessScore tenant={tenant} />
                         </span>
                         <Link
-                          href={`/admin/tenants/${tenant.id}`}
+                          href={`/admin/dashboard/${tenant.id}`}
                           className="text-xs text-white/40 hover:text-white transition-colors"
                         >
                           View →

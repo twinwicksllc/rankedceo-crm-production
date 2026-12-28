@@ -129,7 +129,7 @@ export function StepTemplateSelection({
       <div className="mb-8">
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-violet-500/10 border border-violet-500/20 mb-4">
           <span className="text-violet-400 text-xs font-semibold uppercase tracking-wider">
-            Step {stepNumber} of 5 · Website Template
+            Step {stepNumber} of 5 · Template
           </span>
         </div>
         <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight">
@@ -346,8 +346,8 @@ export function StepTemplateSelection({
           ) : (
             <>
               {selectedSlug
-                ? "Continue with this template"
-                : "Use top recommendation & continue"}
+                ? "Continue to Integrations"
+                : "Use top recommendation & continue to Integrations"}
               <svg
                 className="w-5 h-5"
                 fill="none"

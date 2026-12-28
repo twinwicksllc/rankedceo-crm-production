@@ -11,6 +11,7 @@ import { ThemeProvider } from "@/components/waas/ThemeProvider";
 import { SiteHeader } from "@/components/waas/SiteHeader";
 import { SiteFooter } from "@/components/waas/SiteFooter";
 import { getTemplate, resolveSections } from "@/lib/waas/templates/registry";
+import { parsePreviewVariantParam } from "@/lib/waas/templates/preview-url";
 import { resolveEffectiveSelectedTemplateSlug } from "@/lib/waas/templates/site-template-db";
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
 import type {
@@ -25,7 +26,10 @@ export const revalidate = 0;
 
 interface PreviewProps {
   params: Promise<{ reviewToken: string }>;
-  searchParams?: Promise<{ source?: string }>;
+  searchParams?: Promise<{
+    source?: string | string[];
+    variant?: string | string[];
+  }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -39,6 +43,7 @@ async function loadPreviewData(session: {
   selectedVariantIndex: number | null;
   selectedTemplateSlug: string | null;
   source?: "active" | "variant";
+  requestedVariantIndex?: number | null;
 }): Promise<{
   tenant: ResolvedTenant;
   sections: SectionConfig[];
@@ -114,8 +119,54 @@ async function loadPreviewData(session: {
 
   // Admin preview passes `?source=active` so it reads the effective active
   // configuration (`tenant_site_config.active_sections_json`, matching the live
-  // renderer in `lib/waas/site-data.ts`). Client editor preview defaults to the
-  // selected variant's `sections_json` so in-progress variant edits render live.
+  // renderer in `lib/waas/site-data.ts`). Admin AI Variants panel passes
+  // `?variant=<index>` to preview a specific generated variant. Client editor
+  // preview defaults to the selected variant's `sections_json` so in-progress
+  // variant edits render live.
+  if (session.requestedVariantIndex != null && session.source !== "active") {
+    const { data: requestedVariantRow, error: requestedVariantError } =
+      await supabase
+        .from("tenant_site_variants")
+        .select("sections_json, template_slug")
+        .eq("tenant_id", session.tenantId)
+        .eq("variant_index", session.requestedVariantIndex)
+        .maybeSingle();
+
+    if (requestedVariantError || !requestedVariantRow) {
+      return null;
+    }
+
+    const rowData = requestedVariantRow as {
+      sections_json?: unknown;
+      template_slug?: string | null;
+    };
+
+    if (
+      Array.isArray(rowData.sections_json) &&
+      rowData.sections_json.length > 0
+    ) {
+      return {
+        tenant,
+        sections: rowData.sections_json as SectionConfig[],
+        siteConfig: configRow,
+      };
+    }
+
+    // Requested variant exists but has empty sections: render that variant's
+    // template defaults directly without the active variant's overrides and
+    // without falling through to the client-selected variant.
+    const variantTemplateSlug =
+      typeof rowData.template_slug === "string" && rowData.template_slug.trim()
+        ? rowData.template_slug.trim()
+        : templateSlug;
+    const variantTemplate = getTemplate(variantTemplateSlug);
+    return {
+      tenant,
+      sections: resolveSections(variantTemplate.default_layout_json, []),
+      siteConfig: configRow,
+    };
+  }
+
   let sections: SectionConfig[] | null = null;
   const activeOverrides: SectionConfig[] = Array.isArray(
     configRow?.active_sections_json,
@@ -181,6 +232,9 @@ export default async function ClientEditorPreviewPage({
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
   const source =
     resolvedSearchParams?.source === "active" ? "active" : "variant";
+  const requestedVariantIndex = parsePreviewVariantParam(
+    resolvedSearchParams?.variant,
+  );
 
   const sessionResult = await resolveClientEditSession(reviewToken);
   if (!sessionResult.ok) notFound();
@@ -190,6 +244,7 @@ export default async function ClientEditorPreviewPage({
     selectedVariantIndex: sessionResult.session.selectedVariantIndex,
     selectedTemplateSlug: sessionResult.session.selectedTemplateSlug,
     source,
+    requestedVariantIndex,
   });
   if (!data) notFound();
 
