@@ -8,33 +8,17 @@
 
 import { useEffect, useState } from "react";
 import { useOnboardingTheme } from "@/app/get-started/theme-context";
+import {
+  calcTimeLeft,
+  formatCompactCountdown,
+  formatExpiryDurationLabel,
+  pad,
+  type TimeLeft,
+} from "./expiry-countdown-helpers";
 
 interface ExpiryCountdownProps {
   expiresAt: string; // ISO timestamp
   compact?: boolean; // inline pill vs full banner
-}
-
-interface TimeLeft {
-  hours: number;
-  minutes: number;
-  seconds: number;
-  total: number; // ms remaining
-}
-
-function calcTimeLeft(expiresAt: string): TimeLeft {
-  const diff = new Date(expiresAt).getTime() - Date.now();
-  if (diff <= 0) return { hours: 0, minutes: 0, seconds: 0, total: 0 };
-
-  return {
-    hours: Math.floor(diff / 3_600_000),
-    minutes: Math.floor((diff % 3_600_000) / 60_000),
-    seconds: Math.floor((diff % 60_000) / 1_000),
-    total: diff,
-  };
-}
-
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
 }
 
 export function ExpiryCountdown({
@@ -53,8 +37,9 @@ export function ExpiryCountdown({
   }, [expiresAt]);
 
   const expired = timeLeft.total <= 0;
-  const critical = !expired && timeLeft.hours < 24;
-  const warning = !expired && !critical && timeLeft.hours < 7 * 24;
+  const critical = !expired && timeLeft.totalHours < 24;
+  const warning = !expired && !critical && timeLeft.totalHours < 7 * 24;
+  const durationLabel = formatExpiryDurationLabel(timeLeft);
 
   const accentColor = expired
     ? "#6B7280"
@@ -84,9 +69,7 @@ export function ExpiryCountdown({
         <span style={{ fontSize: "0.8rem" }}>
           {expired ? "⏰" : critical ? "🔥" : "⏱️"}
         </span>
-        {expired
-          ? "Report Expired"
-          : `${pad(timeLeft.hours)}:${pad(timeLeft.minutes)}:${pad(timeLeft.seconds)} remaining`}
+        {formatCompactCountdown(timeLeft)}
       </div>
     );
   }
@@ -165,13 +148,24 @@ export function ExpiryCountdown({
               }}
             >
               {critical
-                ? "Save your report now before it disappears"
-                : "This free audit report is available for 30 days"}
+                ? `Save your report now — expires in ${durationLabel}`
+                : `This free audit report remains available for ${durationLabel}`}
             </div>
           </div>
 
           {/* Right: clock */}
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            {timeLeft.days > 0 && (
+              <>
+                <TimeUnit
+                  value={String(timeLeft.days)}
+                  label={timeLeft.days === 1 ? "DAY" : "DAYS"}
+                  color={accentColor}
+                  isLight={isLight}
+                />
+                <Colon color={accentColor} />
+              </>
+            )}
             <TimeUnit
               value={pad(timeLeft.hours)}
               label="HRS"
