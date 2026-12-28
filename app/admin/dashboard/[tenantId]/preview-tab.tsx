@@ -6,8 +6,8 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import type { ThemeName } from "@/lib/waas/templates/types";
-import { ALL_TEMPLATES } from "@/lib/waas/templates/registry";
+import { ACTIVE_TEMPLATES } from "@/lib/waas/templates/registry";
+import { buildAdminPreviewUrl } from "@/lib/waas/templates/preview-url";
 import {
   applyTemplate,
   generateTemplateRecommendations,
@@ -23,31 +23,26 @@ interface PreviewTabProps {
   clientSelectedAt?: string | null;
 }
 
-const THEMES: {
-  name: ThemeName;
-  label: string;
-  description: string;
-  icon: string;
-}[] = [
-  {
-    name: "modern",
-    label: "Modern",
-    icon: "✨",
-    description: "Clean & minimal",
-  },
-  {
-    name: "bold",
-    label: "Bold",
-    icon: "⚡",
-    description: "High-contrast CTAs",
-  },
-  {
-    name: "trust-first",
-    label: "Trust-First",
-    icon: "🏆",
-    description: "Reviews front & center",
-  },
-];
+const TEMPLATE_ICONS: Record<string, string> = {
+  modern: "✨",
+  bold: "⚡",
+  "trust-first": "🏆",
+  "local-pro": "📍",
+  premium: "💎",
+  emergency: "🚨",
+  showcase: "🖼️",
+  consultative: "🧭",
+  community: "🤝",
+  conversion: "🎯",
+};
+
+const THEMES = ACTIVE_TEMPLATES.map((template) => ({
+  name: template.slug,
+  label: template.name,
+  icon: TEMPLATE_ICONS[template.slug] ?? "🌐",
+  description: template.tagline,
+  enabledSections: template.default_layout_json.filter((s) => s.enabled),
+}));
 
 export function PreviewTab({
   tenantId,
@@ -70,10 +65,9 @@ export function PreviewTab({
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // Build preview URL — points to tenant subdomain or local _sites route
-  const previewUrl = slug
-    ? `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/_sites/${slug}`
-    : null;
+  // Build preview URL on the resolving app host (never NEXT_PUBLIC_SITE_URL / app.rankedceo.com).
+  // Prefers token-gated /edit/[reviewToken]/preview so pre-launch sites render instead of Coming Soon.
+  const previewUrl = buildAdminPreviewUrl({ reviewToken, slug });
 
   const handleThemeSelect = useCallback((theme: string) => {
     setActiveTheme(theme);
@@ -85,7 +79,10 @@ export function PreviewTab({
     setApplying(true);
     setError(null);
     try {
-      await applyTemplate(tenantId, activeTheme);
+      const result = await applyTemplate(tenantId, activeTheme);
+      if (result && typeof result === "object" && "success" in result && !result.success) {
+        throw new Error(result.error ?? "Failed to apply theme");
+      }
       setApplied(true);
       // Reload iframe to reflect new theme
       setIframeKey((k) => k + 1);
@@ -286,16 +283,14 @@ export function PreviewTab({
 
               {/* Section preview pills */}
               <div className="flex flex-wrap gap-1 mt-1">
-                {ALL_TEMPLATES.find((t) => t.slug === theme.name)
-                  ?.default_layout_json.filter((s) => s.enabled)
-                  .map((s) => (
-                    <span
-                      key={s.section}
-                      className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-white/50 capitalize"
-                    >
-                      {s.section}
-                    </span>
-                  ))}
+                {theme.enabledSections.map((s) => (
+                  <span
+                    key={s.section}
+                    className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-white/50 capitalize"
+                  >
+                    {s.section}
+                  </span>
+                ))}
               </div>
             </button>
           ))}
