@@ -40,6 +40,9 @@ const STEP1_PRESERVED_BRAND_KEYS = [
   "logo_url",
   "selected_template_slug",
   "selected_template_at",
+  "business_hours",
+  "operating_hours",
+  "service_area",
   "tone",
   "fonts",
   "seo",
@@ -48,6 +51,10 @@ const STEP1_PRESERVED_BRAND_KEYS = [
   "inspiration",
   "functionality",
 ] as const;
+
+function hasNonEmptyText(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
 
 export function mergeStep1BrandConfigOnUpdate(
   priorBrand: Record<string, unknown> | null | undefined,
@@ -60,10 +67,34 @@ export function mergeStep1BrandConfigOnUpdate(
   if (priorBrand[onboardingMetaKey]) {
     preserved[onboardingMetaKey] = priorBrand[onboardingMetaKey];
   }
+  const nextHasExplicitBusinessHours = hasNonEmptyText(
+    nextBrand.business_hours,
+  );
+  const nextHasExplicitOperatingHours = hasNonEmptyText(
+    nextBrand.operating_hours,
+  );
   for (const key of STEP1_PRESERVED_BRAND_KEYS) {
-    if (priorBrand[key] !== undefined) {
-      preserved[key] = priorBrand[key];
+    if (priorBrand[key] === undefined) continue;
+    // Allow an explicit non-empty Step-1 hours update to take precedence over
+    // a prior string value, while preserving structured JSON-LD operating_hours
+    // arrays and keeping prior values whenever Step 1 omits/blanks them.
+    if (key === "business_hours" && nextHasExplicitBusinessHours) {
+      continue;
     }
+    if (
+      key === "operating_hours" &&
+      !Array.isArray(priorBrand.operating_hours) &&
+      (nextHasExplicitOperatingHours || nextHasExplicitBusinessHours)
+    ) {
+      if (!nextHasExplicitOperatingHours && nextHasExplicitBusinessHours) {
+        preserved.operating_hours = (nextBrand.business_hours as string).trim();
+      }
+      continue;
+    }
+    if (key === "service_area" && hasNonEmptyText(nextBrand.service_area)) {
+      continue;
+    }
+    preserved[key] = priorBrand[key];
   }
   if (
     priorBrand.colors &&
