@@ -53,6 +53,92 @@ test("isDraftBusinessCompatibleWithAudit: matches normalized names and domains",
   );
 });
 
+test("isDraftBusinessCompatibleWithAudit: rejects bare trade words, single-token partials, and generic-only overlaps", () => {
+  const acmePlumbing = {
+    auditedName: "Acme Plumbing",
+    targetUrl: "https://acmeplumbing.com",
+  };
+
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Plumbing", acmePlumbing),
+    false,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Acme", acmePlumbing),
+    false,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("The Plumbing", acmePlumbing),
+    false,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Plumbing Services", {
+      auditedName: "Acme Plumbing Services",
+      targetUrl: "https://acmeplumbingservices.com",
+    }),
+    false,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Bob's", {
+      auditedName: "Bob's Plumbing",
+      targetUrl: "https://bobsplumbing.com",
+    }),
+    false,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Acme Plumbing", {
+      auditedName: "Acme Roofing",
+      targetUrl: "https://acmeroofing.com",
+    }),
+    false,
+  );
+});
+
+test("isDraftBusinessCompatibleWithAudit: still matches genuine same-business variants", () => {
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Acme Plumbing LLC", {
+      auditedName: "Acme Plumbing Co.",
+      targetUrl: "https://acmeplumbing.com",
+    }),
+    true,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Acme Plumbing", {
+      auditedName: "Acme Plumbing & Heating",
+      targetUrl: "https://acmeplumbingheating.com",
+    }),
+    true,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Acme Plumbing Services LLC", {
+      auditedName: "Acme Plumbing",
+      targetUrl: "https://acmeplumbing.com",
+    }),
+    true,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("The Acme Plumbing", {
+      auditedName: "Acme Plumbing",
+      targetUrl: "https://acmeplumbing.com",
+    }),
+    true,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Bob's Plumbing", {
+      auditedName: "Bobs Plumbing LLC",
+      targetUrl: "https://bobsplumbing.com",
+    }),
+    true,
+  );
+  assert.equal(
+    isDraftBusinessCompatibleWithAudit("Acme Plumbing", {
+      auditedName: null,
+      targetUrl: "https://acmeplumbing.com",
+    }),
+    true,
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Cross-business / cross-audit contamination blocking
 // ---------------------------------------------------------------------------
