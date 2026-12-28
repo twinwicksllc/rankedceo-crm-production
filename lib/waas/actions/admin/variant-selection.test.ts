@@ -1,0 +1,552 @@
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  getClientReviewSession,
+  mixClientVariantsByReviewToken,
+  selectClientVariantByReviewToken,
+} from "./client-review";
+import { generateAndStoreSiteVariants } from "./lifecycle";
+import { deploySite } from "./deploy";
+import { applyTemplate } from "./site-settings";
+import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
+import { getTemplate } from "@/lib/waas/templates/registry";
+import type { SectionConfig } from "@/lib/waas/templates/types";
+
+const TENANT_ID = "11111111-1111-1111-1111-111111111111";
+const REVIEW_TOKEN = "tok_review_variant_selection_1234";
+
+const realFetch = globalThis.fetch;
+const savedEnv = { ...process.env };
+
+interface FakeVariantRow {
+  id: string;
+  tenant_id: string;
+  variant_index: number;
+  variant_label: string;
+  variant_rationale: string | null;
+  template_slug: string;
+  sections_json: SectionConfig[];
+  status: "generated" | "sent_to_review" | "selected";
+  updated_at: string;
+}
+
+interface FakeDbState {
+  tenant: Record<string, unknown>;
+  siteConfig: Record<string, unknown>;
+  siteTemplates: Array<{ id: string; slug: string }>;
+  variants: FakeVariantRow[];
+  versions: Array<Record<string, unknown>>;
+}
+
+function makeVariantSections(headline: string): SectionConfig[] {
+  return [
+    {
+      id: "hero-1",
+      section: "hero",
+      enabled: true,
+      order: 1,
+      config: { variant: "split" },
+      content: { headline },
+    },
+    {
+      id: "services-1",
+      section: "services",
+      enabled: true,
+      order: 2,
+      config: {},
+      content: { headline: "Our Services" },
+    },
+    {
+      id: "booking-1",
+      section: "booking",
+      enabled: true,
+      order: 3,
+      config: {},
+      content: { headline: "Book Today" },
+    },
+  ];
+}
+
+function createInitialDbState(): FakeDbState {
+  return {
+    tenant: {
+      id: TENANT_ID,
+      slug: "rapid-plumbing",
+      domain: "rapidplumbing.example",
+      subdomain: "rapid-plumbing",
+      status: "pending_review",
+      legal_name: "Rapid Plumbing LLC",
+      primary_trade: "Plumbing",
+      target_industry: "Plumbing",
+      target_location: "Austin, TX",
+      city: "Austin",
+      state: "TX",
+      usp: "60-minute emergency arrival",
+      calendly_url: null,
+      submitted_by_email: "owner@rapidplumbing.example",
+      brand_config: {
+        business_name: "Rapid Plumbing LLC",
+        selected_template_slug: "emergency",
+        contact: {
+          phone: "555-010-2470",
+          email: "owner@rapidplumbing.example",
+        },
+      },
+    },
+    siteConfig: {
+      tenant_id: TENANT_ID,
+      client_review_token: REVIEW_TOKEN,
+      template_id: "tpl-emergency-uuid",
+      client_selected_template_slug: "emergency",
+      active_sections_json: makeVariantSections("Old Active Default"),
+      meta_title: "Rapid Plumbing LLC — 24/7 Emergency Plumbing",
+      meta_description:
+        "Fast 24/7 emergency plumbing in Austin, TX with licensed technicians ready around the clock.",
+      og_image_url: null,
+      custom_css: "",
+      client_edit_session_started_at: "2026-12-27T00:00:00.000Z",
+      client_approval_at: null,
+      client_approval_locked: false,
+      client_feedback_tone: null,
+      client_feedback_cta_intensity: null,
+      client_feedback_layout_preference: null,
+      client_feedback_notes: null,
+      client_feedback_submitted_at: null,
+      client_mix_source_templates: null,
+      client_mix_submitted_at: null,
+    },
+    siteTemplates: [
+      { id: "tpl-emergency-uuid", slug: "emergency" },
+      { id: "tpl-modern-uuid", slug: "modern" },
+      { id: "tpl-bold-uuid", slug: "bold" },
+    ],
+    variants: [
+      {
+        id: "var-1",
+        tenant_id: TENANT_ID,
+        variant_index: 1,
+        variant_label: "24/7 Response — Conversion-First",
+        variant_rationale: "Direct CTA",
+        template_slug: "emergency",
+        sections_json: makeVariantSections("Variant 1 Conversion Headline"),
+        status: "sent_to_review",
+        updated_at: "2026-12-27T01:00:00.000Z",
+      },
+      {
+        id: "var-2",
+        tenant_id: TENANT_ID,
+        variant_index: 2,
+        variant_label: "24/7 Response — Brand Story",
+        variant_rationale: "Credibility narrative",
+        template_slug: "emergency",
+        sections_json: makeVariantSections("Variant 2 Brand Story Headline"),
+        status: "sent_to_review",
+        updated_at: "2026-12-27T01:00:00.000Z",
+      },
+      {
+        id: "var-3",
+        tenant_id: TENANT_ID,
+        variant_index: 3,
+        variant_label: "24/7 Response — Authority Process",
+        variant_rationale: "Process clarity",
+        template_slug: "emergency",
+        sections_json: makeVariantSections("Variant 3 Authority Headline"),
+        status: "sent_to_review",
+        updated_at: "2026-12-27T01:00:00.000Z",
+      },
+    ],
+    versions: [],
+  };
+}
+
+function applyQueryFilters<T extends Record<string, unknown>>(
+  rows: T[],
+  url: URL,
+): T[] {
+  let out = [...rows];
+  for (const [key, rawVal] of url.searchParams.entries()) {
+    if (key === "select" || key === "order" || key === "limit" || key === "on_conflict") {
+      continue;
+    }
+    if (rawVal.startsWith("eq.")) {
+      const target = rawVal.slice(3);
+      out = out.filter((r) => String(r[key]) === target);
+    } else if (rawVal.startsWith("in.(") && rawVal.endsWith(")")) {
+      const allowed = rawVal.slice(4, -1).split(",");
+      out = out.filter((r) => allowed.includes(String(r[key])));
+    } else if (rawVal === "is.null") {
+      out = out.filter((r) => r[key] == null);
+    }
+  }
+
+  const orders = url.searchParams.getAll("order");
+  if (orders.length > 0) {
+    out.sort((a, b) => {
+      for (const spec of orders) {
+        const [col, dir] = spec.split(".");
+        const av = a[col];
+        const bv = b[col];
+        if (av === bv) continue;
+        const cmp =
+          typeof av === "number" && typeof bv === "number"
+            ? av - bv
+            : String(av ?? "").localeCompare(String(bv ?? ""));
+        if (cmp !== 0) return dir === "desc" ? -cmp : cmp;
+      }
+      return 0;
+    });
+  }
+
+  const limitParam = url.searchParams.get("limit");
+  if (limitParam) {
+    out = out.slice(0, Number(limitParam));
+  }
+  return out;
+}
+
+function installFakePostgrest(db: FakeDbState) {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input.toString());
+    const method = (init?.method ?? "GET").toUpperCase();
+    const table = url.pathname.split("/rest/v1/")[1] ?? "";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+
+    const jsonResponse = (payload: unknown, status = 200) =>
+      new Response(JSON.stringify(payload), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    if (table === "tenants") {
+      const matched = applyQueryFilters([db.tenant], url);
+      if (method === "GET") return jsonResponse(matched);
+      if (method === "PATCH") {
+        Object.assign(db.tenant, body);
+        return jsonResponse([db.tenant]);
+      }
+    }
+
+    if (table === "site_templates") {
+      if (method === "GET") {
+        return jsonResponse(applyQueryFilters(db.siteTemplates, url));
+      }
+      if (method === "POST") {
+        const slug = String(body.slug);
+        let row = db.siteTemplates.find((t) => t.slug === slug);
+        if (!row) {
+          row = { id: `tpl-${slug}-uuid`, slug };
+          db.siteTemplates.push(row);
+        }
+        return jsonResponse([row]);
+      }
+    }
+
+    if (table === "tenant_site_config") {
+      const enrichConfig = (cfg: Record<string, unknown>) => {
+        const linked = db.siteTemplates.find((t) => t.id === cfg.template_id);
+        return {
+          ...cfg,
+          site_templates: linked ? { slug: linked.slug } : null,
+        };
+      };
+      const matched = applyQueryFilters([db.siteConfig], url);
+      if (method === "GET") {
+        return jsonResponse(matched.map(enrichConfig));
+      }
+      if (method === "POST" || method === "PATCH") {
+        Object.assign(db.siteConfig, body);
+        return jsonResponse([enrichConfig(db.siteConfig)]);
+      }
+    }
+
+    if (table === "tenant_site_variants") {
+      if (method === "GET") {
+        return jsonResponse(applyQueryFilters(db.variants, url));
+      }
+      if (method === "PATCH") {
+        const matched = applyQueryFilters(db.variants, url);
+        for (const row of matched) {
+          Object.assign(row, body);
+        }
+        return jsonResponse(matched);
+      }
+      if (method === "POST") {
+        const incoming = Array.isArray(body) ? body : [body];
+        for (const item of incoming) {
+          const idx = db.variants.findIndex(
+            (v) =>
+              v.tenant_id === item.tenant_id &&
+              v.variant_index === item.variant_index,
+          );
+          if (idx >= 0) {
+            db.variants[idx] = { ...db.variants[idx], ...item };
+          } else {
+            db.variants.push({
+              id: `var-${item.variant_index}`,
+              ...item,
+            });
+          }
+        }
+        return jsonResponse(db.variants);
+      }
+    }
+
+    if (table === "tenant_site_versions") {
+      if (method === "GET") return jsonResponse(db.versions);
+      if (method === "POST") {
+        db.versions.push(body);
+        return jsonResponse([body]);
+      }
+    }
+
+    if (table === "tenant_site_deployments") {
+      return jsonResponse([{ id: "dep-1" }]);
+    }
+
+    return jsonResponse([]);
+  }) as typeof fetch;
+}
+
+beforeEach(() => {
+  process.env.NEXT_PUBLIC_WAAS_SUPABASE_URL = "https://waas.supabase.test";
+  process.env.WAAS_SUPABASE_SERVICE_ROLE_KEY = "service-role-test-key";
+  delete process.env.GEMINI_API_KEY;
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  for (const k of Object.keys(process.env)) {
+    if (!(k in savedEnv)) delete process.env[k];
+  }
+  Object.assign(process.env, savedEnv);
+});
+
+// ---------------------------------------------------------------------------
+// r5070070127 + r5070069953: Selecting variant index 2 when all 3 variants
+// share the same template_slug selects ONLY variant 2, syncs tenant_site_config
+// from variant 2's sections (not default template layout), and flows cleanly
+// into review session, edit session, and deployment.
+// ---------------------------------------------------------------------------
+
+test("r5070070127 + r5070069953: selecting variant index 2 marks only variant 2 selected and syncs config from variant 2", async () => {
+  const db = createInitialDbState();
+  installFakePostgrest(db);
+
+  const result = await selectClientVariantByReviewToken(
+    REVIEW_TOKEN,
+    "emergency",
+    { tone: "professional", notes: "Love variant 2" },
+    2,
+  );
+  assert.equal(result.success, true, result.error);
+
+  // Common template_slug stays intact on all 3 variants, and ONLY variant 2 is selected.
+  assert.deepEqual(
+    db.variants.map((v) => ({
+      variant_index: v.variant_index,
+      template_slug: v.template_slug,
+      status: v.status,
+    })),
+    [
+      { variant_index: 1, template_slug: "emergency", status: "sent_to_review" },
+      { variant_index: 2, template_slug: "emergency", status: "selected" },
+      { variant_index: 3, template_slug: "emergency", status: "sent_to_review" },
+    ],
+  );
+
+  // tenant_site_config.active_sections_json came from variant 2's generated sections,
+  // NOT from generic template defaults or variant 1.
+  const activeSections = db.siteConfig.active_sections_json as SectionConfig[];
+  const hero = activeSections.find((s) => s.section === "hero");
+  assert.equal(
+    (hero?.content as Record<string, unknown> | undefined)?.headline,
+    "Variant 2 Brand Story Headline",
+  );
+  // Variant rows' sections_json were never overwritten by template defaults.
+  assert.equal(
+    (db.variants[0].sections_json[0].content as Record<string, unknown>).headline,
+    "Variant 1 Conversion Headline",
+  );
+  assert.equal(
+    (db.variants[2].sections_json[0].content as Record<string, unknown>).headline,
+    "Variant 3 Authority Headline",
+  );
+
+  // Review session reports selectedVariantIndex = 2.
+  const reviewSession = await getClientReviewSession(REVIEW_TOKEN);
+  assert.equal(reviewSession.success, true, reviewSession.error);
+  assert.equal(reviewSession.data?.selectedVariantIndex, 2);
+
+  // Edit session resolves selectedVariantIndex = 2 (NOT variant 1!).
+  const editSession = await resolveClientEditSession(REVIEW_TOKEN);
+  assert.equal(editSession.ok, true);
+  if (editSession.ok) {
+    assert.equal(editSession.session.selectedVariantIndex, 2);
+    assert.equal(editSession.session.selectedTemplateSlug, "emergency");
+  }
+
+  // Deployment reads variant 2's sections (NOT variant 1's).
+  // Overwrite active_sections_json first so we verify deploySite actually copies variant 2.
+  db.siteConfig.active_sections_json = getTemplate("emergency").default_layout_json;
+  const deployed = await deploySite(TENANT_ID);
+  assert.equal(deployed.success, true, deployed.error);
+  const deployedSections = db.siteConfig.active_sections_json as SectionConfig[];
+  const deployedHero = deployedSections.find((s) => s.section === "hero");
+  assert.equal(
+    (deployedHero?.content as Record<string, unknown> | undefined)?.headline,
+    "Variant 2 Brand Story Headline",
+  );
+});
+
+test("r5070070127 + r5070069953: mixClientVariantsByReviewToken with primary variant index 3 selects only variant 3 and syncs its sections", async () => {
+  const db = createInitialDbState();
+  installFakePostgrest(db);
+
+  const result = await mixClientVariantsByReviewToken(
+    REVIEW_TOKEN,
+    "emergency",
+    ["24/7 Response — Brand Story"],
+    { notes: "Blend authority with brand story" },
+    3,
+  );
+  assert.equal(result.success, true, result.error);
+
+  assert.deepEqual(
+    db.variants.map((v) => ({ index: v.variant_index, status: v.status })),
+    [
+      { index: 1, status: "sent_to_review" },
+      { index: 2, status: "sent_to_review" },
+      { index: 3, status: "selected" },
+    ],
+  );
+
+  const activeSections = db.siteConfig.active_sections_json as SectionConfig[];
+  const hero = activeSections.find((s) => s.section === "hero");
+  assert.equal(
+    (hero?.content as Record<string, unknown> | undefined)?.headline,
+    "Variant 3 Authority Headline",
+  );
+  assert.deepEqual(db.siteConfig.client_mix_source_templates, [
+    "24/7 Response — Brand Story",
+  ]);
+});
+
+test("r5070070127: selecting an unknown explicit variant index fails without mutating state", async () => {
+  const db = createInitialDbState();
+  db.variants[1].status = "selected";
+  installFakePostgrest(db);
+
+  const result = await selectClientVariantByReviewToken(
+    REVIEW_TOKEN,
+    "emergency",
+    undefined,
+    99,
+  );
+  assert.equal(result.success, false);
+  assert.match(result.error ?? "", /not found/i);
+  assert.equal(db.variants[1].status, "selected");
+});
+
+test("r5070070127: review UI carries variantIndex through page, badges, and selection actions", () => {
+  const pageSrc = readFileSync("app/review/[tenantId]/page.tsx", "utf8");
+  const clientSrc = readFileSync(
+    "app/review/[tenantId]/review-client.tsx",
+    "utf8",
+  );
+  assert.ok(
+    /initialSelectedVariantIndex=\{session\.selectedVariantIndex\}/.test(
+      pageSrc,
+    ),
+  );
+  assert.ok(/selectedVariantIndex === variant\.variantIndex/.test(clientSrc));
+  assert.ok(/handleSelect\(\s*variant\.slug,\s*variant\.variantIndex/.test(clientSrc));
+  assert.ok(
+    /mixClientVariantsByReviewToken\([\s\S]*primaryVariant\.variantIndex/.test(
+      clientSrc,
+    ),
+  );
+});
+
+// ---------------------------------------------------------------------------
+// r5070070340: generateAndStoreSiteVariants resolves current tenant_site_config
+// selection and passes it as the 3rd argument to generateSiteVariants so
+// applying a different template does not regenerate back to stale brand_config.
+// ---------------------------------------------------------------------------
+
+test("r5070070340: generateAndStoreSiteVariants uses tenant_site_config template instead of stale brand_config choice", async () => {
+  const db = createInitialDbState();
+  // Onboarding originally chose "emergency" (still in brand_config),
+  // then admin applied "modern" to tenant_site_config.
+  db.siteConfig.template_id = "tpl-modern-uuid";
+  db.siteConfig.client_selected_template_slug = "modern";
+  installFakePostgrest(db);
+
+  const res = await generateAndStoreSiteVariants(TENANT_ID, "Refresh copy");
+  assert.equal(res.success, true, res.error);
+  assert.equal(db.variants.length, 3);
+  for (const v of db.variants) {
+    assert.equal(
+      v.template_slug,
+      "modern",
+      `variant ${v.variant_index} must use applied tenant_site_config template "modern", not stale brand_config "emergency"`,
+    );
+  }
+});
+
+test("r5070070340: generateAndStoreSiteVariants honors linked site_templates.slug when client_selected_template_slug was cleared", async () => {
+  const db = createInitialDbState();
+  // E.g. after reopenVariantReviewCycle cleared client_selected_template_slug,
+  // tenant_site_config.template_id still points to "bold" while brand_config still says "emergency".
+  db.siteConfig.template_id = "tpl-bold-uuid";
+  db.siteConfig.client_selected_template_slug = null;
+  installFakePostgrest(db);
+
+  const res = await generateAndStoreSiteVariants(TENANT_ID);
+  assert.equal(res.success, true, res.error);
+  for (const v of db.variants) {
+    assert.equal(v.template_slug, "bold");
+  }
+});
+
+test("r5070069953: site-settings.ts applyTemplate updates tenant_site_config without mutating or retagging tenant_site_variants", async () => {
+  const db = createInitialDbState();
+  db.variants[1].status = "selected";
+  installFakePostgrest(db);
+
+  const res = await applyTemplate(TENANT_ID, "modern");
+  assert.equal(res.success, true, res.error);
+
+  assert.equal(db.siteConfig.template_id, "tpl-modern-uuid");
+  assert.equal(db.siteConfig.client_selected_template_slug, "modern");
+
+  // None of the variant rows were overwritten or retagged.
+  assert.deepEqual(
+    db.variants.map((v) => ({
+      index: v.variant_index,
+      slug: v.template_slug,
+      status: v.status,
+      headline: (v.sections_json[0].content as Record<string, unknown>).headline,
+    })),
+    [
+      {
+        index: 1,
+        slug: "emergency",
+        status: "sent_to_review",
+        headline: "Variant 1 Conversion Headline",
+      },
+      {
+        index: 2,
+        slug: "emergency",
+        status: "selected",
+        headline: "Variant 2 Brand Story Headline",
+      },
+      {
+        index: 3,
+        slug: "emergency",
+        status: "sent_to_review",
+        headline: "Variant 3 Authority Headline",
+      },
+    ],
+  );
+});
