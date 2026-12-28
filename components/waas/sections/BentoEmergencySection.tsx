@@ -219,11 +219,14 @@ export function resolveBentoServiceArea(
  * Never falls back to content-pack `defaultBrands` — stored and rendered
  * brands must stay empty unless the tenant explicitly entered them so the
  * portal editor and live site agree (JOB-010 / JOB-012).
+ *
+ * Accepts an optional legacy second argument (`defaultBrands`) for call-site
+ * compatibility with existing callers/tests, and intentionally ignores it.
  */
 export function resolveBentoBrands(
-  config: SectionConfig["config"],
-  _defaultBrands?: string[],
+  ...args: [SectionConfig["config"], string[]?]
 ): string[] {
+  const [config] = args;
   if (!config || !Object.prototype.hasOwnProperty.call(config, "brands")) {
     return [];
   }
