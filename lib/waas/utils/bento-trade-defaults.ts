@@ -400,16 +400,127 @@ export const DEFAULT_ITEMS_BY_TRADE: Record<string, BentoItem[]> = {
   ],
 };
 
+// ---------------------------------------------------------------------------
+// Trade aliases — normalises industry nouns, tradesperson nouns, hyphenated
+// slugs, and common variants consistently with getContentPack() while also
+// covering bento-only keys (General Contractor, Concrete & Masonry, Tree Service).
+// ---------------------------------------------------------------------------
+
+type BentoTradeKey = Exclude<keyof typeof DEFAULT_ITEMS_BY_TRADE, "default">;
+
+const BENTO_TRADE_ALIASES: Record<string, BentoTradeKey> = {
+  plumbing: "Plumbing",
+  plumber: "Plumbing",
+  plumbers: "Plumbing",
+  "plumbing-services": "Plumbing",
+  hvac: "HVAC",
+  "hvac-services": "HVAC",
+  "heating-and-cooling": "HVAC",
+  "heating-&-cooling": "HVAC",
+  "air-conditioning": "HVAC",
+  electrical: "Electrical",
+  electrician: "Electrical",
+  electricians: "Electrical",
+  "electrical-services": "Electrical",
+  roofing: "Roofing",
+  roofer: "Roofing",
+  roofers: "Roofing",
+  "roofing-services": "Roofing",
+  landscaping: "Landscaping",
+  landscaper: "Landscaping",
+  landscapers: "Landscaping",
+  "lawn-care": "Landscaping",
+  "pest-control": "Pest Control",
+  pest: "Pest Control",
+  exterminator: "Pest Control",
+  "cleaning-services": "Cleaning Services",
+  cleaning: "Cleaning Services",
+  cleaner: "Cleaning Services",
+  cleaners: "Cleaning Services",
+  "house-cleaning": "Cleaning Services",
+  janitorial: "Cleaning Services",
+  painting: "Painting",
+  painter: "Painting",
+  painters: "Painting",
+  "painting-services": "Painting",
+  flooring: "Flooring",
+  "flooring-services": "Flooring",
+  "general-contractor": "General Contractor",
+  "general-contracting": "General Contractor",
+  contractor: "General Contractor",
+  "concrete-&-masonry": "Concrete & Masonry",
+  "concrete-and-masonry": "Concrete & Masonry",
+  "concrete-masonry": "Concrete & Masonry",
+  concrete: "Concrete & Masonry",
+  masonry: "Concrete & Masonry",
+  "tree-service": "Tree Service",
+  "tree-services": "Tree Service",
+  "tree-removal": "Tree Service",
+  arborist: "Tree Service",
+  "garage-door": "Garage Door",
+  "garage-doors": "Garage Door",
+  "garage-door-repair": "Garage Door",
+  locksmith: "Locksmith",
+  locksmiths: "Locksmith",
+  "locksmith-services": "Locksmith",
+  "pool-&-spa": "Pool & Spa",
+  "pool-and-spa": "Pool & Spa",
+  "pool-service": "Pool & Spa",
+  "pool-maintenance": "Pool & Spa",
+  pool: "Pool & Spa",
+};
+
+const BENTO_ALIAS_KEYS = Object.keys(BENTO_TRADE_ALIASES);
+
 /**
  * Resolve the curated Bento fallback cards for a given trade, falling back
  * to the generic `default` set when the trade has no curated entry (or is
  * null/empty, e.g. before onboarding sets `primary_trade`).
+ *
+ * Matching mirrors `getContentPack()`: trim first, lowercase + collapse
+ * whitespace to hyphens, then exact → alias → token → guarded prefix match.
  */
 export function getBentoDefaultsForTrade(
   trade: string | null | undefined,
 ): BentoItem[] {
-  if (trade && DEFAULT_ITEMS_BY_TRADE[trade]) {
-    return DEFAULT_ITEMS_BY_TRADE[trade];
+  if (!trade) return DEFAULT_ITEMS_BY_TRADE.default;
+
+  // 1. Direct own-property lookup for exact onboarding keys (e.g. "Plumbing")
+  if (
+    trade !== "default" &&
+    Object.prototype.hasOwnProperty.call(DEFAULT_ITEMS_BY_TRADE, trade)
+  ) {
+    return DEFAULT_ITEMS_BY_TRADE[trade]!;
   }
+
+  // 2. Normalise consistently with getContentPack(): trim first, lowercase, hyphens
+  const normalised = trade.trim().toLowerCase().replace(/\s+/g, "-");
+  if (!normalised || normalised === "default" || normalised === "general") {
+    return DEFAULT_ITEMS_BY_TRADE.default;
+  }
+
+  // 3. Exact alias lookup (e.g. "plumber", "plumbing", "pool-service", "Pool & Spa")
+  if (Object.prototype.hasOwnProperty.call(BENTO_TRADE_ALIASES, normalised)) {
+    return DEFAULT_ITEMS_BY_TRADE[BENTO_TRADE_ALIASES[normalised]!]!;
+  }
+
+  // 4. Token match (e.g. "Chicago Plumbing" → "Plumbing", "HVAC Technician" → "HVAC")
+  const tokens = normalised.split("-").filter(Boolean);
+  for (const token of tokens) {
+    if (Object.prototype.hasOwnProperty.call(BENTO_TRADE_ALIASES, token)) {
+      return DEFAULT_ITEMS_BY_TRADE[BENTO_TRADE_ALIASES[token]!]!;
+    }
+  }
+
+  // 5. Guarded prefix match fallback
+  const partialAlias = BENTO_ALIAS_KEYS.find(
+    (alias) =>
+      normalised.startsWith(alias) ||
+      (normalised.length >= 4 && alias.startsWith(normalised)),
+  );
+  if (partialAlias) {
+    return DEFAULT_ITEMS_BY_TRADE[BENTO_TRADE_ALIASES[partialAlias]!]!;
+  }
+
   return DEFAULT_ITEMS_BY_TRADE.default;
 }
