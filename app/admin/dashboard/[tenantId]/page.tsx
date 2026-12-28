@@ -463,7 +463,8 @@ export default async function TenantDetailPage({
                         ? ` • ${new Date(siteConfig.client_selected_at).toLocaleString()}`
                         : ""}
                     </p>
-                    {Array.isArray(siteConfig.client_mix_source_templates) &&
+                    {siteConfig &&
+                      Array.isArray(siteConfig.client_mix_source_templates) &&
                       siteConfig.client_mix_source_templates.length > 0 && (
                         <p className="text-violet-200/90 text-xs">
                           Mixed with:{" "}
