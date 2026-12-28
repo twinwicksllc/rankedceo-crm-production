@@ -90,7 +90,8 @@ export function computeDeployReadiness(
     activeSections.length > 0 ? activeSections : templateDefaultSections;
   const enabledSections = resolvedSections
     .filter((s) => s.enabled)
-    .map((s) => s.section);
+    .map((s) => (typeof s.section === "string" ? s.section.trim() : ""))
+    .filter(Boolean);
   const hasTemplateLinked = Boolean(configRow.template_id);
   const metaTitle =
     typeof configRow.meta_title === "string"
