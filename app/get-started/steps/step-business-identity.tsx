@@ -4,7 +4,7 @@
 // Step 1: Business Identity
 // =============================================================================
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type { Step1FormData } from "../onboarding-flow";
 import {
@@ -52,6 +52,24 @@ interface PreFilledFields {
   email: boolean;
 }
 
+interface AppliedAuditCacheEntry {
+  auditId: string;
+  preFill: AuditPreFillData;
+  preFilledFields: PreFilledFields;
+}
+
+const EMPTY_PREFILLED_FIELDS: PreFilledFields = {
+  business_name: false,
+  city: false,
+  state: false,
+  email: false,
+};
+
+// Tracks which audit pre-fill has already been applied per parent RHF control
+// so unmounting/remounting Step 1 (e.g. Step 2 -> Back) never re-applies audit
+// values over user edits.
+const appliedAuditByForm = new WeakMap<object, AppliedAuditCacheEntry>();
+
 export function StepBusinessIdentity({
   form,
   onSubmit,
@@ -64,25 +82,51 @@ export function StepBusinessIdentity({
     register,
     handleSubmit,
     watch,
-    formState: { errors },
+    formState: { errors, dirtyFields },
     setValue,
+    getValues,
+    getFieldState,
   } = form;
+  const formKey: object = form.control ?? form;
+  const existingCache = appliedAuditByForm.get(formKey);
+  const cachedAudit =
+    auditId && existingCache?.auditId === auditId ? existingCache : null;
+
   const selectedTrade = watch("primary_trade");
   const placeholders = getTradePlaceholders(selectedTrade);
   const [showOptionalDetails, setShowOptionalDetails] = useState(false);
   const [auditPreFill, setAuditPreFill] = useState<AuditPreFillData | null>(
-    null,
+    () => cachedAudit?.preFill ?? null,
   );
-  const [preFilledFields, setPreFilledFields] = useState<PreFilledFields>({
-    business_name: false,
-    city: false,
-    state: false,
-    email: false,
-  });
+  const [preFilledFields, setPreFilledFields] = useState<PreFilledFields>(
+    () => cachedAudit?.preFilledFields ?? { ...EMPTY_PREFILLED_FIELDS },
+  );
+  const appliedAuditIdRef = useRef<string | null>(
+    cachedAudit ? cachedAudit.auditId : null,
+  );
+  const onAuditIdentityLoadedRef = useRef(onAuditIdentityLoaded);
+  const dirtyFieldsRef = useRef(dirtyFields);
 
-  // Fetch and apply audit pre-fill data when auditId is available
+  useEffect(() => {
+    onAuditIdentityLoadedRef.current = onAuditIdentityLoaded;
+  }, [onAuditIdentityLoaded]);
+
+  useEffect(() => {
+    dirtyFieldsRef.current = dirtyFields;
+  }, [dirtyFields]);
+
+  // Fetch and apply audit pre-fill data once per audit identity; skip
+  // re-applying on remount (Step 2 -> Back) and never overwrite fields the
+  // user has already changed.
   useEffect(() => {
     if (!auditId) return;
+    if (
+      appliedAuditIdRef.current === auditId ||
+      appliedAuditByForm.get(formKey)?.auditId === auditId
+    ) {
+      appliedAuditIdRef.current = auditId;
+      return;
+    }
 
     let cancelled = false;
 
@@ -95,45 +139,63 @@ export function StepBusinessIdentity({
           preFill.city_guess && preFill.state_guess
             ? `${preFill.city_guess}, ${preFill.state_guess}`
             : (preFill.city_guess ?? preFill.state_guess ?? null);
-        onAuditIdentityLoaded?.({
+        onAuditIdentityLoadedRef.current?.({
           auditedName: preFill.business_name_guess ?? null,
           targetUrl: preFill.audited_target_url ?? null,
           location: preFillLocation,
         });
 
         // Apply only exact identity/location fields from the business's own
-        // audit; never carry over fabricated taglines or audit keyword lists.
-        const filled: PreFilledFields = {
-          business_name: false,
-          city: false,
-          state: false,
-          email: false,
+        // audit; never carry over fabricated taglines or audit keyword lists,
+        // and never overwrite fields the user has already edited or entered.
+        const currentValues = getValues();
+        const isFieldEditedOrFilled = (
+          field: "email" | "legal_name" | "city" | "state",
+        ): boolean => {
+          const fieldDirty =
+            typeof getFieldState === "function"
+              ? getFieldState(field).isDirty
+              : Boolean(dirtyFieldsRef.current[field]);
+          if (fieldDirty) return true;
+          const current = currentValues[field];
+          return typeof current === "string" && current.trim().length > 0;
         };
 
-        if (preFill.email_guess) {
+        const filled: PreFilledFields = { ...EMPTY_PREFILLED_FIELDS };
+
+        if (preFill.email_guess && !isFieldEditedOrFilled("email")) {
           setValue("email", preFill.email_guess, {
             shouldValidate: true,
           });
           filled.email = true;
         }
 
-        if (preFill.business_name_guess) {
+        if (
+          preFill.business_name_guess &&
+          !isFieldEditedOrFilled("legal_name")
+        ) {
           setValue("legal_name", preFill.business_name_guess, {
             shouldValidate: true,
           });
           filled.business_name = true;
         }
 
-        if (preFill.city_guess) {
+        if (preFill.city_guess && !isFieldEditedOrFilled("city")) {
           setValue("city", preFill.city_guess, { shouldValidate: true });
           filled.city = true;
         }
 
-        if (preFill.state_guess) {
+        if (preFill.state_guess && !isFieldEditedOrFilled("state")) {
           setValue("state", preFill.state_guess, { shouldValidate: true });
           filled.state = true;
         }
 
+        appliedAuditIdRef.current = auditId;
+        appliedAuditByForm.set(formKey, {
+          auditId,
+          preFill,
+          preFilledFields: filled,
+        });
         setPreFilledFields(filled);
       } catch (err) {
         console.error("Error loading audit pre-fill:", err);
@@ -144,19 +206,16 @@ export function StepBusinessIdentity({
     return () => {
       cancelled = true;
     };
-  }, [auditId, onAuditIdentityLoaded, setValue]);
+  }, [auditId, formKey, getFieldState, getValues, setValue]);
 
   const handleClearAuditPreFill = () => {
     if (preFilledFields.business_name) setValue("legal_name", "");
     if (preFilledFields.email) setValue("email", "");
     if (preFilledFields.city) setValue("city", "");
     if (preFilledFields.state) setValue("state", "");
-    setPreFilledFields({
-      business_name: false,
-      city: false,
-      state: false,
-      email: false,
-    });
+    appliedAuditIdRef.current = null;
+    appliedAuditByForm.delete(formKey);
+    setPreFilledFields({ ...EMPTY_PREFILLED_FIELDS });
     setAuditPreFill(null);
     onDetachAudit?.();
   };
