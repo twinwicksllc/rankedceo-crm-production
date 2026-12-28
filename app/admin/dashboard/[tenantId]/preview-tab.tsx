@@ -66,8 +66,14 @@ export function PreviewTab({
   const [copied, setCopied] = useState(false);
 
   // Build preview URL on the resolving app host (never NEXT_PUBLIC_SITE_URL / app.rankedceo.com).
-  // Prefers token-gated /edit/[reviewToken]/preview so pre-launch sites render instead of Coming Soon.
-  const previewUrl = buildAdminPreviewUrl({ reviewToken, slug });
+  // Prefers token-gated /edit/[reviewToken]/preview?source=active so pre-launch
+  // sites render the effective active site configuration (tenant_site_config.active_sections_json),
+  // matching what the live renderer publishes after template applies or version restores.
+  const previewUrl = buildAdminPreviewUrl({
+    reviewToken,
+    slug,
+    source: "active",
+  });
 
   const handleThemeSelect = useCallback((theme: string) => {
     setActiveTheme(theme);
