@@ -110,7 +110,7 @@ export async function getTenantPortalData(
       supabase
         .from("tenant_site_config")
         .select(
-          "initial_build_completed_at, ai_enhancement_status, client_selected_template_slug, meta_title, meta_description, og_image_url, custom_css, active_sections_json, template_id, client_selected_at, client_feedback_submitted_at, client_mix_submitted_at, site_templates(slug, default_layout_json)",
+          "initial_build_completed_at, ai_enhancement_status, client_selected_template_slug, meta_title, meta_description, og_image_url, custom_css, active_sections_json, template_id, client_selected_at, client_feedback_submitted_at, client_mix_submitted_at, site_templates(slug)",
         )
         .eq("tenant_id", tenantId)
         .maybeSingle(), // returns null (not error) if row absent
