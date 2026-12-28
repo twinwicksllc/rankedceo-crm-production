@@ -5,6 +5,7 @@ import {
   type SupabaseClient,
 } from "@supabase/supabase-js";
 import * as React from "react";
+import { getSupabaseCookieDomain } from "./cookie-domain";
 
 // ---------------------------------------------------------------------------
 // One-time auth storage/cookie normalization
@@ -71,13 +72,16 @@ function runStorageNormalization() {
     // Safe to ignore
   }
 
-  // --- 3. Fix malformed cookies (single-pass, no reflows) ---
+  // --- 3. Fix malformed / duplicate-domain cookies (single-pass, no reflows) ---
   try {
     const cookieStr = document.cookie; // single read
     const entries = cookieStr
       .split(";")
       .map((c) => c.trim())
       .filter(Boolean);
+    const sharedDomain = getSupabaseCookieDomain(window.location.hostname);
+    const isHttps = window.location.protocol === "https:";
+    const seenAuthKeys = new Set<string>();
 
     for (const entry of entries) {
       const eqIdx = entry.indexOf("=");
@@ -86,6 +90,19 @@ function runStorageNormalization() {
       const rawValue = entry.slice(eqIdx + 1);
 
       if (!key.startsWith("sb-") || !key.includes("-auth-token")) continue;
+
+      // If the browser holds duplicate auth cookies with the same name on a
+      // rankedceo.com host (legacy host-only cookie + shared .rankedceo.com
+      // cookie), expire the host-only shadow cookie so stale refresh tokens
+      // are never sent ahead of the refreshed .rankedceo.com cookie.
+      if (sharedDomain) {
+        if (seenAuthKeys.has(key)) {
+          expireCookie(key);
+        } else {
+          seenAuthKeys.add(key);
+        }
+      }
+
       if (key.match(/\.\d+$/)) continue;
 
       const decoded = decodeURIComponent(rawValue || "");
@@ -95,18 +112,23 @@ function runStorageNormalization() {
           try {
             const reparsed = JSON.parse(parsed);
             if (reparsed && typeof reparsed === "object") {
-              document.cookie = `${key}=${encodeURIComponent(JSON.stringify(reparsed))}; Path=/; SameSite=Lax`;
+              const domainPart = sharedDomain ? `; domain=${sharedDomain}` : "";
+              const securePart = isHttps ? "; Secure" : "";
+              document.cookie = `${key}=${encodeURIComponent(JSON.stringify(reparsed))}; Path=/; SameSite=Lax${domainPart}${securePart}`;
             }
           } catch {
             /* inner JSON invalid — leave it */
           }
         } else if (!parsed || typeof parsed !== "object") {
           expireCookie(key);
+          if (sharedDomain) {
+            expireCookie(key, sharedDomain);
+          }
         }
       } catch {
         expireCookie(key);
-        if (window.location.hostname.endsWith(".rankedceo.com")) {
-          expireCookie(key, ".rankedceo.com");
+        if (sharedDomain) {
+          expireCookie(key, sharedDomain);
         }
       }
     }
@@ -132,10 +154,27 @@ type BrowserSupabaseClient = SupabaseClient;
 let _client: BrowserSupabaseClient | null = null;
 
 export function createClient(): BrowserSupabaseClient {
+  if (typeof window === "undefined") {
+    return createBrowserClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    );
+  }
   if (!_client) {
+    const domain = getSupabaseCookieDomain(window.location.hostname);
     _client = createBrowserClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      domain
+        ? {
+            cookieOptions: {
+              domain,
+              path: "/",
+              sameSite: "lax",
+              secure: window.location.protocol === "https:",
+            },
+          }
+        : undefined,
     );
   }
   return _client;
