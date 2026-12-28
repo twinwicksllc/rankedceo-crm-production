@@ -144,3 +144,99 @@ test("resolveEffectiveSelectedTemplateSlug prefers real registered slug over leg
     "emergency",
   );
 });
+
+test("resolveEffectiveSelectedTemplateSlug prefers registered client selection over stale linked slug", () => {
+  assert.equal(
+    resolveEffectiveSelectedTemplateSlug({
+      linkedSlug: "modern",
+      clientSelectedSlug: "emergency",
+      brandConfig: { selected_template_slug: "bold" },
+    }),
+    "emergency",
+  );
+  // Falls back to linked slug when client selection is absent or legacy "default"
+  assert.equal(
+    resolveEffectiveSelectedTemplateSlug({
+      linkedSlug: "bold",
+      clientSelectedSlug: "default",
+      brandConfig: { selected_template_slug: "emergency" },
+    }),
+    "bold",
+  );
+});
+
+test("upsertTenantSiteConfigWithFallback returns an error when tenant_site_config table is missing", async () => {
+  const supabase: SiteTemplateDbClient = {
+    from() {
+      return {
+        async upsert() {
+          return {
+            error: {
+              message:
+                "Could not find the table 'public.tenant_site_config' in the schema cache",
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const res = await upsertTenantSiteConfigWithFallback(supabase, {
+    tenant_id: "tenant-1",
+    active_sections_json: [{ section: "hero", enabled: true, order: 1, config: {} }],
+  });
+  assert.ok(res.error, "missing tenant_site_config table must return an error");
+  assert.match(res.error.message, /tenant_site_config/i);
+});
+
+test("upsertTenantSiteConfigWithFallback never strips required active_sections_json or template_id columns", async () => {
+  for (const requiredCol of ["active_sections_json", "template_id"]) {
+    let attempts = 0;
+    const supabase: SiteTemplateDbClient = {
+      from() {
+        return {
+          async upsert() {
+            attempts += 1;
+            return {
+              error: {
+                message: `Could not find the '${requiredCol}' column of 'tenant_site_config' in the schema cache`,
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const res = await upsertTenantSiteConfigWithFallback(supabase, {
+      tenant_id: "tenant-1",
+      template_id: "tpl-uuid",
+      active_sections_json: [{ section: "hero", enabled: true, order: 1, config: {} }],
+    });
+    assert.ok(res.error, `missing required column ${requiredCol} must fail`);
+    assert.equal(attempts, 1, `should not retry by stripping ${requiredCol}`);
+  }
+});
+
+test("upsertTenantSiteConfigWithFallback returns an error if stripping optional columns leaves nothing to persist", async () => {
+  const supabase: SiteTemplateDbClient = {
+    from() {
+      return {
+        async upsert() {
+          return {
+            error: {
+              message:
+                "Could not find the 'ai_enhancement_status' column of 'tenant_site_config' in the schema cache",
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const res = await upsertTenantSiteConfigWithFallback(supabase, {
+    tenant_id: "tenant-1",
+    ai_enhancement_status: "in_progress",
+    updated_at: "2026-12-27T00:00:00.000Z",
+  });
+  assert.ok(res.error, "must not report success when all persistable fields were stripped");
+});
