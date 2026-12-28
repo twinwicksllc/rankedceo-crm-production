@@ -1,7 +1,11 @@
 // Shared tenant-site data loading for the _sites renderer (home + service pages).
 
 import { createClient } from "@supabase/supabase-js";
-import { getTemplate, resolveSections } from "@/lib/waas/templates/registry";
+import {
+  extractTenantSectionContext,
+  getTemplate,
+  resolveSections,
+} from "@/lib/waas/templates/registry";
 import { resolveEffectiveSelectedTemplateSlug } from "@/lib/waas/templates/site-template-db";
 import type {
   ResolvedTenant,
@@ -76,12 +80,15 @@ export async function getTenantPage(slug: string): Promise<{
     }) ?? "modern";
   const template = getTemplate(templateSlug);
 
-  // Merge tenant section overrides onto template defaults
+  // Merge tenant section overrides onto template defaults and apply entered
+  // tenant hours/service area context so entered values win over defaults.
   const tenantOverrides: SectionConfig[] =
     configRow?.active_sections_json ?? [];
+  const tenantContext = extractTenantSectionContext(tenant);
   const sections = resolveSections(
     template.default_layout_json,
     tenantOverrides,
+    tenantContext,
   );
 
   return { tenant, sections, siteConfig: configRow };
