@@ -1880,6 +1880,9 @@ export function extractTenantSectionContext(
   const targetLocation =
     firstOptionalText(src.targetLocation, src.target_location) ?? cityState;
 
+  // Claim evidence comes ONLY from explicit tenant-entered claim fields
+  // (never from SEO keyword targeting fields like seo.target_keywords or
+  // seo.key_phrases, which describe search intent rather than operational claims).
   const tenantClaimText =
     collectClaimStrings([
       src.usp,
@@ -1888,8 +1891,6 @@ export function extractTenantSectionContext(
       content?.value_propositions,
       content?.about_narrative,
       content?.primary_cta,
-      seo?.key_phrases,
-      seo?.target_keywords,
     ]) || null;
 
   // Authoritative entered hours decide the 24/7 gate whenever present: if an
@@ -1987,6 +1988,21 @@ function gateSectionContent(
           item.answer = neutralizeUngatedSameDayText(String(item.answer));
         }
       }
+      if (Array.isArray(item.keyFacts)) {
+        item.keyFacts = item.keyFacts.map((fact) => {
+          if (typeof fact !== "string") return fact;
+          let nextFact = fact;
+          if (!allow247) nextFact = neutralizeUngated247Text(nextFact, "body");
+          if (!allowSameDay) nextFact = neutralizeUngatedSameDayText(nextFact);
+          return nextFact;
+        });
+      }
+      if (typeof item.sourceLabel === "string") {
+        let nextSource = item.sourceLabel;
+        if (!allow247) nextSource = neutralizeUngated247Text(nextSource, "body");
+        if (!allowSameDay) nextSource = neutralizeUngatedSameDayText(nextSource);
+        item.sourceLabel = nextSource;
+      }
       return item;
     });
   } else if (section.section === "how-it-works" && Array.isArray(content.steps)) {
@@ -2024,6 +2040,22 @@ function gateSectionContent(
         if (!allow247) nextDesc = neutralizeUngated247Text(nextDesc, "body");
         if (!allowSameDay) nextDesc = neutralizeUngatedSameDayText(nextDesc);
         item.description = nextDesc;
+      }
+      if (typeof item.caption === "string") {
+        let nextCaption = item.caption;
+        if (!allow247) {
+          nextCaption = neutralizeUngated247Text(nextCaption, "body");
+        }
+        if (!allowSameDay) {
+          nextCaption = neutralizeUngatedSameDayText(nextCaption);
+        }
+        item.caption = nextCaption;
+      }
+      if (typeof item.alt === "string") {
+        let nextAlt = item.alt;
+        if (!allow247) nextAlt = neutralizeUngated247Text(nextAlt, "body");
+        if (!allowSameDay) nextAlt = neutralizeUngatedSameDayText(nextAlt);
+        item.alt = nextAlt;
       }
       return item;
     });
