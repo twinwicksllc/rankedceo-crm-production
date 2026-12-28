@@ -20,6 +20,7 @@ import {
   generateSiteVariants,
   sanitizeVariants,
 } from "@/lib/waas/services/generate-site-content";
+import { buildExistingVariantInput } from "@/lib/waas/actions/admin/_generate-variants";
 import {
   buildEditableFields,
   getBentoConfigDefaults,
@@ -1845,4 +1846,147 @@ test("PR #381 R3 (5079842383): authoritative entered hours and serviceArea overr
       .serviceArea,
     "Serving Gurnee, IL",
   );
+});
+
+// ---------------------------------------------------------------------------
+// 20. PR #381 R4 (5079928876): production admin generator builds `existing`
+//     from stored tenant_site_config.active_sections_json (with selected
+//     variant fallback) and passes it through to generateSiteVariants.
+// ---------------------------------------------------------------------------
+
+test("PR #381 R4 (5079928876): _generate-variants buildExistingVariantInput carries active_sections_json and selected-variant Bento values through generateSiteVariants", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+
+  try {
+    // 1. active_sections_json primary source with all 5 tenant-entered Bento fields
+    const activeSections: SectionConfig[] = [
+      {
+        id: "hero-1",
+        section: "hero",
+        enabled: true,
+        order: 1,
+        config: {},
+        content: { headline: "Existing Hero" },
+      },
+      {
+        id: "bento-1",
+        section: "bento-emergency",
+        enabled: true,
+        order: 2,
+        config: {
+          brands: ["Kohler", "Moen"],
+          responseMinutes: 30,
+          dispatchFee: 75,
+          operatingHours: "Mon-Fri 7AM-6PM",
+          serviceArea: "Gurnee and North Shore",
+        },
+        content: {},
+      },
+    ];
+
+    const blankHoursTenant = makeFinalCheckPlumber({ operatingHours: null });
+    delete (
+      blankHoursTenant.brand_config as unknown as Record<string, unknown>
+    ).service_area;
+
+    const existingFromActive = buildExistingVariantInput(activeSections, null);
+    const activeVariants = await generateSiteVariants(
+      blankHoursTenant,
+      "Refresh copy",
+      "emergency",
+      existingFromActive,
+    );
+    assert.equal(activeVariants.length, 3);
+    for (const v of activeVariants) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.ok(bento);
+      assert.deepEqual(bento.config.brands, ["Kohler", "Moen"]);
+      assert.equal(bento.config.responseMinutes, 30);
+      assert.equal(bento.config.dispatchFee, 75);
+      assert.equal(bento.config.operatingHours, "Mon-Fri 7AM-6PM");
+      assert.equal(bento.config.serviceArea, "Gurnee and North Shore");
+    }
+
+    // 2. Partial active_sections_json (only Tier 1 hours/area) + selected variant
+    //    holding client-edited brands/responseMinutes/dispatchFee -> merged cleanly,
+    //    while authoritative entered tenant hours/area still take precedence.
+    const tier1Active: SectionConfig[] = [
+      {
+        id: "bento-tier1",
+        section: "bento-emergency",
+        enabled: true,
+        order: 2,
+        config: {
+          operatingHours: "Open 24 hours",
+          serviceArea: "Old Snapshotted Area",
+        },
+        content: {},
+      },
+    ];
+    const selectedVariantSections: SectionConfig[] = [
+      {
+        id: "bento-selected",
+        section: "bento-emergency",
+        enabled: true,
+        order: 2,
+        config: {
+          brands: ["Bradford White", "Navien"],
+          responseMinutes: 25,
+          dispatchFee: 65,
+        },
+        content: {},
+      },
+    ];
+
+    const enteredTenant = makeFinalCheckPlumber({
+      operatingHours: "Mon-Fri 8AM-5PM",
+    });
+    const mergedExisting = buildExistingVariantInput(
+      tier1Active,
+      selectedVariantSections,
+    );
+    const mergedVariants = await generateSiteVariants(
+      enteredTenant,
+      "Refresh copy",
+      "emergency",
+      mergedExisting,
+    );
+    for (const v of mergedVariants) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.ok(bento);
+      assert.deepEqual(bento.config.brands, ["Bradford White", "Navien"]);
+      assert.equal(bento.config.responseMinutes, 25);
+      assert.equal(bento.config.dispatchFee, 65);
+      assert.equal(bento.config.operatingHours, "Mon-Fri 8AM-5PM");
+      assert.equal(
+        bento.config.serviceArea,
+        "Gurnee and surrounding Lake County",
+      );
+    }
+
+    // 3. Empty/absent stored sections -> buildExistingVariantInput returns undefined
+    //    and generateSiteVariants fabricates no optional Bento values.
+    assert.equal(buildExistingVariantInput(null, null), undefined);
+    assert.equal(buildExistingVariantInput([], []), undefined);
+    const freshVariants = await generateSiteVariants(
+      enteredTenant,
+      undefined,
+      "emergency",
+      buildExistingVariantInput([], null),
+    );
+    for (const v of freshVariants) {
+      const bento = v.sections.find((s) => s.section === "bento-emergency");
+      assert.ok(bento);
+      assert.equal(bento.config.brands, undefined);
+      assert.equal(bento.config.responseMinutes, undefined);
+      assert.equal(bento.config.dispatchFee, undefined);
+    }
+  } finally {
+    if (prevKey !== undefined) {
+      process.env.GEMINI_API_KEY = prevKey;
+    } else {
+      delete process.env.GEMINI_API_KEY;
+    }
+  }
 });
