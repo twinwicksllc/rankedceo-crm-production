@@ -1256,7 +1256,7 @@ export const TEMPLATE_REGISTRY: Record<string, SiteTemplate> = {
     schema_types: ["LocalBusiness", "Plumber", "EmergencyService"],
     feature_highlights: [
       "Sticky phone bar on all screen sizes",
-      "24/7 availability urgency badge",
+      "Urgent response badge (shows 24/7 when hours are 24/7)",
       "Numbered How It Works (call → dispatch → fix)",
       "Emergency CTA booking button",
     ],
@@ -1570,6 +1570,168 @@ export interface TenantSectionContext {
   operatingHours?: string | null;
   serviceArea?: string | null;
   targetLocation?: string | null;
+  /** Optional tenant-entered claim text (USP, tagline, value props, etc.). */
+  tenantClaimText?: string | null;
+  /** Explicit override or derived flag: tenant claims round-the-clock (24/7) service. */
+  claims247?: boolean;
+  /** Explicit override or derived flag: tenant claims same-day service/resolution. */
+  claimsSameDay?: boolean;
+}
+
+const ROUND_THE_CLOCK_CLAIM_RE =
+  /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|open\s+24\b)/i;
+
+const UNGATED_247_COPY_RE =
+  /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|day\s+and\s+night|day\s+or\s+night|any\s*time)\b/i;
+
+const SAME_DAY_CLAIM_RE = /\bsame[- ]day\b/i;
+
+/**
+ * Returns true ONLY when the provided tenant-entered hours or claim text
+ * explicitly indicates round-the-clock (24/7 / 24-hour) service.
+ */
+export function isRoundTheClockHoursOrClaim(
+  text: string | null | undefined,
+): boolean {
+  if (typeof text !== "string" || !text.trim()) return false;
+  return ROUND_THE_CLOCK_CLAIM_RE.test(text);
+}
+
+/**
+ * Returns true ONLY when the provided tenant-entered text explicitly claims
+ * same-day service or same-day resolution.
+ */
+export function isSameDayClaim(text: string | null | undefined): boolean {
+  if (typeof text !== "string" || !text.trim()) return false;
+  return SAME_DAY_CLAIM_RE.test(text);
+}
+
+/**
+ * True iff the tenant's entered hours or explicit claims assert 24/7 service.
+ */
+export function tenantClaims247(
+  context?: TenantSectionContext | null,
+): boolean {
+  if (!context) return false;
+  if (typeof context.claims247 === "boolean") return context.claims247;
+  return (
+    isRoundTheClockHoursOrClaim(context.operatingHours) ||
+    isRoundTheClockHoursOrClaim(context.tenantClaimText)
+  );
+}
+
+/**
+ * True iff the tenant's entered data explicitly asserts same-day service/resolution.
+ */
+export function tenantClaimsSameDay(
+  context?: TenantSectionContext | null,
+): boolean {
+  if (!context) return false;
+  if (typeof context.claimsSameDay === "boolean") return context.claimsSameDay;
+  return (
+    isSameDayClaim(context.operatingHours) ||
+    isSameDayClaim(context.tenantClaimText)
+  );
+}
+
+export function neutralizeUngated247Text(
+  text: string,
+  kind: "heading" | "cta" | "body",
+): string {
+  if (!text || !UNGATED_247_COPY_RE.test(text)) return text;
+
+  if (kind === "cta") {
+    const cleaned = text
+      .replace(
+        /(?:\s*[—–-]\s*)?\bavailable\s+(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|day\s+and\s+night|day\s+or\s+night|any\s*time|round[- ]the[- ]clock|around[- ]the[- ]clock)\b/gi,
+        "",
+      )
+      .replace(
+        /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|day\s+and\s+night|day\s+or\s+night|any\s*time)\b/gi,
+        "",
+      )
+      .replace(/\s{2,}/g, " ")
+      .replace(/^\s*[—–\-|:]\s*/, "")
+      .replace(/\s*[—–\-|:]\s*$/, "")
+      .trim();
+    return cleaned || "Book Now";
+  }
+
+  if (kind === "heading") {
+    const cleaned = text
+      .replace(
+        /(?:\s*[—–-]\s*)?\bavailable\s+(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|day\s+and\s+night|day\s+or\s+night|any\s*time|round[- ]the[- ]clock|around[- ]the[- ]clock)\b/gi,
+        "",
+      )
+      .replace(
+        /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|day\s+and\s+night|day\s+or\s+night|any\s*time)\b/gi,
+        "",
+      )
+      .replace(/\s{2,}/g, " ")
+      .replace(/^\s*[—–\-|:]\s*/, "")
+      .replace(/\s*[—–\-|:]\s*$/, "")
+      .trim();
+    if (!cleaned) return "Local Service";
+    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  }
+
+  // kind === "body"
+  return text
+    .replace(/\breach us any\s*time\b/gi, (match) =>
+      match[0] === "R"
+        ? "Contact us for urgent help"
+        : "contact us for urgent help",
+    )
+    .replace(
+      /\bavailable\s+(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|day\s+and\s+night|day\s+or\s+night|any\s*time|round[- ]the[- ]clock|around[- ]the[- ]clock)\b/gi,
+      (match) =>
+        match[0] === "A"
+          ? "Available during business hours"
+          : "available during business hours",
+    )
+    .replace(
+      /\b(?:day\s+and\s+night|day\s+or\s+night|24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|any\s*time)\b/gi,
+      "during business hours",
+    )
+    .replace(
+      /\bduring business hours(?:\s+during business hours)+\b/gi,
+      "during business hours",
+    )
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+export function neutralizeUngatedSameDayStepTitle(title: string): string {
+  if (!title || !SAME_DAY_CLAIM_RE.test(title)) return title;
+  if (/^same[- ]day\s+resolv(?:e|ed|ing|ution)\b/i.test(title.trim())) {
+    return "We Resolve It";
+  }
+  return title.replace(/\bsame[- ]day\b/gi, (match) =>
+    match[0] === "S" ? "Prompt" : "prompt",
+  );
+}
+
+export function neutralizeUngatedSameDayText(text: string): string {
+  if (!text || !SAME_DAY_CLAIM_RE.test(text)) return text;
+  return text.replace(/\bsame[- ]day\b/gi, (match) =>
+    match[0] === "S" ? "Prompt" : "prompt",
+  );
+}
+
+function collectClaimStrings(values: unknown[]): string {
+  const parts: string[] = [];
+  for (const val of values) {
+    if (typeof val === "string" && val.trim()) {
+      parts.push(val.trim());
+    } else if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === "string" && item.trim()) {
+          parts.push(item.trim());
+        }
+      }
+    }
+  }
+  return parts.join(" | ");
 }
 
 function cleanOptionalText(value: unknown): string | null {
@@ -1593,8 +1755,8 @@ function firstOptionalText(...values: unknown[]): string | null {
 }
 
 /**
- * Extract `{ operatingHours, serviceArea, targetLocation }` from a tenant row
- * or brand_config/session object without issuing any extra queries.
+ * Extract `{ operatingHours, serviceArea, targetLocation, claims247, claimsSameDay }`
+ * from a tenant row or brand_config/session object without issuing any extra queries.
  * Only accepts non-empty string values for hours so structured JSON-LD
  * `OpeningHoursSpecification[]` arrays on `brand_config.operating_hours` are
  * skipped safely.
@@ -1608,6 +1770,9 @@ export function extractTenantSectionContext(
       operatingHours: null,
       serviceArea: null,
       targetLocation: null,
+      tenantClaimText: null,
+      claims247: false,
+      claimsSameDay: false,
     };
   }
 
@@ -1616,6 +1781,7 @@ export function extractTenantSectionContext(
   const contact = asPlainRecord(brand?.contact);
   const intake = asPlainRecord(brand?.intake_profile);
   const seo = asPlainRecord(brand?.seo);
+  const content = asPlainRecord(brand?.content);
   const onboarding = asPlainRecord(src.onboarding_data);
 
   const operatingHours = firstOptionalText(
@@ -1659,64 +1825,274 @@ export function extractTenantSectionContext(
   const targetLocation =
     firstOptionalText(src.targetLocation, src.target_location) ?? cityState;
 
+  const tenantClaimText =
+    collectClaimStrings([
+      src.usp,
+      brand?.tagline,
+      content?.usp,
+      content?.value_propositions,
+      content?.about_narrative,
+      content?.primary_cta,
+      seo?.key_phrases,
+      seo?.target_keywords,
+    ]) || null;
+
+  const claims247 =
+    isRoundTheClockHoursOrClaim(operatingHours) ||
+    isRoundTheClockHoursOrClaim(tenantClaimText);
+  const claimsSameDay =
+    isSameDayClaim(operatingHours) || isSameDayClaim(tenantClaimText);
+
   return {
     operatingHours,
     serviceArea,
     targetLocation,
+    tenantClaimText,
+    claims247,
+    claimsSameDay,
   };
+}
+
+function gateSectionContent(
+  section: SectionConfig,
+  allow247: boolean,
+  allowSameDay: boolean,
+): Record<string, unknown> | undefined {
+  if (!section.content || typeof section.content !== "object") {
+    return section.content;
+  }
+  if (allow247 && allowSameDay) {
+    return section.content;
+  }
+
+  const content = { ...(section.content as Record<string, unknown>) };
+
+  const sanitizeField = (
+    key: string,
+    kind: "heading" | "cta" | "body",
+  ): void => {
+    const val = content[key];
+    if (typeof val !== "string") return;
+    let next = val;
+    if (!allow247) {
+      next = neutralizeUngated247Text(next, kind);
+    }
+    if (!allowSameDay) {
+      next = neutralizeUngatedSameDayText(next);
+    }
+    content[key] = next;
+  };
+
+  sanitizeField("eyebrow", "heading");
+  sanitizeField("headline", "heading");
+  sanitizeField("locationBadge", "heading");
+  sanitizeField("primaryCtaLabel", "cta");
+  sanitizeField("secondaryCtaLabel", "cta");
+  sanitizeField("bottomCtaText", "body");
+  sanitizeField("subheadline", "body");
+  sanitizeField("intro", "body");
+  sanitizeField("body", "body");
+
+  if (Array.isArray(content.highlights)) {
+    content.highlights = content.highlights.map((entry) => {
+      if (typeof entry !== "string") return entry;
+      let next = entry;
+      if (!allow247) next = neutralizeUngated247Text(next, "body");
+      if (!allowSameDay) next = neutralizeUngatedSameDayText(next);
+      return next;
+    });
+  }
+
+  if (
+    (section.section === "faq" || section.section === "answer-first-aeo") &&
+    Array.isArray(content.items)
+  ) {
+    content.items = content.items.map((raw) => {
+      if (!raw || typeof raw !== "object") return raw;
+      const item = { ...(raw as Record<string, unknown>) };
+      const q = typeof item.question === "string" ? item.question : "";
+      const a = typeof item.answer === "string" ? item.answer : "";
+
+      if (!allow247 && UNGATED_247_COPY_RE.test(q)) {
+        item.question = "Do you handle emergencies?";
+        item.answer =
+          "Call us and we'll help as quickly as we can during our business hours.";
+      } else {
+        if (!allow247 && typeof item.answer === "string") {
+          item.answer = neutralizeUngated247Text(a, "body");
+        }
+        if (!allowSameDay && typeof item.question === "string") {
+          item.question = neutralizeUngatedSameDayText(q);
+        }
+        if (!allowSameDay && typeof item.answer === "string") {
+          item.answer = neutralizeUngatedSameDayText(String(item.answer));
+        }
+      }
+      return item;
+    });
+  } else if (section.section === "how-it-works" && Array.isArray(content.steps)) {
+    content.steps = content.steps.map((raw) => {
+      if (!raw || typeof raw !== "object") return raw;
+      const step = { ...(raw as Record<string, unknown>) };
+      if (typeof step.title === "string") {
+        let nextTitle = step.title;
+        if (!allow247) nextTitle = neutralizeUngated247Text(nextTitle, "heading");
+        if (!allowSameDay) {
+          nextTitle = neutralizeUngatedSameDayStepTitle(nextTitle);
+        }
+        step.title = nextTitle;
+      }
+      if (typeof step.description === "string") {
+        let nextDesc = step.description;
+        if (!allow247) nextDesc = neutralizeUngated247Text(nextDesc, "body");
+        if (!allowSameDay) nextDesc = neutralizeUngatedSameDayText(nextDesc);
+        step.description = nextDesc;
+      }
+      return step;
+    });
+  } else if (Array.isArray(content.items)) {
+    content.items = content.items.map((raw) => {
+      if (!raw || typeof raw !== "object") return raw;
+      const item = { ...(raw as Record<string, unknown>) };
+      if (typeof item.title === "string") {
+        let nextTitle = item.title;
+        if (!allow247) nextTitle = neutralizeUngated247Text(nextTitle, "heading");
+        if (!allowSameDay) nextTitle = neutralizeUngatedSameDayText(nextTitle);
+        item.title = nextTitle;
+      }
+      if (typeof item.description === "string") {
+        let nextDesc = item.description;
+        if (!allow247) nextDesc = neutralizeUngated247Text(nextDesc, "body");
+        if (!allowSameDay) nextDesc = neutralizeUngatedSameDayText(nextDesc);
+        item.description = nextDesc;
+      }
+      return item;
+    });
+  }
+
+  if (section.section === "trust" && Array.isArray(content.badges)) {
+    content.badges = content.badges.map((raw) => {
+      if (!raw || typeof raw !== "object") return raw;
+      const badge = { ...(raw as Record<string, unknown>) };
+      if (typeof badge.label === "string") {
+        let nextLabel = badge.label;
+        if (!allow247) nextLabel = neutralizeUngated247Text(nextLabel, "heading");
+        if (!allowSameDay) nextLabel = neutralizeUngatedSameDayText(nextLabel);
+        badge.label = nextLabel;
+      }
+      if (typeof badge.sub === "string") {
+        let nextSub = badge.sub;
+        if (!allow247) nextSub = neutralizeUngated247Text(nextSub, "body");
+        if (!allowSameDay) nextSub = neutralizeUngatedSameDayText(nextSub);
+        badge.sub = nextSub;
+      }
+      return badge;
+    });
+  }
+
+  return content;
 }
 
 /**
  * Apply tenant-entered onboarding details (operating hours, service area)
  * onto resolved sections so entered values always win over template defaults
- * and legacy placeholders without fabricating numeric fields or brands.
+ * and legacy placeholders without fabricating numeric fields or brands, and
+ * gate 24/7 / same-day template assertions on actual tenant data (JOB-012).
  */
 export function applyTenantContextToSections(
   sections: SectionConfig[],
   tenantContext?: TenantSectionContext,
 ): SectionConfig[] {
-  if (!tenantContext) return sections;
+  const enteredHours = cleanOptionalText(tenantContext?.operatingHours);
+  const enteredServiceArea = cleanOptionalText(tenantContext?.serviceArea);
+  const targetLocation = cleanOptionalText(tenantContext?.targetLocation);
 
-  const enteredHours = cleanOptionalText(tenantContext.operatingHours);
-  const enteredServiceArea = cleanOptionalText(tenantContext.serviceArea);
-  const targetLocation = cleanOptionalText(tenantContext.targetLocation);
-
-  if (!enteredHours && !enteredServiceArea && !targetLocation) {
-    return sections;
+  // Also honor explicit non-legacy hours stored on bento-emergency (e.g.
+  // updated by the owner in the Portal Edit tab).
+  let bentoStoredHours: string | null = null;
+  for (const section of sections) {
+    if (section.section !== "bento-emergency") continue;
+    const rawHours = cleanOptionalText(section.config?.operatingHours);
+    if (rawHours && !LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(rawHours)) {
+      bentoStoredHours = rawHours;
+      break;
+    }
   }
 
+  const effectiveHours = enteredHours ?? bentoStoredHours;
+  const allow247 =
+    typeof tenantContext?.claims247 === "boolean"
+      ? tenantContext.claims247 || isRoundTheClockHoursOrClaim(bentoStoredHours)
+      : isRoundTheClockHoursOrClaim(effectiveHours) ||
+        isRoundTheClockHoursOrClaim(tenantContext?.tenantClaimText);
+  const allowSameDay =
+    typeof tenantContext?.claimsSameDay === "boolean"
+      ? tenantContext.claimsSameDay
+      : isSameDayClaim(effectiveHours) ||
+        isSameDayClaim(tenantContext?.tenantClaimText);
+
   return sections.map((section) => {
-    if (section.section !== "bento-emergency") return section;
-
     const currentConfig = { ...(section.config ?? {}) };
-    const existingHours = cleanOptionalText(currentConfig.operatingHours);
-    const existingArea = cleanOptionalText(currentConfig.serviceArea);
+    let configChanged = false;
 
-    if (
-      enteredHours &&
-      (!existingHours ||
-        LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(existingHours))
-    ) {
-      currentConfig.operatingHours = enteredHours;
+    if (section.section === "bento-emergency") {
+      const existingHours = cleanOptionalText(currentConfig.operatingHours);
+      const existingArea = cleanOptionalText(currentConfig.serviceArea);
+
+      if (
+        enteredHours &&
+        (!existingHours ||
+          LEGACY_BENTO_OPERATING_HOURS_DEFAULTS.has(existingHours))
+      ) {
+        currentConfig.operatingHours = enteredHours;
+        configChanged = true;
+      }
+
+      if (
+        enteredServiceArea &&
+        (!existingArea || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(existingArea))
+      ) {
+        currentConfig.serviceArea = enteredServiceArea;
+        configChanged = true;
+      } else if (
+        targetLocation &&
+        (!existingArea || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(existingArea))
+      ) {
+        currentConfig.serviceArea = /^serving\b/i.test(targetLocation)
+          ? targetLocation
+          : `Serving ${targetLocation}`;
+        configChanged = true;
+      }
     }
 
     if (
-      enteredServiceArea &&
-      (!existingArea || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(existingArea))
+      section.section === "trust" &&
+      !allow247 &&
+      currentConfig.urgencyBadge === true
     ) {
-      currentConfig.serviceArea = enteredServiceArea;
-    } else if (
-      targetLocation &&
-      (!existingArea || LEGACY_BENTO_SERVICE_AREA_DEFAULTS.has(existingArea))
+      currentConfig.urgencyBadge = false;
+      configChanged = true;
+    }
+
+    if (
+      section.section === "booking" &&
+      !allow247 &&
+      currentConfig.urgencyLabel === true
     ) {
-      currentConfig.serviceArea = /^serving\b/i.test(targetLocation)
-        ? targetLocation
-        : `Serving ${targetLocation}`;
+      currentConfig.urgencyLabel = false;
+      configChanged = true;
+    }
+
+    const gatedContent = gateSectionContent(section, allow247, allowSameDay);
+
+    if (!configChanged && gatedContent === section.content) {
+      return section;
     }
 
     return {
       ...section,
-      config: currentConfig,
+      config: configChanged ? currentConfig : section.config,
+      content: gatedContent,
     };
   });
 }
