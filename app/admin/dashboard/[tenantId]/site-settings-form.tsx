@@ -323,7 +323,7 @@ export function SiteSettingsForm({
             onChange={(e) => setMetaTitle(e.target.value)}
             maxLength={160}
             className="w-full h-10 rounded-lg border border-white/15 bg-white/5 px-3 text-xs text-white placeholder:text-white/30 outline-none focus:border-blue-500/60"
-            placeholder="Best HVAC Service in Austin | Your Brand"
+            placeholder="Your Primary Service in Your City | Your Business Name"
           />
         </label>
 
@@ -526,7 +526,7 @@ export function SiteSettingsForm({
               value={keywordsEdit}
               onChange={(e) => setKeywordsEdit(e.target.value)}
               rows={3}
-              placeholder="hvac repair austin, air conditioning service, furnace tune-up…"
+              placeholder="your services + your city, core services, service area…"
               className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs text-white placeholder:text-white/30 outline-none focus:border-violet-500/60"
             />
           </div>
