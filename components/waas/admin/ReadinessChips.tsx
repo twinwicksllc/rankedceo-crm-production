@@ -10,7 +10,7 @@
 //   3. Domain      — domain or subdomain configured
 //   4. DNS         — domain_verified = true
 //   5. Template    — client_selected_template_slug set
-//   6. Payment     — stripe_subscription_id set
+//   6. Payment     — launch_paid_at or stripe_subscription_id set
 //
 // Usage:
 //   <ReadinessChips tenant={tenant} />            — compact (list view)
@@ -154,20 +154,25 @@ export function getTenantReadiness(
         detail: "No template selected by client",
       };
 
-  // 6. Payment — active Stripe subscription
-  const payment: ReadinessCheck = Boolean(tenant.stripe_subscription_id)
-    ? {
-        key: "payment",
-        label: "Paid",
-        status: "ready",
-        detail: `Sub: ${tenant.stripe_subscription_id}`,
-      }
-    : {
-        key: "payment",
-        label: "Paid",
-        status: "missing",
-        detail: "No active subscription",
-      };
+  // 6. Payment — one-time launch fee, or an active Stripe subscription
+  const launchPaidAt = (tenant as { launch_paid_at?: string | null })
+    .launch_paid_at;
+  const payment: ReadinessCheck =
+    launchPaidAt || tenant.stripe_subscription_id
+      ? {
+          key: "payment",
+          label: "Paid",
+          status: "ready",
+          detail: launchPaidAt
+            ? `Launch fee paid ${new Date(launchPaidAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`
+            : `Sub: ${tenant.stripe_subscription_id}`,
+        }
+      : {
+          key: "payment",
+          label: "Paid",
+          status: "missing",
+          detail: "Launch fee not paid",
+        };
 
   return [profile, onboarding, domain, dns, template, payment];
 }
