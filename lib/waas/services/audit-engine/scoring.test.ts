@@ -6,6 +6,7 @@ import {
   getDisplayScore,
   gradeFromScore,
   positionToPoints,
+  reconcileCompetitiveScore,
   searchVisibilityScore,
   SCORE_VERSION,
   type ScoreInputs,
@@ -198,4 +199,57 @@ test("getDisplayScore: v2 flag without components falls back to legacy", () => {
   });
   assert.equal(d.version, 1);
   assert.equal(d.score, 50);
+});
+
+test("reconcileCompetitiveScore: never claims perfection when search visibility is 0", () => {
+  assert.equal(reconcileCompetitiveScore(0, 100), 0);
+  assert.equal(reconcileCompetitiveScore(0, 75), 0);
+  assert.equal(reconcileCompetitiveScore(0, null), null);
+  assert.equal(reconcileCompetitiveScore(45, 100), 100);
+  assert.equal(reconcileCompetitiveScore(null, 80), 80);
+});
+
+test("v3: competitive position cannot be 100 when search visibility is 0", () => {
+  const r = computeOverallScoreV2({
+    ...full,
+    visibility: 0,
+    competitive: 100,
+    localPack: null,
+    gbp: null,
+  });
+  const comp = r.components.find((c) => c.key === "competitive");
+  assert.equal(comp?.measured, true);
+  assert.equal(comp?.score, 0);
+  assert.equal(comp?.contribution, 0);
+  // With visibility=0 (37.5%) and competitive=0 (18.75%), overall cannot exceed ~44
+  assert.ok(r.score <= 45, `expected <= 45, got ${r.score}`);
+});
+
+test("getDisplayScore: reconciles stored report claiming Competitive position 100 with 0/5 keywords ranking", () => {
+  const d = getDisplayScore({
+    performance_score: 90,
+    seo_score: 100,
+    mobile_score: 90,
+    accessibility_score: 100,
+    measured_keywords: 0,
+    evaluated_keywords: 5,
+    overall_score: 62,
+    score_version: 3,
+    overall_score_components: [
+      { label: "Google search visibility", weight: 0.375, score: 0, contribution: 0, measured: true },
+      { label: "Competitive position", weight: 0.1875, score: 100, contribution: 18.8, measured: true },
+      { label: "On-page SEO", weight: 0.125, score: 80, contribution: 10, measured: true },
+      { label: "Site speed (mobile)", weight: 0.1875, score: 90, contribution: 16.9, measured: true },
+      { label: "Lighthouse SEO", weight: 0.05, score: 100, contribution: 5, measured: true },
+      { label: "Accessibility", weight: 0.0375, score: 100, contribution: 3.8, measured: true },
+      { label: "Best practices", weight: 0.0375, score: 100, contribution: 3.8, measured: true },
+    ],
+    overall_score_formula: "38% Google search visibility + 19% Competitive position",
+  });
+  const comp = d.components.find((c) => c.label === "Competitive position");
+  assert.equal(comp?.score, 0);
+  assert.equal(comp?.contribution, 0);
+  // 0 + 0 + 10 + 16.875 + 5 + 3.75 + 3.75 = 39.375 -> 39 (Grade D)
+  assert.equal(d.score, 39);
+  assert.equal(d.grade, "D");
 });
