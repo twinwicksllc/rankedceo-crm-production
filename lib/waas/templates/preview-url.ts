@@ -21,18 +21,45 @@ export function buildAdminPreviewUrl(input: {
    * rather than preferring `tenant_site_variants.sections_json`.
    */
   source?: "active" | "variant";
+  /**
+   * Specific `tenant_site_variants.variant_index` to preview inside the
+   * token-gated preview route (used by the admin AI Variants panel).
+   */
+  variant?: number | null;
 }): string | null {
   const token =
     typeof input.reviewToken === "string" ? input.reviewToken.trim() : "";
   if (token) {
     const base = `/edit/${encodeURIComponent(token)}/preview`;
-    return input.source === "active" ? `${base}?source=active` : base;
+    const params = new URLSearchParams();
+    if (input.source === "active") {
+      params.set("source", "active");
+    }
+    if (
+      typeof input.variant === "number" &&
+      Number.isInteger(input.variant) &&
+      input.variant >= 0
+    ) {
+      params.set("variant", String(input.variant));
+    }
+    const qs = params.toString();
+    return qs ? `${base}?${qs}` : base;
   }
   const slug = typeof input.slug === "string" ? input.slug.trim() : "";
   if (slug) {
     return `/_sites/${encodeURIComponent(slug)}`;
   }
   return null;
+}
+
+export function parsePreviewVariantParam(
+  raw: string | undefined | null,
+): number | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
 export function buildClientPreviewUrl(reviewToken: string): string {
