@@ -7,7 +7,7 @@
 // Criteria (6 total — one per milestone in the Audit → WaaS → Live journey):
 //   1. Profile     — legal_name + primary_trade filled
 //   2. Onboarding  — onboarding_completed = true
-//   3. Domain      — domain or subdomain configured
+//   3. Domain      — domain, subdomain, or preferred domain wishlist/request configured
 //   4. DNS         — domain_verified = true
 //   5. Template    — client_selected_template_slug set
 //   6. Payment     — launch_paid_at or stripe_subscription_id set
@@ -31,6 +31,66 @@ export interface ReadinessCheck {
   label: string;
   status: ReadinessStatus;
   detail?: string; // tooltip / screen-reader detail
+}
+
+function extractPreferredDomains(tenant: AdminTenantListItem): string[] {
+  const candidates: Array<{ domain: string; priority: number }> = [];
+
+  if (Array.isArray(tenant.domain_requests)) {
+    for (const req of tenant.domain_requests) {
+      if (!req || typeof req !== "object") continue;
+      const full =
+        (typeof req.full_domain === "string" && req.full_domain.trim()) ||
+        (typeof req.domain_name === "string" && req.domain_name.trim()
+          ? `${req.domain_name.trim()}${typeof req.extension === "string" ? req.extension.trim() : ""}`
+          : "");
+      if (full) {
+        candidates.push({
+          domain: full,
+          priority: typeof req.priority === "number" ? req.priority : 99,
+        });
+      }
+    }
+  }
+
+  const brandConfig = tenant.brand_config as unknown as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  const wishlist = brandConfig?.domain_wishlist;
+  if (Array.isArray(wishlist)) {
+    for (let i = 0; i < wishlist.length; i += 1) {
+      const item = wishlist[i];
+      if (typeof item === "string" && item.trim()) {
+        candidates.push({ domain: item.trim(), priority: i + 1 });
+        continue;
+      }
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const full =
+        (typeof row.full_domain === "string" && row.full_domain.trim()) ||
+        (typeof row.domain_name === "string" && row.domain_name.trim()
+          ? `${row.domain_name.trim()}${typeof row.extension === "string" ? row.extension.trim() : ""}`
+          : "");
+      if (full) {
+        candidates.push({
+          domain: full,
+          priority: typeof row.priority === "number" ? row.priority : i + 1,
+        });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => a.priority - b.priority);
+  const seen = new Set<string>();
+  const domains: string[] = [];
+  for (const entry of candidates) {
+    const key = entry.domain.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    domains.push(entry.domain);
+  }
+  return domains;
 }
 
 // ---------------------------------------------------------------------------
@@ -91,9 +151,11 @@ export function getTenantReadiness(
           detail: "Not started",
         };
 
-  // 3. Domain — custom domain or subdomain
+  // 3. Domain — custom domain, subdomain, or saved preferred domain from Step 2
   const hasDomain = Boolean(tenant.domain?.trim());
   const hasSubdomain = Boolean(tenant.subdomain?.trim());
+  const preferredDomains = extractPreferredDomains(tenant);
+  const hasPreferredDomain = preferredDomains.length > 0;
   const domain: ReadinessCheck = hasDomain
     ? {
         key: "domain",
@@ -108,12 +170,22 @@ export function getTenantReadiness(
           status: "partial",
           detail: `Subdomain: ${tenant.subdomain}.rankedceo.com`,
         }
-      : {
-          key: "domain",
-          label: "Domain",
-          status: "missing",
-          detail: "No domain configured",
-        };
+      : hasPreferredDomain
+        ? {
+            key: "domain",
+            label: "Domain",
+            status: "partial",
+            detail:
+              preferredDomains.length === 1
+                ? `Preferred domain chosen: ${preferredDomains[0]}`
+                : `Preferred domain chosen: ${preferredDomains[0]} (+${preferredDomains.length - 1} more)`,
+          }
+        : {
+            key: "domain",
+            label: "Domain",
+            status: "missing",
+            detail: "No domain configured",
+          };
 
   // 4. DNS verified — domain_verified flag
   const dns: ReadinessCheck = tenant.domain_verified
@@ -132,12 +204,19 @@ export function getTenantReadiness(
           status: "partial",
           detail: "Domain set but DNS not verified yet",
         }
-      : {
-          key: "dns",
-          label: "DNS",
-          status: "missing",
-          detail: "No domain to verify",
-        };
+      : hasPreferredDomain
+        ? {
+            key: "dns",
+            label: "DNS",
+            status: "missing",
+            detail: "Preferred domain pending setup before DNS verification",
+          }
+        : {
+            key: "dns",
+            label: "DNS",
+            status: "missing",
+            detail: "No domain to verify",
+          };
 
   // 5. Template — client selected a design variant
   const template: ReadinessCheck = Boolean(tenant.client_selected_template_slug)
