@@ -6,25 +6,68 @@
 // =============================================================================
 
 import { useOnboardingTheme } from "@/app/get-started/theme-context";
-import { hasCompetitorComparison } from "@/lib/waas/services/audit-engine/leaderboard";
-
-interface LeaderboardEntry {
-  rank: number;
-  url: string;
-  domain: string;
-  bestPosition: number | null;
-  isTarget: boolean;
-  badge: string;
-  isLocal?: boolean | null;
-}
+import {
+  hasCompetitorComparison,
+  type LeaderboardEntry,
+} from "@/lib/waas/services/audit-engine/leaderboard";
 
 interface RankingLeaderboardProps {
-  entries: LeaderboardEntry[];
+  entries: readonly LeaderboardEntry[];
   keyword: string;
   location: string;
   maxTrackedPosition?: number;
-  /** Optional discovery note explaining why no competitors were compared. */
   noCompetitorsNote?: string | null;
+}
+
+export interface NoComparisonCopy {
+  heading: string;
+  body: string;
+  reason: "note" | "ranking_unavailable" | "no_competitors" | "unavailable";
+}
+
+export function resolveNoComparisonCopy(
+  entries: readonly LeaderboardEntry[],
+  noCompetitorsNote?: string | null,
+): NoComparisonCopy {
+  const trimmedNote = noCompetitorsNote?.trim();
+  if (trimmedNote) {
+    return {
+      heading: "No competitors were compared in this audit.",
+      body: trimmedNote,
+      reason: "note",
+    };
+  }
+
+  const hasUnmeasuredEntry = entries.some((entry) => entry.measured === false);
+  const hasUnmeasuredCompetitor = entries.some((entry) => !entry.isTarget);
+  if (hasUnmeasuredEntry || hasUnmeasuredCompetitor) {
+    return {
+      heading: "Competitor comparison isn't available for this audit.",
+      body: "Search ranking data was unavailable for this run, so a side-by-side competitor comparison could not be completed.",
+      reason: "ranking_unavailable",
+    };
+  }
+
+  const hasMeasuredTargetOnly = entries.some(
+    (entry) =>
+      entry.isTarget &&
+      (entry.measured === true ||
+        (typeof entry.bestPosition === "number" &&
+          Number.isFinite(entry.bestPosition))),
+  );
+  if (hasMeasuredTargetOnly) {
+    return {
+      heading: "No competitors were compared in this audit.",
+      body: "No competitor websites were entered or discovered for this run, so a side-by-side ranking comparison was skipped.",
+      reason: "no_competitors",
+    };
+  }
+
+  return {
+    heading: "Competitor comparison isn't available for this audit.",
+    body: "Either no competitor websites were included or search ranking data was unavailable for this run, so a side-by-side comparison was skipped.",
+    reason: "unavailable",
+  };
 }
 
 export function RankingLeaderboard({
@@ -36,20 +79,18 @@ export function RankingLeaderboard({
 }: RankingLeaderboardProps) {
   const { theme } = useOnboardingTheme();
   const isLight = theme === "light";
-  const hasCompetitors = hasCompetitorComparison(entries);
+  const hasComparison = hasCompetitorComparison(entries);
 
-  if (!hasCompetitors) {
+  if (!hasComparison) {
     const targetEntry = entries.find((entry) => entry.isTarget) ?? null;
-    const explanation =
-      noCompetitorsNote?.trim() ||
-      "No competitor websites were entered or discovered for this run, so a side-by-side ranking comparison was skipped.";
+    const copy = resolveNoComparisonCopy(entries, noCompetitorsNote);
 
     return (
       <div>
         {/* Header */}
         <div
           style={{
-            marginBottom: 14,
+            marginBottom: 16,
             padding: "10px 16px",
             background: isLight
               ? "rgba(15,23,42,0.04)"
@@ -81,7 +122,7 @@ export function RankingLeaderboard({
           </p>
         </div>
 
-        {/* Honest no-competitors notice */}
+        {/* No-comparison notice */}
         <div
           data-testid="leaderboard-no-competitors"
           style={{
@@ -92,33 +133,33 @@ export function RankingLeaderboard({
               : "rgba(255,255,255,0.03)",
             border: isLight
               ? "1px solid rgba(15,23,42,0.12)"
-              : "1px solid rgba(255,255,255,0.08)",
+              : "1px solid rgba(255,255,255,0.1)",
             marginBottom: targetEntry ? 12 : 0,
           }}
         >
           <p
             style={{
-              margin: "0 0 4px",
-              fontSize: "0.88rem",
+              margin: 0,
+              fontSize: "0.9rem",
               fontWeight: 600,
               color: isLight ? "rgba(15,23,42,0.88)" : "rgba(255,255,255,0.88)",
             }}
           >
-            No competitors were compared in this audit.
+            {copy.heading}
           </p>
           <p
             style={{
-              margin: 0,
+              margin: "4px 0 0",
               fontSize: "0.82rem",
               lineHeight: 1.5,
-              color: isLight ? "rgba(15,23,42,0.62)" : "rgba(255,255,255,0.55)",
+              color: isLight ? "rgba(15,23,42,0.65)" : "rgba(255,255,255,0.58)",
             }}
           >
-            {explanation}
+            {copy.body}
           </p>
         </div>
 
-        {/* Target site standalone status (no leaderboard medal or competitor legend) */}
+        {/* Standalone target-site status (no leaderboard medal or competitor legend) */}
         {targetEntry && (
           <div
             style={{
@@ -133,7 +174,7 @@ export function RankingLeaderboard({
               border: "1px solid rgba(239,68,68,0.28)",
             }}
           >
-            <div style={{ minWidth: 0 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <div
                 style={{
                   display: "flex",
@@ -147,6 +188,10 @@ export function RankingLeaderboard({
                     fontSize: "0.95rem",
                     fontWeight: 700,
                     color: isLight ? "#DC2626" : "#FCA5A5",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    maxWidth: 220,
                   }}
                 >
                   {targetEntry.domain}
@@ -181,6 +226,7 @@ export function RankingLeaderboard({
                   : targetEntry.url}
               </div>
             </div>
+
             <div style={{ textAlign: "right", flexShrink: 0 }}>
               {targetEntry.bestPosition !== null ? (
                 <>
@@ -210,12 +256,14 @@ export function RankingLeaderboard({
                   style={{
                     fontSize: "0.82rem",
                     color: isLight
-                      ? "rgba(15,23,42,0.55)"
-                      : "rgba(255,255,255,0.35)",
+                      ? "rgba(15,23,42,0.56)"
+                      : "rgba(255,255,255,0.45)",
                     fontStyle: "italic",
                   }}
                 >
-                  Not ranked (Top {maxTrackedPosition})
+                  {targetEntry.measured === false
+                    ? "Ranking unavailable"
+                    : `Not ranked (Top ${maxTrackedPosition})`}
                 </div>
               )}
             </div>
