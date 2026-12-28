@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
+import { withSupabaseCookieDomain } from "@/lib/supabase/cookie-domain";
 import { resolveTenantByHostname } from "@/lib/waas/supabase";
 import { WAAS_HEADERS, type WaasTenantResolved } from "@/lib/waas/types";
 import {
@@ -131,6 +132,23 @@ export async function middleware(request: NextRequest) {
 
   // ── 1. Refresh CRM Supabase session ──────────────────────────────────────
   let response = NextResponse.next({ request: { headers: request.headers } });
+  const pendingCookies = new Map<
+    string,
+    { value: string; options: CookieOptions }
+  >();
+
+  const rebuildResponseWithCookies = () => {
+    response = NextResponse.next({
+      request: { headers: request.headers },
+    });
+    for (const [cookieName, cookie] of pendingCookies) {
+      response.cookies.set({
+        name: cookieName,
+        value: cookie.value,
+        ...cookie.options,
+      });
+    }
+  };
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -141,24 +159,16 @@ export async function middleware(request: NextRequest) {
           return request.cookies.get(name)?.value;
         },
         set(name: string, value: string, options: CookieOptions) {
-          const sharedOptions = isProductionDomain(request)
-            ? { ...options, domain: ".rankedceo.com" }
-            : options;
+          const sharedOptions = withSupabaseCookieDomain(hostname, options);
           request.cookies.set({ name, value, ...sharedOptions });
-          response = NextResponse.next({
-            request: { headers: request.headers },
-          });
-          response.cookies.set({ name, value, ...sharedOptions });
+          pendingCookies.set(name, { value, options: sharedOptions });
+          rebuildResponseWithCookies();
         },
         remove(name: string, options: CookieOptions) {
-          const sharedOptions = isProductionDomain(request)
-            ? { ...options, domain: ".rankedceo.com" }
-            : options;
+          const sharedOptions = withSupabaseCookieDomain(hostname, options);
           request.cookies.set({ name, value: "", ...sharedOptions });
-          response = NextResponse.next({
-            request: { headers: request.headers },
-          });
-          response.cookies.set({ name, value: "", ...sharedOptions });
+          pendingCookies.set(name, { value: "", options: sharedOptions });
+          rebuildResponseWithCookies();
         },
       },
     },
@@ -381,9 +391,7 @@ function handleIndustrySubdomain(
     const url = request.nextUrl.clone();
     url.pathname = landingRoutes[industry]!;
     const rewrite = NextResponse.rewrite(url);
-    response.cookies.getAll().forEach((cookie) => {
-      rewrite.cookies.set(cookie.name, cookie.value);
-    });
+    copyResponseCookies(response, rewrite);
     return rewrite;
   }
 
@@ -394,9 +402,7 @@ function handleIndustrySubdomain(
   }
 
   const rewrite = NextResponse.rewrite(url);
-  response.cookies.getAll().forEach((cookie) => {
-    rewrite.cookies.set(cookie.name, cookie.value);
-  });
+  copyResponseCookies(response, rewrite);
   return rewrite;
 }
 
@@ -446,12 +452,13 @@ function isStaticOrApiRoute(pathname: string): boolean {
 }
 
 /**
- * Returns true if the request is on production rankedceo.com.
- * Used to conditionally set cross-subdomain cookies only in production.
+ * Copies all cookies (including domain, path, sameSite, secure, httpOnly,
+ * maxAge) from the session-refreshed response onto a rewrite response.
  */
-function isProductionDomain(request: NextRequest): boolean {
-  const host = (request.headers.get("host") || "").split(":")[0];
-  return host.endsWith(".rankedceo.com") || host === "rankedceo.com";
+function copyResponseCookies(source: NextResponse, target: NextResponse): void {
+  source.cookies.getAll().forEach((cookie) => {
+    target.cookies.set(cookie);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -473,9 +480,7 @@ function handleWaasPortalHost(
   url.pathname =
     decision.action === "landing" ? WAAS_LANDING_PATH : WAAS_HOST_NOT_FOUND_PATH;
   const rewrite = NextResponse.rewrite(url);
-  response.cookies.getAll().forEach((cookie) => {
-    rewrite.cookies.set(cookie.name, cookie.value);
-  });
+  copyResponseCookies(response, rewrite);
   return rewrite;
 }
 
@@ -516,9 +521,7 @@ function handleAuditSubdomain(
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/audit/login";
     const loginRewrite = NextResponse.rewrite(loginUrl);
-    response.cookies.getAll().forEach((cookie) => {
-      loginRewrite.cookies.set(cookie.name, cookie.value);
-    });
+    copyResponseCookies(response, loginRewrite);
     return loginRewrite;
   }
 
@@ -538,9 +541,7 @@ function handleAuditSubdomain(
   }
 
   const rewrite = NextResponse.rewrite(url);
-  response.cookies.getAll().forEach((cookie) => {
-    rewrite.cookies.set(cookie.name, cookie.value);
-  });
+  copyResponseCookies(response, rewrite);
   return rewrite;
 }
 
