@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { normalizeBrandConfigForProfileCheck } from "@/lib/waas/portal-state";
 
 interface MissingField {
   key: string;
@@ -64,32 +65,87 @@ export function CompleteProfileCard({
   );
 }
 
+function isMissingValue(value: unknown): boolean {
+  if (!value) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
 /**
  * Helper to identify missing optional profile fields from tenant data.
+ *
+ * Accepts either a tenant record (`{ brand_config, usp? }`) or a direct
+ * `brand_config` object (as passed by `PortalHome`), and inspects both the
+ * nested onboarding paths (`contact.phone`, `intake_profile.*`, `content.usp`)
+ * and top-level legacy keys via `normalizeBrandConfigForProfileCheck`.
  */
 export function getMissingProfileFields(
   tenantData: Record<string, unknown>,
 ): MissingField[] {
   const fields: MissingField[] = [];
 
-  const brandConfig =
-    (tenantData.brand_config as Record<string, unknown> | null) ?? {};
+  const hasWrappedBrandConfig =
+    "brand_config" in tenantData &&
+    (tenantData.brand_config === null ||
+      tenantData.brand_config === undefined ||
+      typeof tenantData.brand_config === "object");
 
-  // Check each optional field
-  const optionalFields: Array<[string, string]> = [
-    ["tagline", "Business tagline"],
-    ["phone", "Phone number"],
-    ["services_offered", "Services offered"],
-    ["business_hours", "Business hours"],
-    ["target_audience", "Target audience"],
+  const rawBrandConfig = (
+    hasWrappedBrandConfig
+      ? ((tenantData.brand_config as Record<string, unknown> | null) ?? {})
+      : tenantData
+  ) as Record<string, unknown>;
+
+  const mergedInput: Record<string, unknown> =
+    hasWrappedBrandConfig &&
+    !rawBrandConfig.usp &&
+    typeof tenantData.usp === "string" &&
+    tenantData.usp.trim()
+      ? { ...rawBrandConfig, usp: tenantData.usp }
+      : rawBrandConfig;
+
+  const normalized = normalizeBrandConfigForProfileCheck(
+    mergedInput,
+  ) as Record<string, unknown>;
+
+  const contact =
+    normalized.contact &&
+    typeof normalized.contact === "object" &&
+    !Array.isArray(normalized.contact)
+      ? (normalized.contact as Record<string, unknown>)
+      : {};
+  const intake =
+    normalized.intake_profile &&
+    typeof normalized.intake_profile === "object" &&
+    !Array.isArray(normalized.intake_profile)
+      ? (normalized.intake_profile as Record<string, unknown>)
+      : {};
+
+  // Check each optional field from its normalized canonical location (falling
+  // back to top-level keys for backwards compatibility with legacy records).
+  const optionalFields: Array<[string, string, unknown]> = [
+    ["tagline", "Business tagline", normalized.tagline],
+    ["phone", "Phone number", contact.phone ?? normalized.phone],
+    [
+      "services_offered",
+      "Services offered",
+      intake.services_offered ?? normalized.services_offered,
+    ],
+    [
+      "business_hours",
+      "Business hours",
+      intake.business_hours ?? normalized.business_hours,
+    ],
+    [
+      "target_audience",
+      "Target audience",
+      intake.target_audience ?? normalized.target_audience,
+    ],
   ];
 
-  for (const [key, label] of optionalFields) {
-    const value = brandConfig[key];
-    const isEmpty =
-      !value || (typeof value === "string" && value.trim().length === 0);
-
-    if (isEmpty) {
+  for (const [key, label, value] of optionalFields) {
+    if (isMissingValue(value)) {
       fields.push({ key, label });
     }
   }
