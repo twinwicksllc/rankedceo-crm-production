@@ -24,17 +24,26 @@ interface AuditSummary {
   mobile_score: number;
 }
 
-// Default trust badges when no audit data available
-const DEFAULT_BADGES = [
+// Default trust badges when no tenant-provided badges are configured.
+// Kept intentionally generic — never invent star ratings, review counts, or awards.
+export const DEFAULT_TRUST_BADGES = [
   {
     icon: "🛡️",
     label: "Licensed & Insured",
     sub: "Fully certified professionals",
   },
-  { icon: "⭐", label: "5-Star Rated", sub: "Hundreds of happy customers" },
-  { icon: "⏱️", label: "Same-Day Service", sub: "Fast response times" },
+  {
+    icon: "📋",
+    label: "Free Estimates",
+    sub: "Clear quotes with no obligation",
+  },
+  { icon: "⏱️", label: "Same-Day Service", sub: "Prompt local scheduling" },
   { icon: "💰", label: "Upfront Pricing", sub: "No hidden fees, ever" },
-  { icon: "🏆", label: "Award-Winning", sub: "Best in the area" },
+  {
+    icon: "📍",
+    label: "Local Professionals",
+    sub: "Dedicated to serving your community",
+  },
   {
     icon: "🔒",
     label: "Satisfaction Guarantee",
@@ -52,7 +61,7 @@ export function TrustBar({
   const businessName =
     tenant.brand_config.business_name ?? tenant.legal_name ?? "We";
   const location = tenant.target_location ?? "the area";
-  const badges = content?.badges?.length ? content.badges : DEFAULT_BADGES;
+  const badges = content?.badges?.length ? content.badges : DEFAULT_TRUST_BADGES;
 
   if (variant === "full-width") {
     return (
@@ -90,7 +99,7 @@ export function TrustBar({
                 className="flex items-start gap-4 p-6 rounded-2xl bg-white/10 backdrop-blur-sm border border-white/20"
               >
                 <span className="text-3xl flex-shrink-0" aria-hidden="true">
-                  {icon ?? "⭐"}
+                  {icon ?? "✓"}
                 </span>
                 <div>
                   <h3 className="font-brand-heading font-bold text-white text-lg">
@@ -149,7 +158,7 @@ export function TrustBar({
               className="flex items-center gap-2 px-5 py-3 rounded-full text-sm font-semibold whitespace-nowrap bg-white shadow-sm"
               style={{ color: "var(--brand-primary)" }}
             >
-              <span aria-hidden="true">{icon ?? "⭐"}</span>
+              <span aria-hidden="true">{icon ?? "✓"}</span>
               <span>{label}</span>
             </div>
           ))}
