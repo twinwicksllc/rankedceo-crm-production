@@ -1606,40 +1606,114 @@ export function isSameDayClaim(text: string | null | undefined): boolean {
   return SAME_DAY_CLAIM_RE.test(text);
 }
 
-/**
- * True iff the tenant's authoritative entered hours (or explicit claims when
- * no hours were entered) assert 24/7 service.
- *
- * Precedence: authoritative `operatingHours` win over secondary claim text so
- * an ordinary business-hours tenant cannot have 24/7 unlocked by stray copy.
- */
-export function tenantClaims247(
-  context?: TenantSectionContext | null,
-): boolean {
-  if (!context) return false;
-  const enteredHours = cleanAuthoritativeHours(context.operatingHours);
-  if (enteredHours) {
-    if (!isRoundTheClockHoursOrClaim(enteredHours)) {
-      return false;
-    }
-    return typeof context.claims247 === "boolean" ? context.claims247 : true;
-  }
-  if (typeof context.claims247 === "boolean") return context.claims247;
-  return isRoundTheClockHoursOrClaim(context.tenantClaimText);
+export interface TenantClaimAuthority {
+  /** Authoritative operating hours after applying fallback precedence, or null. */
+  effectiveOperatingHours: string | null;
+  /** True iff 24/7 / round-the-clock claims are authorized. */
+  allow247: boolean;
+  /** True iff same-day claims are authorized. */
+  allowSameDay: boolean;
 }
 
 /**
- * True iff the tenant's entered data explicitly asserts same-day service/resolution.
+ * Extract the first non-legacy `bento-emergency.config.operatingHours` value
+ * from a section array, ignoring legacy template placeholders.
+ */
+export function extractStoredBentoOperatingHours(
+  sections?: SectionConfig[] | null,
+): string | null {
+  if (!Array.isArray(sections)) return null;
+  for (const section of sections) {
+    if (section.section !== "bento-emergency") continue;
+    const rawHours = cleanAuthoritativeHours(section.config?.operatingHours);
+    if (rawHours) return rawHours;
+  }
+  return null;
+}
+
+/**
+ * Single shared derivation of 24/7 and same-day claim authority used by both
+ * section application (`applyTenantContextToSections`) and variant generation
+ * (`generate-site-content.ts`).
+ *
+ * Precedence:
+ *   1. Authoritative entered operating hours on `context` (top-level, then
+ *      nested onboarding/brand/contact/intake sources, ignoring legacy
+ *      placeholders) decide whenever present — entered business hours override
+ *      stored section hours and secondary claim text.
+ *   2. Only when no authoritative entered hours exist anywhere, a non-legacy
+ *      stored section `operatingHours` fallback (`fallbackOperatingHours`) may
+ *      serve as fallback authority.
+ *   3. Only when no hours exist anywhere, explicit `claims247` / `claimsSameDay`
+ *      flags or non-SEO `tenantClaimText` decide. SEO keywords and other
+ *      non-operational fields never count.
+ */
+export function resolveTenantClaimAuthority(
+  context?: TenantSectionContext | null,
+  fallbackOperatingHours?: string | null,
+): TenantClaimAuthority {
+  const enteredHours = cleanAuthoritativeHours(context?.operatingHours);
+  const storedHours = enteredHours
+    ? null
+    : cleanAuthoritativeHours(fallbackOperatingHours);
+  const effectiveOperatingHours = enteredHours ?? storedHours;
+
+  const allow247 = enteredHours
+    ? isRoundTheClockHoursOrClaim(enteredHours) &&
+      (typeof context?.claims247 === "boolean" ? context.claims247 : true)
+    : storedHours
+      ? isRoundTheClockHoursOrClaim(storedHours)
+      : typeof context?.claims247 === "boolean"
+        ? context.claims247
+        : isRoundTheClockHoursOrClaim(context?.tenantClaimText);
+
+  const allowSameDay = enteredHours
+    ? typeof context?.claimsSameDay === "boolean"
+      ? context.claimsSameDay
+      : isSameDayClaim(enteredHours) ||
+        isSameDayClaim(context?.tenantClaimText)
+    : storedHours
+      ? isSameDayClaim(storedHours) ||
+        (typeof context?.claimsSameDay === "boolean"
+          ? context.claimsSameDay
+          : isSameDayClaim(context?.tenantClaimText))
+      : typeof context?.claimsSameDay === "boolean"
+        ? context.claimsSameDay
+        : isSameDayClaim(context?.tenantClaimText);
+
+  return {
+    effectiveOperatingHours,
+    allow247,
+    allowSameDay,
+  };
+}
+
+/**
+ * True iff the tenant's authoritative entered hours (or fallback stored
+ * section hours when no entered hours exist, or explicit non-SEO claims when
+ * no hours exist anywhere) assert 24/7 service.
+ *
+ * Precedence: authoritative `operatingHours` win over stored section hours and
+ * secondary claim text so an ordinary business-hours tenant cannot have 24/7
+ * unlocked by stale section values or stray copy.
+ */
+export function tenantClaims247(
+  context?: TenantSectionContext | null,
+  fallbackOperatingHours?: string | null,
+): boolean {
+  return resolveTenantClaimAuthority(context, fallbackOperatingHours).allow247;
+}
+
+/**
+ * True iff the tenant's entered data (or fallback stored section hours when no
+ * entered hours exist) explicitly asserts same-day service/resolution.
  */
 export function tenantClaimsSameDay(
   context?: TenantSectionContext | null,
+  fallbackOperatingHours?: string | null,
 ): boolean {
-  if (!context) return false;
-  if (typeof context.claimsSameDay === "boolean") return context.claimsSameDay;
-  return (
-    isSameDayClaim(context.operatingHours) ||
-    isSameDayClaim(context.tenantClaimText)
-  );
+  return resolveTenantClaimAuthority(context, fallbackOperatingHours)
+    .allowSameDay;
 }
 
 export function neutralizeUngated247Text(
@@ -1912,11 +1986,11 @@ export function extractTenantSectionContext(
   // authoritative hours source states ordinary business hours (not 24/7),
   // claims247 is false even if nested legacy hours or secondary text disagree.
   // Only fall back to tenantClaimText when no authoritative hours exist.
-  const claims247 = operatingHours
-    ? isRoundTheClockHoursOrClaim(operatingHours)
-    : isRoundTheClockHoursOrClaim(tenantClaimText);
-  const claimsSameDay =
-    isSameDayClaim(operatingHours) || isSameDayClaim(tenantClaimText);
+  const { allow247: claims247, allowSameDay: claimsSameDay } =
+    resolveTenantClaimAuthority({
+      operatingHours,
+      tenantClaimText,
+    });
 
   return {
     operatingHours,
@@ -2109,6 +2183,7 @@ function gateSectionContent(
 export function applyTenantContextToSections(
   sections: SectionConfig[],
   tenantContext?: TenantSectionContext,
+  fallbackOperatingHours?: string | null,
 ): SectionConfig[] {
   const enteredHours = cleanAuthoritativeHours(tenantContext?.operatingHours);
   const enteredServiceArea = cleanAuthoritativeServiceArea(
@@ -2116,40 +2191,17 @@ export function applyTenantContextToSections(
   );
   const targetLocation = cleanOptionalText(tenantContext?.targetLocation);
 
-  // Only consult non-legacy hours stored on bento-emergency when no higher-
-  // precedence entered/top-level operatingHours were provided on tenantContext.
-  let bentoStoredHours: string | null = null;
-  for (const section of sections) {
-    if (section.section !== "bento-emergency") continue;
-    const rawHours = cleanAuthoritativeHours(section.config?.operatingHours);
-    if (rawHours) {
-      bentoStoredHours = rawHours;
-      break;
-    }
-  }
-
-  const effectiveHours = enteredHours ?? bentoStoredHours;
-  // Precedence for the 24/7 gate:
-  //   1. Authoritative entered/top-level hours (`enteredHours`): when present,
-  //      they win over nested `bentoStoredHours` and secondary claim text.
-  //   2. Non-legacy `bentoStoredHours` fallback (only when `enteredHours` is absent).
-  //   3. Explicit `tenantContext.claims247` / `tenantContext.tenantClaimText`
-  //      (only when no authoritative hours source exists).
-  const allow247 = enteredHours
-    ? isRoundTheClockHoursOrClaim(enteredHours) &&
-      (typeof tenantContext?.claims247 === "boolean"
-        ? tenantContext.claims247
-        : true)
-    : bentoStoredHours
-      ? isRoundTheClockHoursOrClaim(bentoStoredHours)
-      : typeof tenantContext?.claims247 === "boolean"
-        ? tenantContext.claims247
-        : isRoundTheClockHoursOrClaim(tenantContext?.tenantClaimText);
-  const allowSameDay =
-    typeof tenantContext?.claimsSameDay === "boolean"
-      ? tenantContext.claimsSameDay
-      : isSameDayClaim(effectiveHours) ||
-        isSameDayClaim(tenantContext?.tenantClaimText);
+  // Only consult non-legacy hours stored on bento-emergency (or an explicit
+  // caller-supplied fallback) when no higher-precedence entered/top-level
+  // operatingHours were provided on tenantContext — derived via the shared
+  // `resolveTenantClaimAuthority` helper.
+  const bentoStoredHours =
+    extractStoredBentoOperatingHours(sections) ??
+    cleanAuthoritativeHours(fallbackOperatingHours);
+  const { allow247, allowSameDay } = resolveTenantClaimAuthority(
+    tenantContext,
+    bentoStoredHours,
+  );
 
   return sections.map((section) => {
     const currentConfig = { ...(section.config ?? {}) };
