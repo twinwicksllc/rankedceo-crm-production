@@ -8,6 +8,7 @@ export interface LeaderboardEntry {
   isTarget: boolean;
   badge: string; // emoji badge
   isLocal?: boolean | null; // null = unknown/unclassified, false = likely national
+  measured?: boolean; // true when built from at least one successful rank report
 }
 
 export interface KeywordResultSummary {
@@ -78,7 +79,13 @@ export function buildLeaderboard(
   competitorUrls: string[],
   rankReports: SearchRankReport[],
 ): LeaderboardEntry[] {
-  const allUrls = [targetUrl, ...competitorUrls];
+  const hasRankReports = rankReports.length > 0;
+  // Do not include competitor entries when all ranking requests failed
+  // (rankReports is empty), so unmeasured comparisons are never presented as
+  // completed competitor leaderboards.
+  const allUrls = hasRankReports
+    ? [targetUrl, ...competitorUrls]
+    : [targetUrl];
 
   const entries: LeaderboardEntry[] = allUrls.map((url) => {
     const domain = extractDomain(url);
@@ -108,6 +115,7 @@ export function buildLeaderboard(
       isTarget: url === targetUrl,
       badge: "",
       isLocal: undefined,
+      measured: hasRankReports,
     };
   });
 
@@ -130,15 +138,39 @@ export function buildLeaderboard(
 }
 
 /**
- * Returns true only when the leaderboard contains at least one non-target
- * competitor entry, meaning a competitor comparison was actually performed.
- * When no competitors were entered or discovered, `buildLeaderboard` still
- * includes the target site on its own — callers should use this helper to
- * avoid rendering "vs. Competitors" or leaderboard framing for a target-only list.
+ * Returns true only when the leaderboard contains at least one measured
+ * non-target competitor entry, meaning a competitor comparison actually had
+ * rank data. When no competitors were entered/discovered or all ranking
+ * requests failed (`rankReports` empty), `buildLeaderboard` includes only the
+ * target site — callers should use this helper to avoid rendering
+ * "vs. Competitors" or leaderboard framing for an unmeasured or target-only list.
  */
 export function hasCompetitorComparison(
-  entries: readonly Pick<LeaderboardEntry, "isTarget">[] | null | undefined,
+  entries:
+    | readonly (Pick<LeaderboardEntry, "isTarget"> &
+        Partial<Pick<LeaderboardEntry, "bestPosition" | "measured">>)[]
+    | null
+    | undefined,
 ): boolean {
   if (!Array.isArray(entries)) return false;
-  return entries.some((entry) => !entry.isTarget);
+  const hasAnyRankedEntry = entries.some(
+    (entry) =>
+      typeof entry.bestPosition === "number" &&
+      Number.isFinite(entry.bestPosition),
+  );
+  return entries.some((entry) => {
+    if (entry.isTarget) return false;
+    if (typeof entry.measured === "boolean") {
+      return entry.measured;
+    }
+    // Stored reports created before `measured` existed have no explicit flag:
+    // require actual rank data on the competitor or leaderboard so legacy
+    // failed-ranking runs (all bestPosition: null) are not treated as measured,
+    // while genuinely measured stored reports render unchanged.
+    return (
+      (typeof entry.bestPosition === "number" &&
+        Number.isFinite(entry.bestPosition)) ||
+      hasAnyRankedEntry
+    );
+  });
 }
