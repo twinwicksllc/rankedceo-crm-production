@@ -22,6 +22,26 @@ export function isGbpMeasured(gbp: GbpAnalysis | null | undefined): boolean {
   return Boolean(gbp && gbp.found && gbp.place);
 }
 
+const NOT_MEASURED_VALUE = "not measured";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function displayNapValue(value: unknown): string {
+  return nonEmptyString(value) ?? NOT_MEASURED_VALUE;
+}
+
 /**
  * Honest single-line status for Google Business Profile presence.
  * Matches what was actually measured in the Google Maps /places lookup:
@@ -29,76 +49,112 @@ export function isGbpMeasured(gbp: GbpAnalysis | null | undefined): boolean {
  */
 export function gbpStatusLabel(gbp: GbpAnalysis | null | undefined): string {
   if (!gbp) return "Not measured in this audit";
-  if (!gbp.found || !gbp.place) {
-    if (!gbp.places_checked || gbp.places_checked <= 0) {
+  if (!gbp.found || !gbp.place || !isRecord(gbp.place)) {
+    const placesChecked = finiteNumber(gbp.places_checked);
+    if (placesChecked == null || placesChecked <= 0) {
       return "Could not be measured in this audit";
     }
-    return `Not in top ${gbp.places_checked} Maps results`;
+    return `Not in top ${placesChecked} Maps results`;
   }
-  return `Listing found on Google Maps (#${gbp.place.position})`;
+  const position = finiteNumber(gbp.place.position);
+  return position != null
+    ? `Listing found on Google Maps (#${position})`
+    : "Listing found on Google Maps";
 }
 
 export function gbpSummaryLines(gbp: GbpAnalysis): string[] {
-  if (!gbp.found || !gbp.place) {
-    if (!gbp.places_checked || gbp.places_checked <= 0) {
+  if (!gbp.found || !gbp.place || !isRecord(gbp.place)) {
+    const placesChecked = finiteNumber(gbp.places_checked);
+    if (placesChecked == null || placesChecked <= 0) {
       return [
         "Google Business Profile could not be measured in this audit because Google Maps results were unavailable for this search.",
       ];
     }
+    const keyword = nonEmptyString(gbp.keyword);
     return [
-      `Your business was not in the top ${gbp.places_checked} Google Maps results for "${gbp.keyword}". That does not mean you have no Google Business Profile; Google only showed us the top results for this search.`,
+      keyword
+        ? `Your business was not in the top ${placesChecked} Google Maps results for "${keyword}". That does not mean you have no Google Business Profile; Google only showed us the top results for this search.`
+        : `Your business was not in the top ${placesChecked} Google Maps results for this search. That does not mean you have no Google Business Profile; Google only showed us the top results for this search.`,
     ];
   }
 
   const lines: string[] = [];
   const { place } = gbp;
+  const placeTitle = nonEmptyString(place.title);
+  const placePosition = finiteNumber(place.position);
+  const placeCategory = nonEmptyString(place.category);
+  const placeDetails: string[] = [];
+  if (placePosition != null) placeDetails.push(`#${placePosition}`);
+  if (placeCategory) placeDetails.push(placeCategory);
+  const detailsSuffix =
+    placeDetails.length > 0 ? ` (${placeDetails.join(", ")})` : "";
   lines.push(
-    `Listing found: ${place.title} (#${place.position}${place.category ? `, ${place.category}` : ""}).`,
+    placeTitle
+      ? `Listing found: ${placeTitle}${detailsSuffix}.`
+      : `Listing found${detailsSuffix}.`,
   );
 
-  if (gbp.completeness?.score != null) {
-    const missing: string[] = Array.isArray(gbp.completeness.missing)
-      ? (gbp.completeness.missing as unknown[]).filter(
+  const completeness = isRecord(gbp.completeness) ? gbp.completeness : null;
+  const completenessScore = completeness ? finiteNumber(completeness.score) : null;
+  if (completeness && completenessScore != null) {
+    const missing: string[] = Array.isArray(completeness.missing)
+      ? (completeness.missing as unknown[]).filter(
           (item): item is string => typeof item === "string" && item.length > 0,
         )
       : [];
     lines.push(
-      `Profile completeness: ${gbp.completeness.score}/100${missing.length > 0 ? `. Missing or weak: ${missing.join(", ")}` : ""}.`,
+      `Profile completeness: ${completenessScore}/100${missing.length > 0 ? `. Missing or weak: ${missing.join(", ")}` : ""}.`,
     );
   }
 
-  if (gbp.nap) {
-    lines.push(`Name, address and phone: ${NAP_STATUS_LABEL[gbp.nap.status]}.`);
-    if (gbp.nap.phone === "mismatch" && gbp.nap.site && gbp.nap.gbp) {
+  if (isRecord(gbp.nap)) {
+    const nap = gbp.nap;
+    const napStatusLabel =
+      typeof nap.status === "string" &&
+      Object.prototype.hasOwnProperty.call(NAP_STATUS_LABEL, nap.status)
+        ? NAP_STATUS_LABEL[nap.status as NapStatus]
+        : NAP_STATUS_LABEL.unknown;
+    lines.push(`Name, address and phone: ${napStatusLabel}.`);
+    const napSite = isRecord(nap.site) ? nap.site : null;
+    const napGbp = isRecord(nap.gbp) ? nap.gbp : null;
+    if (nap.phone === "mismatch" && napSite && napGbp) {
       lines.push(
-        `Phone on your website: ${gbp.nap.site.phone}. On Google: ${gbp.nap.gbp.phone}.`,
+        `Phone on your website: ${displayNapValue(napSite.phone)}. On Google: ${displayNapValue(napGbp.phone)}.`,
       );
     }
-    if (gbp.nap.address === "mismatch" && gbp.nap.site && gbp.nap.gbp) {
+    if (nap.address === "mismatch" && napSite && napGbp) {
       lines.push(
-        `Address on your website: ${gbp.nap.site.address}. On Google: ${gbp.nap.gbp.address}.`,
+        `Address on your website: ${displayNapValue(napSite.address)}. On Google: ${displayNapValue(napGbp.address)}.`,
       );
     }
-    if (gbp.nap.name === "mismatch" && gbp.nap.site && gbp.nap.gbp) {
+    if (nap.name === "mismatch" && napSite && napGbp) {
       lines.push(
-        `Name on your website: ${gbp.nap.site.name}. On Google: ${gbp.nap.gbp.name}.`,
+        `Name on your website: ${displayNapValue(napSite.name)}. On Google: ${displayNapValue(napGbp.name)}.`,
       );
     }
   }
 
-  const gap = gbp.review_gap;
-  if (gap && gap.target_count != null) {
-    const rating = gap.target_rating != null ? ` (rating ${gap.target_rating})` : "";
+  const gap = isRecord(gbp.review_gap) ? gbp.review_gap : null;
+  const gapTargetCount = gap ? finiteNumber(gap.target_count) : null;
+  const placeRatingCount = finiteNumber(place.rating_count);
+  if (gap && gapTargetCount != null) {
+    const gapTargetRating = finiteNumber(gap.target_rating);
+    const rating = gapTargetRating != null ? ` (rating ${gapTargetRating})` : "";
+    const compMedian = finiteNumber(gap.competitor_median_count);
+    const compCompared = finiteNumber(gap.competitors_compared);
     const versus =
-      gap.competitor_median_count != null
-        ? gap.competitors_compared === 1
-          ? `; the competitor we compared has ${gap.competitor_median_count}`
-          : `; the ${gap.competitors_compared} competitors we compared have a median of ${gap.competitor_median_count}`
-        : "";
-    lines.push(`Google reviews: ${gap.target_count}${rating}${versus}.`);
-  } else if (place.rating_count != null) {
+      compMedian != null && compCompared != null && compCompared > 0
+        ? compCompared === 1
+          ? `; the competitor we compared has ${compMedian}`
+          : `; the ${compCompared} competitors we compared have a median of ${compMedian}`
+        : compMedian != null
+          ? `; compared competitors have a median of ${compMedian}`
+          : "";
+    lines.push(`Google reviews: ${gapTargetCount}${rating}${versus}.`);
+  } else if (placeRatingCount != null) {
+    const placeRating = finiteNumber(place.rating);
     lines.push(
-      `Google reviews: ${place.rating_count}${place.rating != null ? ` (rating ${place.rating})` : ""}.`,
+      `Google reviews: ${placeRatingCount}${placeRating != null ? ` (rating ${placeRating})` : ""}.`,
     );
   }
 
