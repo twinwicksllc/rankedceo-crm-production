@@ -13,18 +13,16 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
+import { withSupabaseCookieDomain } from "@/lib/supabase/cookie-domain";
 
 function applyCookieScope(
   request: NextRequest,
   options: CookieOptions,
 ): CookieOptions {
-  const host = (request.headers.get("host") || "").split(":")[0];
-  const isProductionDomain =
-    host.endsWith(".rankedceo.com") || host === "rankedceo.com";
-
-  return isProductionDomain
-    ? { ...options, domain: ".rankedceo.com", sameSite: "lax", secure: true }
-    : options;
+  return withSupabaseCookieDomain(request.headers.get("host"), options, {
+    sameSite: "lax",
+    secure: true,
+  });
 }
 
 function resolveSafeNext(next: string, origin: string): string {
