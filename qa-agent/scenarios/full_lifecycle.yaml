@@ -254,9 +254,10 @@ steps:
     persona: client
     severity: warning
     description: 'Task 7 — StatusStrip "Your Launch Journey" SLA timeline renders'
-    # StatusStrip renders with aria-label="Website launch progress" (role=list)
-    # and an h2 heading "Your Launch Journey" inside overview-tab-content
-    selector: '[aria-label="Website launch progress"], [data-testid="overview-tab-content"] h2'
+    # StatusStrip renders with aria-label="Website launch progress". The LaunchCard
+    # ("Launch my site") renders above it on Overview, so a bare h2 selector can
+    # grab the card's heading; match the strip heading by its text instead.
+    selector: '[aria-label="Website launch progress"], [data-testid="overview-tab-content"] h2:has-text("Launch Journey")'
     timeout_ms: 10000
     intent: >
       Task 7 added StatusStrip to the portal overview tab showing the client’s
@@ -268,7 +269,7 @@ steps:
     persona: client
     severity: warning
     description: 'Task 7 — Status strip heading reads "Your Launch Journey"'
-    selector: '[data-testid="overview-tab-content"] h2, [aria-label="Website launch progress"] h2'
+    selector: '[data-testid="overview-tab-content"] h2:has-text("Launch Journey"), [aria-label="Website launch progress"] h2'
     contains: Launch Journey
     timeout_ms: 8000
     intent: >
@@ -379,9 +380,9 @@ steps:
 
   # ═══════════════════════════════════════════════════════════════════════════
   # SCENE 8: Client — Initiate Stripe Checkout (premium plan, from a Standard tenant)
-  # NOTE: StripeAdapter.fillCheckoutForm() is called by the step executor
-  # when it encounters the stripe_checkout step type in the scenario runner.
-  # For the YAML, we assert the redirect happened after the click.
+  # NOTE: checkout is a Stripe-HOSTED page. createCheckoutSession
+  # (src/lib/waas/actions/billing.ts) returns session.url and the portal
+  # redirects there; there is no checkout form on our own origin.
   # ═══════════════════════════════════════════════════════════════════════════
 
   - id: s8_client_click_upgrade_premium
@@ -397,30 +398,82 @@ steps:
       resets the tenant to Standard before this run.
 
   - id: s8_client_assert_stripe_redirect
+    type: wait_for_url
+    persona: client
+    severity: error
+    description: Redirected to Stripe-hosted checkout (test mode)
+    # wait_for_url matches the pathname only (not the host). /c/pay/cs_test_... is
+    # the path of a test-mode Checkout Session on Stripe's hosted page.
+    pattern: '^/c/pay/cs_test_'
+    timeout_ms: 30000
+    intent: Clicking Upgrade should leave the portal for the hosted Stripe checkout page
+
+  - id: s8_client_wait_for_checkout_form
     type: wait_for
     persona: client
     severity: error
-    description: Stripe checkout page loads
-    selector: 'form[data-testid="stripe-checkout-form"], [data-testid="stripe-checkout-root"], .SubmitButton, #payment-form'
+    description: Hosted checkout card form renders
+    selector: 'input#cardNumber'
     timeout_ms: 30000
-    intent: Stripe checkout page should load after clicking Upgrade
-
-  - id: s8_client_pause_for_stripe
-    type: pause
-    persona: client
-    severity: info
-    description: Brief pause for Stripe Elements to fully initialise
-    duration_ms: 2000
-    intent: >
-      Stripe Elements loads its iframe asynchronously after the checkout page renders.
-      This 2s pause prevents race conditions where the StripeAdapter tries to fill
-      card fields before the iframe is ready. In v1.5, replace with a wait_for targeting
-      the Stripe iframe selector (e.g. iframe[name^='__privateStripeFrame']).
+    intent: Stripe's hosted page renders its fields after the redirect
 
   # ═══════════════════════════════════════════════════════════════════════════
   # SCENE 9: Client — Complete Stripe Checkout
-  # (StripeAdapter fills card details via Playwright frameLocator)
+  # (test card entered directly on the hosted page; these selectors are Stripe's DOM)
   # ═══════════════════════════════════════════════════════════════════════════
+
+  - id: s9_client_fill_card_number
+    type: fill
+    persona: client
+    severity: error
+    description: Fill Stripe test card number
+    selector: 'input#cardNumber'
+    value: "4242424242424242"
+    intent: Stripe test card that always succeeds
+
+  - id: s9_client_fill_card_expiry
+    type: fill
+    persona: client
+    severity: error
+    description: Fill card expiry
+    selector: 'input#cardExpiry'
+    value: "12 / 34"
+    intent: Any future date is accepted in test mode
+
+  - id: s9_client_fill_card_cvc
+    type: fill
+    persona: client
+    severity: error
+    description: Fill card CVC
+    selector: 'input#cardCvc'
+    value: "123"
+    intent: Any 3 digits are accepted in test mode
+
+  - id: s9_client_fill_cardholder
+    type: fill
+    persona: client
+    severity: error
+    description: Fill cardholder name
+    selector: 'input#billingName'
+    value: "QA Test"
+    intent: Hosted checkout asks for the name on the card
+
+  - id: s9_client_fill_postal_code
+    type: fill
+    persona: client
+    severity: info
+    description: Fill billing postal code (shown for some countries only)
+    selector: 'input#billingPostalCode'
+    value: "80202"
+    intent: Present when the billing country requires it; info-level because it is not always shown
+
+  - id: s9_client_submit_checkout
+    type: click
+    persona: client
+    severity: error
+    description: Submit payment on the hosted page
+    selector: '[data-testid="hosted-payment-submit-button"], button.SubmitButton'
+    intent: Pay with the test card; Stripe then redirects back to the portal
 
   - id: s9_client_assert_checkout_success
     type: wait_for
@@ -430,15 +483,6 @@ steps:
     selector: '[data-testid="billing-tab-content"]'
     timeout_ms: 60000
     intent: After Stripe checkout, client should be redirected back to the billing tab
-
-  - id: s9_client_assert_success_banner
-    type: wait_for
-    persona: client
-    severity: warning
-    description: Checkout success banner is shown
-    selector: '[data-testid="checkout-success-banner"], .checkout-success, [class*="success"]'
-    timeout_ms: 10000
-    intent: A success confirmation should be visible after checkout
 
   # ═══════════════════════════════════════════════════════════════════════════
   # SCENE 10: Handoff — Client → Admin (verify subscription in DB)
@@ -536,6 +580,16 @@ steps:
     selector: '[data-testid="billing-tab-content"]'
     timeout_ms: 15000
     intent: Billing tab should load and show updated plan information
+
+  - id: s14_client_assert_no_upgrade_cards
+    type: wait_for
+    persona: client
+    severity: warning
+    description: No upgrade cards remain after the Premium checkout
+    selector: '[data-testid^="upgrade-plan-card-"]'
+    state: hidden
+    timeout_ms: 8000
+    intent: Premium is the top tier, so a processed upgrade leaves nothing to offer
 
   # ────────────────────────────────────────────────────────────────────────────────
   # SCENE 14b: F3 — the old ?approve=1 return URL no longer opens a dialog
