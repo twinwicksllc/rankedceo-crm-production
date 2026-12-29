@@ -16,6 +16,7 @@ import {
   TIER1_VARIANT_INDEX,
 } from "./tier1";
 import { runGeminiEnhancement } from "./tier2";
+import { buildInitialSiteTier2Context } from "./index";
 import { buildProfile } from "./profile";
 
 // tenant_site_variants.variant_index has CHECK (variant_index BETWEEN 1 AND 3)
@@ -713,4 +714,163 @@ test("buildProfile and buildTier1Variant render tenant-supplied services (string
   // 5. Fallback to content pack defaults ONLY when tenant provided no services
   const noServicesProfile = buildProfile(tenant);
   assert.ok(noServicesProfile.services.length > 0);
+});
+
+test("buildInitialSiteTier2Context + runGeminiEnhancement gates nested business hours and preserves entered bento values", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = "test-gemini-key";
+
+  const nestedHoursTenant = {
+    ...tenant,
+    id: "00000000-0000-4000-8000-000000000099",
+    primary_trade: "HVAC",
+    target_industry: "HVAC",
+    target_location: "Austin, TX",
+    usp: "24/7 fast service across Austin",
+    onboarding_data: {
+      operating_hours: "Mon-Fri 9AM-6PM",
+      service_area: "Austin, TX",
+    },
+    brand_config: {
+      business_name: "Austin Comfort HVAC LLC",
+      selected_template_slug: "modern",
+      contact: {
+        phone: "512-555-0142",
+        email: "owner@austincomfort.example",
+        operating_hours: "24/7",
+      },
+      bento_emergency: {
+        brands: ["Carrier", "Trane"],
+        responseMinutes: 35,
+        dispatchFee: 65,
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const modernTemplate = getTemplate("modern");
+  const tier1 = buildTier1Variant(nestedHoursTenant, modernTemplate);
+  const profile = buildProfile(nestedHoursTenant);
+  const { tenantContext, existingBento } = buildInitialSiteTier2Context(
+    nestedHoursTenant,
+    tier1.sections,
+  );
+
+  assert.equal(tenantContext.operatingHours, "Mon-Fri 9AM-6PM");
+  assert.equal(tenantContext.serviceArea, "Austin, TX");
+  assert.equal(tenantContext.claims247, false);
+  assert.deepEqual(existingBento?.brands, ["Carrier", "Trane"]);
+  assert.equal(existingBento?.responseMinutes, 35);
+  assert.equal(existingBento?.dispatchFee, 65);
+
+  let capturedPrompt = "";
+  const enhancedPayload = {
+    variantLabel: "24/7 Same-Day HVAC",
+    variantRationale: "Round-the-clock same-day repairs.",
+    sections: tier1.sections.map((s) => {
+      if (s.section === "hero") {
+        return {
+          ...s,
+          content: {
+            ...(s.content ?? {}),
+            headline: "24/7 Same-Day HVAC in Austin",
+          },
+        };
+      }
+      if (s.section === "bento-emergency") {
+        return {
+          ...s,
+          config: {
+            ...(s.config ?? {}),
+            brands: ["FakeAIBrand"],
+            responseMinutes: 15,
+            dispatchFee: 199,
+            operatingHours: "24/7",
+            serviceArea: "Nationwide",
+          },
+        };
+      }
+      return s;
+    }),
+  };
+
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      contents?: Array<{ parts?: Array<{ text?: string }> }>;
+    };
+    capturedPrompt = body.contents?.[0]?.parts?.[0]?.text ?? "";
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          { content: { parts: [{ text: JSON.stringify(enhancedPayload) }] } },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const { client, state } = createTier2FakeSupabase({
+      variantRow: {
+        id: "var-r7-1",
+        tenant_id: nestedHoursTenant.id,
+        variant_index: tier1.variantIndex,
+        status: "selected",
+        template_slug: tier1.templateSlug,
+        sections_json: tier1.sections,
+        generation_notes: "tier1_deterministic",
+        updated_at: "2026-12-28T00:00:00.000Z",
+      },
+      configRow: {
+        id: "cfg-r7-1",
+        tenant_id: nestedHoursTenant.id,
+        template_id: "tpl-modern",
+        client_selected_template_slug: "modern",
+        active_sections_json: tier1.sections,
+        updated_at: "2026-12-28T00:00:00.000Z",
+      },
+    });
+
+    await runGeminiEnhancement(
+      nestedHoursTenant.id,
+      tier1,
+      profile,
+      modernTemplate,
+      client,
+      tenantContext,
+      existingBento,
+    );
+
+    assert.equal(state.configRow.ai_enhancement_status, "completed");
+    assert.match(capturedPrompt, /Operating hours: Mon-Fri 9AM-6PM/);
+    assert.match(capturedPrompt, /Do NOT claim 24\/7/i);
+    const activeSections = state.configRow.active_sections_json as Array<{
+      section: string;
+      config?: Record<string, unknown>;
+      content?: { headline?: string };
+    }>;
+    const hero = activeSections.find((s) => s.section === "hero");
+    assert.ok(
+      !/24\s*\/\s*7|same[- ]day/i.test(hero?.content?.headline ?? ""),
+      `Expected gated headline, got: ${hero?.content?.headline ?? ""}`,
+    );
+    const bento = activeSections.find((s) => s.section === "bento-emergency");
+    assert.deepEqual(bento?.config?.brands, ["Carrier", "Trane"]);
+    assert.equal(bento?.config?.responseMinutes, 35);
+    assert.equal(bento?.config?.dispatchFee, 65);
+    assert.equal(bento?.config?.operatingHours, "Mon-Fri 9AM-6PM");
+    assert.equal(bento?.config?.serviceArea, "Austin, TX");
+    assert.ok(
+      !/24\s*\/\s*7|same[- ]day/i.test(String(state.variantRow.variant_label)),
+    );
+    assert.ok(
+      !/round[- ]the[- ]clock|same[- ]day/i.test(
+        String(state.variantRow.variant_rationale),
+      ),
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
 });
