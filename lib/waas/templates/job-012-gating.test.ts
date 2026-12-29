@@ -22,6 +22,12 @@ import {
   generateSiteVariants,
   sanitizeVariants,
 } from "@/lib/waas/services/generate-site-content";
+import { buildProfile as buildInitialSiteProfile } from "@/lib/waas/services/generate-initial-site/profile";
+import {
+  runGeminiEnhancement,
+  sanitizeTier2Sections,
+} from "@/lib/waas/services/generate-initial-site/tier2";
+import type { SiteTemplateDbClient } from "@/lib/waas/templates/site-template-db";
 import { buildExistingVariantInput } from "@/lib/waas/actions/admin/_generate-variants";
 import {
   buildEditableFields,
@@ -2596,4 +2602,623 @@ test("PR #381 R5 (5080033916): registry and generator paths agree on 24/7 and sa
       delete process.env.GEMINI_API_KEY;
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// PR #381 Copilot Review Fix Round 6 (5080131607):
+// `generate-initial-site/tier2.ts` routes initial-site Gemini prompt, section
+// sanitization, and variant metadata through the shared derivation and
+// tenant-only bento-emergency rules while preserving legitimate config fields.
+// ---------------------------------------------------------------------------
+test("PR #381 R6 (5080131607): tier2-sanitized sections for a business-hours tenant carry no 24/7 claims and no invented fee/response/brand values", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+
+  const bizTenant = makeFinalCheckPlumber({
+    operatingHours: "Mon-Fri 8AM-5PM",
+    usp: "Dependable local plumbing for Gurnee homeowners",
+  });
+  const bizCtx = extractTenantSectionContext(bizTenant);
+  const bizProfile = buildInitialSiteProfile(bizTenant);
+  const emergencyTemplate = getTemplate("emergency");
+
+  // Build realistic Tier 1 variant for the business-hours tenant (no brands,
+  // no responseMinutes, no dispatchFee; entered operating hours & serviceArea).
+  const tier1Base = buildDeterministicVariants(
+    buildProfile(bizTenant),
+    "emergency",
+    bizCtx,
+  )[0];
+  assert.ok(tier1Base, "tier1 base variant should exist");
+
+  // Raw AI payload that attempts to hallucinate 24/7 & same-day claims,
+  // fabricated reviews, AND invented bento-emergency fee/response/brands —
+  // while also carrying legitimate config fields to preserve.
+  const rawAiSections = [
+    {
+      section: "hero",
+      enabled: true,
+      order: 1,
+      config: { variant: "centered", showCta: true },
+      content: {
+        eyebrow: "24/7 Emergency Plumbing",
+        headline: "24/7 Same-Day Plumbing in Gurnee",
+        subheadline: "Reach us any time — available 24 hours a day and night.",
+        primaryCtaLabel: "Call Now — Available 24/7",
+      },
+    },
+    {
+      section: "bento-emergency",
+      enabled: true,
+      order: 2,
+      config: {
+        visualDirection: "calm",
+        emergencyLabel: "Priority Dispatch",
+        standardLabel: "Standard Scheduling",
+        operatingHours: "24/7",
+        serviceArea: "Nationwide",
+        responseMinutes: 30,
+        dispatchFee: 79,
+        brands: ["Kohler", "Moen", "Rheem"],
+      },
+      content: {
+        eyebrow: "24/7 Dispatch",
+        headline: "Same-Day Emergency Plumbing",
+      },
+    },
+    {
+      section: "services",
+      enabled: true,
+      order: 3,
+      config: {
+        columns: 2,
+        showIcons: false,
+        fallbackOperatingHours: "24/7",
+      },
+      content: {
+        headline: "24/7 Plumbing Services",
+        items: [
+          {
+            title: "24/7 Emergency Drain Clearing",
+            description: "Same-day repair available day and night.",
+          },
+        ],
+      },
+    },
+    {
+      section: "trust",
+      enabled: true,
+      order: 4,
+      config: { urgencyBadge: true, columns: 4 },
+      content: {
+        headline: "24/7 Trusted Plumbers",
+        badges: [{ label: "24/7 Response", sub: "Same-day service available" }],
+      },
+    },
+    {
+      section: "booking",
+      enabled: true,
+      order: 5,
+      config: { urgencyLabel: true, showCalendar: true },
+      content: {
+        headline: "Book 24/7 Plumbing Help",
+        primaryCtaLabel: "Book Now — Available 24/7",
+      },
+    },
+    {
+      section: "faq",
+      enabled: true,
+      order: 6,
+      config: {},
+      content: {
+        items: [
+          {
+            question: "Do you offer 24/7 emergency service?",
+            answer: "Yes, we are available 24/7 with same-day resolution.",
+          },
+        ],
+      },
+    },
+    {
+      section: "reviews",
+      enabled: true,
+      order: 7,
+      config: {},
+      content: {
+        headline: "Customer Reviews",
+        reviews: [{ author: "Fake AI User", rating: 5, text: "Amazing 24/7!" }],
+      },
+    },
+  ];
+
+  // 1. Direct sanitizeTier2Sections test (using profile + tier1.sections,
+  //    without explicit tenantContext — mirrors production Tier 2 caller).
+  const sanitizedBiz = sanitizeTier2Sections(rawAiSections, {
+    profile: bizProfile,
+    tier1Sections: tier1Base.sections,
+  });
+
+  const bizHero = sanitizedBiz.find((s) => s.section === "hero");
+  const bizBento = sanitizedBiz.find((s) => s.section === "bento-emergency");
+  const bizServices = sanitizedBiz.find((s) => s.section === "services");
+  const bizTrust = sanitizedBiz.find((s) => s.section === "trust");
+  const bizBooking = sanitizedBiz.find((s) => s.section === "booking");
+  const bizFaq = sanitizedBiz.find((s) => s.section === "faq");
+  const bizReviews = sanitizedBiz.find((s) => s.section === "reviews");
+
+  // No 24/7 or same-day claims anywhere in sanitized sections
+  const bizCopyStrings = collectAllStrings(sanitizedBiz.map((s) => s.content));
+  for (const text of bizCopyStrings) {
+    assert.ok(
+      !/24\s*\/\s*7|24\s*hours?|day\s+and\s+night|any\s*time|same[- ]day/i.test(
+        text,
+      ),
+      `Tier 2 business-hours copy must not contain ungated 24/7 or same-day claims, got: "${text}"`,
+    );
+  }
+
+  // No invented bento fee / response / brands; hours & service area restored
+  assert.equal(bizBento?.config.responseMinutes, undefined);
+  assert.equal(bizBento?.config.dispatchFee, undefined);
+  assert.equal(bizBento?.config.brands, undefined);
+  assert.equal(bizBento?.config.operatingHours, "Mon-Fri 8AM-5PM");
+  assert.equal(
+    bizBento?.config.serviceArea,
+    "Gurnee and surrounding Lake County",
+  );
+
+  // Legitimate config fields preserved across sections
+  assert.equal(bizHero?.config.variant, "centered");
+  assert.equal(bizHero?.config.showCta, true);
+  assert.equal(bizBento?.config.visualDirection, "calm");
+  assert.equal(bizBento?.config.emergencyLabel, "Priority Dispatch");
+  assert.equal(bizBento?.config.standardLabel, "Standard Scheduling");
+  assert.equal(bizServices?.config.columns, 2);
+  assert.equal(bizServices?.config.showIcons, false);
+  // AI's injected fallbackOperatingHours ("24/7") was dropped; because profile
+  // carries no entered operatingHours field, applyTenantContextToSections
+  // propagates Tier 1's stored business-hours fallback ("Mon-Fri 8AM-5PM").
+  assert.equal(bizServices?.config.fallbackOperatingHours, "Mon-Fri 8AM-5PM");
+  assert.equal(bizTrust?.config.columns, 4);
+  assert.equal(bizTrust?.config.urgencyBadge, false);
+  assert.equal(bizBooking?.config.showCalendar, true);
+  assert.equal(bizBooking?.config.urgencyLabel, false);
+  assert.equal(faqContent(bizFaq)?.items?.[0]?.question, "Do you handle emergencies?");
+  assert.equal(
+    (bizReviews?.content as Record<string, unknown> | undefined)?.reviews,
+    undefined,
+    "Tier 2 sanitizer must still strip fabricated reviews",
+  );
+
+  // When explicit tenantContext with entered hours is supplied,
+  // fallbackOperatingHours is cleared entirely (entered hours always win).
+  const sanitizedWithCtx = sanitizeTier2Sections(rawAiSections, {
+    tenantContext: bizCtx,
+    tier1Sections: tier1Base.sections,
+  });
+  assert.equal(
+    sanitizedWithCtx.find((s) => s.section === "services")?.config
+      .fallbackOperatingHours,
+    undefined,
+  );
+
+  // 2. Full runGeminiEnhancement path (mocked Gemini + fake Supabase):
+  //    proves prompt gating, section sanitization, and variant metadata gating.
+  let capturedPrompt = "";
+  const state = {
+    variantRow: {
+      id: "var-r6-1",
+      tenant_id: bizTenant.id,
+      variant_index: tier1Base.variantIndex,
+      status: "selected",
+      template_slug: tier1Base.templateSlug,
+      sections_json: tier1Base.sections,
+      variant_label: tier1Base.variantLabel,
+      variant_rationale: tier1Base.variantRationale,
+      generation_notes: "tier1_deterministic",
+      updated_at: "2026-12-28T00:00:00.000Z",
+    } as Record<string, unknown>,
+    configRow: {
+      id: "cfg-r6-1",
+      tenant_id: bizTenant.id,
+      template_id: "tpl-emergency",
+      client_selected_template_slug: "emergency",
+      active_sections_json: tier1Base.sections,
+      updated_at: "2026-12-28T00:00:00.000Z",
+    } as Record<string, unknown>,
+  };
+
+  const makeChain = (
+    onExec: (
+      filters: Array<{ col: string; val: unknown; isNull?: boolean }>,
+    ) => Promise<{ data: unknown; error: { message: string } | null }>,
+  ) => {
+    const filters: Array<{ col: string; val: unknown; isNull?: boolean }> = [];
+    const chain = {
+      eq(col: string, val: unknown) {
+        filters.push({ col, val });
+        return chain;
+      },
+      is(col: string, val: unknown) {
+        filters.push({ col, val, isNull: true });
+        return chain;
+      },
+      async maybeSingle() {
+        return onExec(filters);
+      },
+      async select() {
+        return onExec(filters);
+      },
+      then(
+        resolve: (v: unknown) => unknown,
+        reject?: (e: unknown) => unknown,
+      ) {
+        return onExec(filters).then(resolve, reject);
+      },
+    };
+    return chain;
+  };
+
+  const matches = (
+    row: Record<string, unknown>,
+    filters: Array<{ col: string; val: unknown; isNull?: boolean }>,
+  ) =>
+    filters.every((f) =>
+      f.isNull
+        ? row[f.col] === null || row[f.col] === undefined
+        : row[f.col] === f.val,
+    );
+
+  const fakeSupabase: SiteTemplateDbClient = {
+    from(table: string) {
+      if (table === "tenant_site_variants") {
+        return {
+          select() {
+            return makeChain(async (filters) => ({
+              data: matches(state.variantRow, filters)
+                ? { ...state.variantRow }
+                : null,
+              error: null,
+            }));
+          },
+          update(patch: Record<string, unknown>) {
+            return makeChain(async (filters) => {
+              if (!matches(state.variantRow, filters)) {
+                return { data: [], error: null };
+              }
+              Object.assign(state.variantRow, patch);
+              return { data: [{ id: state.variantRow.id }], error: null };
+            });
+          },
+        };
+      }
+      if (table === "tenant_site_config") {
+        return {
+          select() {
+            return makeChain(async (filters) => ({
+              data: matches(state.configRow, filters)
+                ? { ...state.configRow }
+                : null,
+              error: null,
+            }));
+          },
+          update(patch: Record<string, unknown>) {
+            return makeChain(async (filters) => {
+              if (!matches(state.configRow, filters)) {
+                return { data: [], error: null };
+              }
+              Object.assign(state.configRow, patch);
+              return { data: [{ id: state.configRow.id }], error: null };
+            });
+          },
+        };
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    },
+  };
+
+  try {
+    process.env.GEMINI_API_KEY = "test-tier2-key";
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        contents?: Array<{ parts?: Array<{ text?: string }> }>;
+      };
+      capturedPrompt = body.contents?.[0]?.parts?.[0]?.text ?? "";
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      variantLabel: "24/7 Same-Day Emergency Plumbing",
+                      variantRationale:
+                        "Available day and night for same-day emergency repairs.",
+                      sections: rawAiSections,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    await runGeminiEnhancement(
+      bizTenant.id,
+      tier1Base,
+      bizProfile,
+      emergencyTemplate,
+      fakeSupabase,
+    );
+
+    assert.equal(state.configRow.ai_enhancement_status, "completed");
+    assert.equal(state.variantRow.generation_notes, "tier2_gemini");
+    assert.match(capturedPrompt, /Do NOT claim 24\/7/i);
+    assert.match(capturedPrompt, /Do NOT claim same-day/i);
+    assert.match(capturedPrompt, /Operating hours: Mon-Fri 8AM-5PM/);
+    assert.ok(
+      !/Use urgency language throughout: "fast", "24\/7"/i.test(capturedPrompt),
+      "Tier 2 prompt must not instruct Gemini to write 24/7 copy for a business-hours tenant",
+    );
+
+    // Variant metadata is also claim-gated
+    assert.ok(
+      !/24\s*\/\s*7|same[- ]day/i.test(String(state.variantRow.variant_label)),
+      `Tier 2 variant_label must be gated, got: ${String(state.variantRow.variant_label)}`,
+    );
+    assert.ok(
+      !/day\s+and\s+night|same[- ]day/i.test(
+        String(state.variantRow.variant_rationale),
+      ),
+      `Tier 2 variant_rationale must be gated, got: ${String(state.variantRow.variant_rationale)}`,
+    );
+
+    // Persisted active_sections_json has no 24/7 claims and no invented fee/response/brands
+    const persisted = state.configRow.active_sections_json as SectionConfig[];
+    const persistedBento = persisted.find(
+      (s) => s.section === "bento-emergency",
+    );
+    assert.equal(persistedBento?.config.responseMinutes, undefined);
+    assert.equal(persistedBento?.config.dispatchFee, undefined);
+    assert.equal(persistedBento?.config.brands, undefined);
+    assert.equal(persistedBento?.config.operatingHours, "Mon-Fri 8AM-5PM");
+    assert.equal(persistedBento?.config.visualDirection, "calm");
+    for (const text of collectAllStrings(persisted.map((s) => s.content))) {
+      assert.ok(
+        !/24\s*\/\s*7|24\s*hours?|day\s+and\s+night|any\s*time|same[- ]day/i.test(
+          text,
+        ),
+        `Persisted Tier 2 copy must be claim-gated, got: "${text}"`,
+      );
+    }
+
+    // 3. Tenant WITH entered bento values + 24/7 hours keeps tenant-entered
+    //    values (never replaced by AI) and preserves authorized 24/7 copy.
+    const tier1WithTenantBento: SectionConfig[] = [
+      {
+        section: "bento-emergency",
+        enabled: true,
+        order: 1,
+        config: {
+          operatingHours: "24/7",
+          responseMinutes: 40,
+          dispatchFee: 65,
+          brands: ["Navien", "Rinnai"],
+          serviceArea: "Lake County, IL",
+        },
+      },
+    ];
+    const sanitized247 = sanitizeTier2Sections(rawAiSections, {
+      tier1Sections: tier1WithTenantBento,
+    });
+    const bento247 = sanitized247.find((s) => s.section === "bento-emergency");
+    assert.equal(bento247?.config.responseMinutes, 40);
+    assert.equal(bento247?.config.dispatchFee, 65);
+    assert.deepEqual(bento247?.config.brands, ["Navien", "Rinnai"]);
+    assert.equal(bento247?.config.operatingHours, "24/7");
+    assert.equal(bento247?.config.visualDirection, "calm");
+    assert.match(
+      heroContent(sanitized247.find((s) => s.section === "hero"))?.headline ??
+        "",
+      /24\/7/,
+    );
+    // Same-day was still not authorized, so Same-Day is neutralized
+    assert.ok(
+      !/same[- ]day/i.test(
+        heroContent(sanitized247.find((s) => s.section === "hero"))?.headline ??
+          "",
+      ),
+    );
+    assert.equal(
+      sanitized247.find((s) => s.section === "trust")?.config.urgencyBadge,
+      true,
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey !== undefined) {
+      process.env.GEMINI_API_KEY = prevKey;
+    } else {
+      delete process.env.GEMINI_API_KEY;
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PR #381 Copilot Review Fix Round 6 (5080131641):
+// `ServiceGrid` uses the single shared `resolveTenantClaimAuthority` derivation
+// including the non-legacy stored `bento-emergency.config.operatingHours`
+// fallback when no entered hours exist, so renderer and generation agree.
+// ---------------------------------------------------------------------------
+test("PR #381 R6 (5080131641): ServiceGrid fallback decision matches shared derivation for stored-24/7-no-entered-hours and entered-business-hours", () => {
+  const claimBearingServicesContent = {
+    items: [
+      {
+        title: "24/7 Emergency Drain Clearing",
+        description: "Same-day repair available day and night.",
+      },
+    ],
+  };
+
+  const makePageSections = (bentoHours: string): SectionConfig[] => [
+    {
+      section: "bento-emergency",
+      enabled: true,
+      order: 1,
+      config: { operatingHours: bentoHours },
+    },
+    {
+      section: "services",
+      enabled: true,
+      order: 2,
+      config: { columns: 3, showIcons: true },
+      content: claimBearingServicesContent,
+    },
+  ];
+
+  // Case 1: Stored "24/7" + NO entered hours on tenant.
+  // Shared derivation authorizes 24/7 via stored fallback (and keeps same-day false).
+  const noEnteredHoursTenant = makeFinalCheckPlumber({
+    operatingHours: null,
+    usp: "Dependable local plumbing for Gurnee homeowners",
+  }) as unknown as ResolvedTenant;
+  const noEnteredCtx = extractTenantSectionContext(noEnteredHoursTenant);
+  const stored247Sections = makePageSections("24/7");
+
+  assert.deepEqual(resolveTenantClaimAuthority(noEnteredCtx, "24/7"), {
+    effectiveOperatingHours: "24/7",
+    allow247: true,
+    allowSameDay: false,
+  });
+
+  // (1a) Renderer path through applyTenantContextToSections -> SectionRenderer -> ServiceGrid({ config })
+  const applied247 = applyTenantContextToSections(
+    stored247Sections,
+    noEnteredCtx,
+  );
+  const appliedServices247 = applied247.find((s) => s.section === "services");
+  assert.equal(appliedServices247?.config.fallbackOperatingHours, "24/7");
+  const itemsViaAppliedConfig = resolveServiceGridItems(
+    noEnteredHoursTenant,
+    claimBearingServicesContent,
+    { config: appliedServices247?.config },
+  );
+  assert.equal(itemsViaAppliedConfig[0]?.label, "24/7 Emergency Drain Clearing");
+  assert.match(itemsViaAppliedConfig[0]?.description ?? "", /day and night/i);
+  assert.ok(
+    !/same[- ]day/i.test(itemsViaAppliedConfig[0]?.description ?? ""),
+    "Ungated same-day must remain neutralized when stored hours only say 24/7",
+  );
+
+  // (1b) Direct sections / fallbackOperatingHours passed to resolveServiceGridItems
+  const itemsViaSections = resolveServiceGridItems(
+    noEnteredHoursTenant,
+    claimBearingServicesContent,
+    stored247Sections,
+  );
+  assert.equal(itemsViaSections[0]?.label, "24/7 Emergency Drain Clearing");
+
+  const itemsViaDirectFallback = resolveServiceGridItems(
+    noEnteredHoursTenant,
+    claimBearingServicesContent,
+    "24/7",
+  );
+  assert.equal(itemsViaDirectFallback[0]?.label, "24/7 Emergency Drain Clearing");
+
+  // (1c) Stored "24/7 Same-Day Service" authorizes both 24/7 and same-day
+  const stored247SameDay = makePageSections("24/7 Same-Day Service");
+  assert.deepEqual(
+    resolveTenantClaimAuthority(noEnteredCtx, "24/7 Same-Day Service"),
+    {
+      effectiveOperatingHours: "24/7 Same-Day Service",
+      allow247: true,
+      allowSameDay: true,
+    },
+  );
+  const items247SameDay = resolveServiceGridItems(
+    noEnteredHoursTenant,
+    claimBearingServicesContent,
+    stored247SameDay,
+  );
+  assert.equal(items247SameDay[0]?.label, "24/7 Emergency Drain Clearing");
+  assert.match(items247SameDay[0]?.description ?? "", /Same-day/i);
+
+  // Case 2: Stored "24/7" + entered business hours ("Mon-Fri 8AM-5PM").
+  // Shared derivation lets entered business hours win over stored "24/7".
+  const enteredBizTenant = makeFinalCheckPlumber({
+    operatingHours: "Mon-Fri 8AM-5PM",
+    usp: "Dependable local plumbing for Gurnee homeowners",
+  }) as unknown as ResolvedTenant;
+  const enteredBizCtx = extractTenantSectionContext(enteredBizTenant);
+  assert.deepEqual(resolveTenantClaimAuthority(enteredBizCtx, "24/7"), {
+    effectiveOperatingHours: "Mon-Fri 8AM-5PM",
+    allow247: false,
+    allowSameDay: false,
+  });
+
+  // (2a) Renderer path through applyTenantContextToSections clears fallbackOperatingHours
+  const appliedBiz = applyTenantContextToSections(
+    stored247Sections,
+    enteredBizCtx,
+  );
+  const appliedServicesBiz = appliedBiz.find((s) => s.section === "services");
+  assert.equal(appliedServicesBiz?.config.fallbackOperatingHours, undefined);
+  const bizItemsViaConfig = resolveServiceGridItems(
+    enteredBizTenant,
+    claimBearingServicesContent,
+    { config: appliedServicesBiz?.config },
+  );
+  assert.equal(bizItemsViaConfig[0]?.label, "Emergency Drain Clearing");
+  assert.ok(
+    !/24\s*\/\s*7|day\s+and\s+night|same[- ]day/i.test(
+      bizItemsViaConfig[0]?.description ?? "",
+    ),
+  );
+
+  // (2b) Even if stale stored-"24/7" sections or fallbackOperatingHours are passed
+  //      directly, entered business hours still win via resolveTenantClaimAuthority.
+  const bizItemsViaSections = resolveServiceGridItems(
+    enteredBizTenant,
+    claimBearingServicesContent,
+    stored247Sections,
+  );
+  assert.equal(bizItemsViaSections[0]?.label, "Emergency Drain Clearing");
+  assert.ok(
+    !/24\s*\/\s*7|day\s+and\s+night|same[- ]day/i.test(
+      bizItemsViaSections[0]?.description ?? "",
+    ),
+  );
+
+  const bizItemsViaStaleFallback = resolveServiceGridItems(
+    enteredBizTenant,
+    claimBearingServicesContent,
+    { config: { fallbackOperatingHours: "24/7" }, fallbackOperatingHours: "24/7" },
+  );
+  assert.equal(bizItemsViaStaleFallback[0]?.label, "Emergency Drain Clearing");
+
+  // (2c) Legacy stored placeholder ("24/7 Priority Support") + no entered hours
+  //      must NOT authorize 24/7 in either resolveTenantClaimAuthority or ServiceGrid.
+  const legacySections = makePageSections("24/7 Priority Support");
+  assert.deepEqual(
+    resolveTenantClaimAuthority(noEnteredCtx, "24/7 Priority Support"),
+    {
+      effectiveOperatingHours: null,
+      allow247: false,
+      allowSameDay: false,
+    },
+  );
+  const legacyItems = resolveServiceGridItems(
+    noEnteredHoursTenant,
+    claimBearingServicesContent,
+    legacySections,
+  );
+  assert.equal(legacyItems[0]?.label, "Emergency Drain Clearing");
+  assert.ok(
+    !/24\s*\/\s*7|day\s+and\s+night|same[- ]day/i.test(
+      legacyItems[0]?.description ?? "",
+    ),
+  );
 });
