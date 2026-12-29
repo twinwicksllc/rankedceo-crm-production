@@ -11,6 +11,7 @@ import {
   isSameDayClaim,
   neutralizeUngated247Text,
   neutralizeUngatedSameDayStepTitle,
+  neutralizeUngatedSameDayText,
   resolveSections,
   resolveTenantClaimAuthority,
   tenantClaims247,
@@ -20,11 +21,16 @@ import {
   buildDeterministicVariants,
   buildProfile,
   extractExistingBentoConfig,
+  gateVariantMetadataText,
   generateSiteVariants,
   sanitizeVariants,
 } from "@/lib/waas/services/generate-site-content";
 import { buildInitialSiteTier2Context } from "@/lib/waas/services/generate-initial-site";
 import { buildProfile as buildInitialSiteProfile } from "@/lib/waas/services/generate-initial-site/profile";
+import {
+  buildTier1Variant,
+  persistTier1Variant,
+} from "@/lib/waas/services/generate-initial-site/tier1";
 import {
   runGeminiEnhancement,
   sanitizeTier2Sections,
@@ -2998,8 +3004,11 @@ test("PR #381 R6 (5080131607): tier2-sanitized sections for a business-hours ten
       );
     }
 
-    // 3. Tenant WITH entered bento values + 24/7 hours keeps tenant-entered
-    //    values (never replaced by AI) and preserves authorized 24/7 copy.
+    // 3. Tenant WITH entered bento values + 24/7 stored hours (and supplied
+    //    blank-hours tenantContext — per PR #381 R8 5080908068, stored-value
+    //    fallback authority applies only when tenantContext is supplied) keeps
+    //    tenant-entered values (never replaced by AI) and preserves authorized
+    //    24/7 copy.
     const tier1WithTenantBento: SectionConfig[] = [
       {
         section: "bento-emergency",
@@ -3014,7 +3023,11 @@ test("PR #381 R6 (5080131607): tier2-sanitized sections for a business-hours ten
         },
       },
     ];
+    const blankHoursCtx = extractTenantSectionContext(
+      makeFinalCheckPlumber({ operatingHours: null }),
+    );
     const sanitized247 = sanitizeTier2Sections(rawAiSections, {
+      tenantContext: blankHoursCtx,
       tier1Sections: tier1WithTenantBento,
     });
     const bento247 = sanitized247.find((s) => s.section === "bento-emergency");
@@ -3038,6 +3051,21 @@ test("PR #381 R6 (5080131607): tier2-sanitized sections for a business-hours ten
     assert.equal(
       sanitized247.find((s) => s.section === "trust")?.config.urgencyBadge,
       true,
+    );
+
+    // Without tenantContext/profile, stored "24/7" stays conservative (neutral copy)
+    const sanitizedNoCtx = sanitizeTier2Sections(rawAiSections, {
+      tier1Sections: tier1WithTenantBento,
+    });
+    assert.ok(
+      !/24\s*\/\s*7/i.test(
+        heroContent(sanitizedNoCtx.find((s) => s.section === "hero"))
+          ?.headline ?? "",
+      ),
+    );
+    assert.equal(
+      sanitizedNoCtx.find((s) => s.section === "trust")?.config.urgencyBadge,
+      false,
     );
   } finally {
     globalThis.fetch = prevFetch;
@@ -3769,4 +3797,569 @@ test("PR #381 R7 (5080234529): initial-site caller context matches generate-site
       delete process.env.GEMINI_API_KEY;
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// 25. PR #381 R8 (5080907995): Claim sanitizer preserves negated copy
+//     byte-identical while neutralizing affirmative assertions in the same
+//     section and across every shared helper.
+// ---------------------------------------------------------------------------
+
+test("PR #381 R8 (5080907995): negated availability copy survives byte-identical while affirmative claims in the same section are neutralized", () => {
+  const negated247Copies = [
+    "We do not offer 24/7 service.",
+    "Our shop does not offer 24/7 emergency dispatch.",
+    "Emergency 24/7 service is not available.",
+    "We are not available 24/7.",
+    "No 24/7 service — call during business hours.",
+    "We never offer 24/7 or day and night coverage.",
+    "Our crew isn't available 24/7.",
+    "We aren't open 24 hours.",
+    "We don't offer 24/7 dispatch.",
+    "We don\u2019t provide 24-hour coverage.",
+    "We are closed 24/7 on major holidays.",
+    "24/7 dispatch is closed overnight.",
+    "  We do not offer 24/7 service.  ",
+  ];
+
+  for (const sample of negated247Copies) {
+    assert.strictEqual(
+      neutralizeUngated247Text(sample, "body"),
+      sample,
+      `body sanitizer must preserve negated copy byte-identical: ${sample}`,
+    );
+    assert.strictEqual(
+      neutralizeUngated247Text(sample, "heading"),
+      sample,
+      `heading sanitizer must preserve negated copy byte-identical: ${sample}`,
+    );
+    assert.strictEqual(
+      neutralizeUngated247Text(sample, "cta"),
+      sample,
+      `cta sanitizer must preserve negated copy byte-identical: ${sample}`,
+    );
+    assert.strictEqual(
+      gateVariantMetadataText(sample, "body", false, false),
+      sample,
+      `gateVariantMetadataText must preserve negated copy byte-identical: ${sample}`,
+    );
+    assert.equal(
+      isRoundTheClockHoursOrClaim(sample),
+      false,
+      `negated copy must never unlock isRoundTheClockHoursOrClaim: ${sample}`,
+    );
+  }
+
+  const negatedSameDayCopies = [
+    "We do not offer same-day service.",
+    "Same-day repairs are not available.",
+    "No same-day appointments on weekends.",
+    "We never guarantee same-day resolution.",
+    "Same-Day Resolution Is Not Offered",
+  ];
+  for (const sample of negatedSameDayCopies) {
+    assert.strictEqual(
+      neutralizeUngatedSameDayText(sample),
+      sample,
+      `same-day sanitizer must preserve negated copy byte-identical: ${sample}`,
+    );
+    assert.strictEqual(
+      neutralizeUngatedSameDayStepTitle(sample),
+      sample,
+      `same-day step sanitizer must preserve negated copy byte-identical: ${sample}`,
+    );
+    assert.equal(
+      isSameDayClaim(sample),
+      false,
+      `negated same-day copy must never unlock isSameDayClaim: ${sample}`,
+    );
+  }
+
+  // Mixed sentences: negated clause stays byte-identical while separate
+  // affirmative clause in the same string is neutralized.
+  assert.strictEqual(
+    neutralizeUngated247Text(
+      "We do not offer 24/7 service. Reach us any time for quotes.",
+      "body",
+    ),
+    "We do not offer 24/7 service. Contact us for urgent help for quotes.",
+  );
+  assert.strictEqual(
+    neutralizeUngated247Text(
+      "Closed Sundays, but available 24/7 Mon-Fri.",
+      "body",
+    ),
+    "Closed Sundays, but available during business hours Mon-Fri.",
+  );
+  assert.strictEqual(
+    neutralizeUngated247Text("No hidden fees — Available 24/7", "cta"),
+    "No hidden fees",
+  );
+
+  // Mixed section: negated copy AND affirmative claims in the SAME sections
+  const bizTenant = makeFinalCheckPlumber({
+    operatingHours: "Mon-Fri 8AM-5PM",
+  });
+  const bizCtx = extractTenantSectionContext(bizTenant);
+
+  const mixedSections: SectionConfig[] = [
+    {
+      section: "hero",
+      enabled: true,
+      order: 1,
+      config: { variant: "emergency" },
+      content: {
+        eyebrow: "24/7 Plumbing — Gurnee, IL",
+        headline: "We do not offer 24/7 service",
+        subheadline:
+          "Our office does not offer 24/7 dispatch, and same-day repairs are not available.",
+        primaryCtaLabel: "Book Now — Available 24/7",
+      },
+    },
+    {
+      section: "faq",
+      enabled: true,
+      order: 2,
+      config: {},
+      content: {
+        items: [
+          {
+            question: "Do you offer 24/7 emergency service?",
+            answer:
+              "No, we do not offer 24/7 service. We are open Mon-Fri 8AM-5PM.",
+          },
+          {
+            question: "Why don't you offer 24/7 service?",
+            answer: "We focus on scheduled weekday care and are closed overnight.",
+          },
+          {
+            question: "Do you offer 24/7 emergency service?",
+            answer:
+              "Yes — Final Check Plumbing LLC responds to emergency calls day and night.",
+          },
+        ],
+      },
+    },
+    {
+      section: "how-it-works",
+      enabled: true,
+      order: 3,
+      config: {},
+      content: {
+        steps: [
+          {
+            title: "No Same-Day Resolve",
+            description: "We do not offer same-day service on standard calls.",
+          },
+          {
+            title: "Same-Day Resolve",
+            description: "Same-day repair for every call.",
+          },
+        ],
+      },
+    },
+  ];
+
+  const gated = applyTenantContextToSections(mixedSections, bizCtx);
+  const hero = heroContent(gated.find((s) => s.section === "hero"));
+  assert.strictEqual(hero?.eyebrow, "Plumbing — Gurnee, IL");
+  assert.strictEqual(hero?.headline, "We do not offer 24/7 service");
+  assert.strictEqual(
+    hero?.subheadline,
+    "Our office does not offer 24/7 dispatch, and same-day repairs are not available.",
+  );
+  assert.strictEqual(hero?.primaryCtaLabel, "Book Now");
+
+  const faq = faqContent(gated.find((s) => s.section === "faq"));
+  assert.strictEqual(
+    faq?.items?.[0]?.question,
+    "Do you offer 24/7 emergency service?",
+  );
+  assert.strictEqual(
+    faq?.items?.[0]?.answer,
+    "No, we do not offer 24/7 service. We are open Mon-Fri 8AM-5PM.",
+  );
+  assert.strictEqual(
+    faq?.items?.[1]?.question,
+    "Why don't you offer 24/7 service?",
+  );
+  assert.strictEqual(
+    faq?.items?.[1]?.answer,
+    "We focus on scheduled weekday care and are closed overnight.",
+  );
+  assert.strictEqual(faq?.items?.[2]?.question, "Do you handle emergencies?");
+  assert.strictEqual(
+    faq?.items?.[2]?.answer,
+    "Call us and we'll help as quickly as we can during our business hours.",
+  );
+
+  const how = howItWorksContent(gated.find((s) => s.section === "how-it-works"));
+  assert.strictEqual(how?.steps?.[0]?.title, "No Same-Day Resolve");
+  assert.strictEqual(
+    how?.steps?.[0]?.description,
+    "We do not offer same-day service on standard calls.",
+  );
+  assert.strictEqual(how?.steps?.[1]?.title, "We Resolve It");
+  assert.strictEqual(how?.steps?.[1]?.description, "Prompt repair for every call.");
+
+  // ServiceGrid shares the same negation guard
+  const gridItems = resolveServiceGridItems(
+    bizTenant as unknown as ResolvedTenant,
+    {
+      items: [
+        {
+          title: "Scheduled Plumbing",
+          description: "We do not offer 24/7 service or same-day dispatch.",
+        },
+        {
+          title: "24/7 Emergency Plumbing",
+          description: "Available day and night for same-day drain clearing.",
+        },
+      ],
+    },
+  );
+  assert.strictEqual(gridItems[0]?.label, "Scheduled Plumbing");
+  assert.strictEqual(
+    gridItems[0]?.description,
+    "We do not offer 24/7 service or same-day dispatch.",
+  );
+  assert.strictEqual(gridItems[1]?.label, "Emergency Plumbing");
+  assert.ok(
+    !/day\s+and\s+night|same[- ]day/i.test(gridItems[1]?.description ?? ""),
+    `Affirmative ServiceGrid item must still be neutralized: ${gridItems[1]?.description ?? ""}`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 26. PR #381 R8 (5080908034): Tier 1 variant for a business-hours tenant is
+//     gated through applyTenantContextToSections BEFORE persistence.
+// ---------------------------------------------------------------------------
+
+test("PR #381 R8 (5080908034): buildTier1Variant + persistTier1Variant for a business-hours tenant persists without 24/7 or same-day assertions", async () => {
+  const bizTenant = {
+    ...makeFinalCheckPlumber({
+      operatingHours: null,
+      usp: "Dependable weekday plumbing across Lake County",
+    }),
+    onboarding_data: {
+      operating_hours: "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+      service_area: "Gurnee and surrounding Lake County",
+    },
+    brand_config: {
+      ...makeFinalCheckPlumber().brand_config,
+      contact: {
+        ...makeFinalCheckPlumber().brand_config.contact,
+        operating_hours: "24/7",
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const emergencyTemplate = getTemplate("emergency");
+  const tier1 = buildTier1Variant(bizTenant, emergencyTemplate);
+
+  const persisted: {
+    variantRow: Record<string, unknown> | null;
+    configRow: Record<string, unknown> | null;
+  } = { variantRow: null, configRow: null };
+
+  const fakeClient: SiteTemplateDbClient = {
+    from(table: string) {
+      if (table === "tenant_site_variants") {
+        return {
+          async upsert(payload: Record<string, unknown>) {
+            persisted.variantRow = payload;
+            return { error: null };
+          },
+        };
+      }
+      if (table === "site_templates") {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  async maybeSingle() {
+                    return {
+                      data: { id: "tpl-emergency", slug: "emergency" },
+                      error: null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === "tenant_site_config") {
+        return {
+          async upsert(payload: Record<string, unknown>) {
+            persisted.configRow = payload;
+            return { error: null };
+          },
+        };
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    },
+  };
+
+  await persistTier1Variant(bizTenant.id, tier1, fakeClient);
+
+  const variantSections = persisted.variantRow?.sections_json as SectionConfig[];
+  const activeSections = persisted.configRow
+    ?.active_sections_json as SectionConfig[];
+  assert.ok(Array.isArray(variantSections) && variantSections.length > 0);
+  assert.deepEqual(activeSections, variantSections);
+
+  const forbidden =
+    /\b(?:24\s*\/\s*7|24\s*hours?|day\s+and\s+night|any\s*time|same[- ]day)\b/i;
+
+  for (const section of activeSections) {
+    const serializedContent = JSON.stringify(section.content ?? {});
+    assert.ok(
+      !forbidden.test(serializedContent),
+      `Tier 1 persisted section "${section.section}" leaked ungated claim: ${serializedContent}`,
+    );
+  }
+
+  assert.equal(
+    activeSections.find((s) => s.section === "trust")?.config.urgencyBadge,
+    false,
+  );
+  assert.equal(
+    activeSections.find((s) => s.section === "booking")?.config.urgencyLabel,
+    false,
+  );
+  assert.equal(
+    activeSections.find((s) => s.section === "bento-emergency")?.config
+      .operatingHours,
+    "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+  );
+  assert.equal(
+    activeSections.find((s) => s.section === "bento-emergency")?.config
+      .serviceArea,
+    "Gurnee and surrounding Lake County",
+  );
+  assert.equal(
+    faqContent(activeSections.find((s) => s.section === "faq"))?.items?.[0]
+      ?.question,
+    "Do you handle emergencies?",
+  );
+  assert.equal(
+    howItWorksContent(activeSections.find((s) => s.section === "how-it-works"))
+      ?.steps?.[2]?.title,
+    "We Resolve It",
+  );
+
+  // Control: 24/7 tenant keeps 24/7 assertions in Tier 1 while ungated same-day stays neutral
+  const roundClockTenant = makeFinalCheckPlumber({ operatingHours: "24/7" });
+  const tier1RoundClock = buildTier1Variant(roundClockTenant, emergencyTemplate);
+  assert.equal(
+    tier1RoundClock.sections.find((s) => s.section === "trust")?.config
+      .urgencyBadge,
+    true,
+  );
+  assert.equal(
+    tier1RoundClock.sections.find((s) => s.section === "booking")?.config
+      .urgencyLabel,
+    true,
+  );
+  assert.match(
+    heroContent(tier1RoundClock.sections.find((s) => s.section === "hero"))
+      ?.eyebrow ?? "",
+    /24\/7/,
+  );
+  assert.equal(
+    howItWorksContent(
+      tier1RoundClock.sections.find((s) => s.section === "how-it-works"),
+    )?.steps?.[2]?.title,
+    "We Resolve It",
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 27. PR #381 R8 (5080908068): Conservative no-context fallback — omitting
+//     tenantContext never unlocks claims from stored "24/7" bento hours, while
+//     supplying tenantContext preserves Rounds 5-7 fallback & precedence.
+// ---------------------------------------------------------------------------
+
+test("PR #381 R8 (5080908068): resolveSections without tenantContext does not unlock claims from stored '24/7', while with tenantContext still does", () => {
+  // Direct helper checks: undefined / null context is always conservative
+  assert.deepEqual(resolveTenantClaimAuthority(undefined, "24/7"), {
+    effectiveOperatingHours: null,
+    allow247: false,
+    allowSameDay: false,
+  });
+  assert.deepEqual(resolveTenantClaimAuthority(null, "24/7 Same-Day Service"), {
+    effectiveOperatingHours: null,
+    allow247: false,
+    allowSameDay: false,
+  });
+  assert.equal(tenantClaims247(undefined, "24/7"), false);
+  assert.equal(tenantClaimsSameDay(undefined, "24/7 Same-Day Service"), false);
+
+  const emergencyTemplate = getTemplate("emergency");
+  const stored247Overrides: SectionConfig[] = [
+    {
+      section: "bento-emergency",
+      enabled: true,
+      order: 1,
+      config: { operatingHours: "24/7" },
+    },
+    {
+      section: "hero",
+      enabled: true,
+      order: 2,
+      config: { variant: "emergency" },
+      content: {
+        eyebrow: "24/7 Plumbing — Gurnee, IL",
+        headline: "24/7 Emergency Plumbing",
+        subheadline: "Reach us any time — we respond fast.",
+        primaryCtaLabel: "Book Now — Available 24/7",
+      },
+    },
+    {
+      section: "trust",
+      enabled: true,
+      order: 3,
+      config: { variant: "full-width", urgencyBadge: true },
+    },
+    {
+      section: "services",
+      enabled: true,
+      order: 4,
+      config: { columns: 2, showIcons: true },
+    },
+    {
+      section: "booking",
+      enabled: true,
+      order: 5,
+      config: { variant: "modal-trigger", urgencyLabel: true },
+      content: { primaryCtaLabel: "Book Now — Available 24/7" },
+    },
+    {
+      section: "faq",
+      enabled: true,
+      order: 6,
+      config: {},
+      content: {
+        items: [
+          {
+            question: "Do you offer 24/7 emergency service?",
+            answer: "Yes — we respond day and night.",
+          },
+        ],
+      },
+    },
+    {
+      section: "how-it-works",
+      enabled: true,
+      order: 7,
+      config: {},
+      content: {
+        steps: [
+          { title: "Same-Day Resolve", description: "Same-day repair." },
+        ],
+      },
+    },
+  ];
+
+  // 1. resolveSections WITHOUT tenantContext (e.g. sitemap route) -> conservative neutral copy
+  const resolvedNoCtx = resolveSections(
+    emergencyTemplate.default_layout_json,
+    stored247Overrides,
+  );
+  const noCtxHero = heroContent(
+    resolvedNoCtx.find((s) => s.section === "hero"),
+  );
+  assert.strictEqual(noCtxHero?.eyebrow, "Plumbing — Gurnee, IL");
+  assert.strictEqual(noCtxHero?.headline, "Emergency Plumbing");
+  assert.strictEqual(noCtxHero?.primaryCtaLabel, "Book Now");
+  assert.ok(!/any\s*time|24\s*\/\s*7/i.test(noCtxHero?.subheadline ?? ""));
+  assert.equal(
+    resolvedNoCtx.find((s) => s.section === "trust")?.config.urgencyBadge,
+    false,
+  );
+  assert.equal(
+    resolvedNoCtx.find((s) => s.section === "booking")?.config.urgencyLabel,
+    false,
+  );
+  assert.equal(
+    bookingContent(resolvedNoCtx.find((s) => s.section === "booking"))
+      ?.primaryCtaLabel,
+    "Book Now",
+  );
+  assert.equal(
+    faqContent(resolvedNoCtx.find((s) => s.section === "faq"))?.items?.[0]
+      ?.question,
+    "Do you handle emergencies?",
+  );
+  assert.equal(
+    howItWorksContent(resolvedNoCtx.find((s) => s.section === "how-it-works"))
+      ?.steps?.[0]?.title,
+    "We Resolve It",
+  );
+  assert.equal(
+    resolvedNoCtx.find((s) => s.section === "services")?.config
+      .fallbackOperatingHours,
+    undefined,
+    "No-context resolveSections must not propagate fallbackOperatingHours onto services config",
+  );
+
+  // 2. Exact same call WITH tenantContext supplied (blank entered hours) -> stored "24/7" STILL unlocks 24/7
+  const blankCtx = extractTenantSectionContext(
+    makeFinalCheckPlumber({ operatingHours: null }),
+  );
+  const resolvedWithCtx = resolveSections(
+    emergencyTemplate.default_layout_json,
+    stored247Overrides,
+    blankCtx,
+  );
+  const withCtxHero = heroContent(
+    resolvedWithCtx.find((s) => s.section === "hero"),
+  );
+  assert.strictEqual(withCtxHero?.eyebrow, "24/7 Plumbing — Gurnee, IL");
+  assert.strictEqual(withCtxHero?.headline, "24/7 Emergency Plumbing");
+  assert.strictEqual(withCtxHero?.primaryCtaLabel, "Book Now — Available 24/7");
+  assert.equal(
+    resolvedWithCtx.find((s) => s.section === "trust")?.config.urgencyBadge,
+    true,
+  );
+  assert.equal(
+    resolvedWithCtx.find((s) => s.section === "booking")?.config.urgencyLabel,
+    true,
+  );
+  assert.equal(
+    faqContent(resolvedWithCtx.find((s) => s.section === "faq"))?.items?.[0]
+      ?.question,
+    "Do you offer 24/7 emergency service?",
+  );
+  assert.equal(
+    resolvedWithCtx.find((s) => s.section === "services")?.config
+      .fallbackOperatingHours,
+    "24/7",
+  );
+
+  // 3. Exact same call WITH business-hours tenantContext -> entered hours still win over stored "24/7"
+  const bizCtx = extractTenantSectionContext(
+    makeFinalCheckPlumber({ operatingHours: "Mon-Fri 8AM-5PM" }),
+  );
+  const resolvedBizCtx = resolveSections(
+    emergencyTemplate.default_layout_json,
+    stored247Overrides,
+    bizCtx,
+  );
+  assert.equal(
+    resolvedBizCtx.find((s) => s.section === "bento-emergency")?.config
+      .operatingHours,
+    "Mon-Fri 8AM-5PM",
+  );
+  assert.equal(
+    resolvedBizCtx.find((s) => s.section === "trust")?.config.urgencyBadge,
+    false,
+  );
+  assert.equal(
+    resolvedBizCtx.find((s) => s.section === "services")?.config
+      .fallbackOperatingHours,
+    undefined,
+  );
 });
