@@ -1579,31 +1579,190 @@ export interface TenantSectionContext {
 }
 
 const ROUND_THE_CLOCK_CLAIM_RE =
-  /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|open\s+24\b)/i;
+  /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|open\s+24\b)/gi;
 
 const UNGATED_247_COPY_RE =
-  /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|day\s+and\s+night|day\s+or\s+night|any\s*time)\b/i;
+  /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|day\s+and\s+night|day\s+or\s+night|any\s*time)\b/gi;
 
-const SAME_DAY_CLAIM_RE = /\bsame[- ]day\b/i;
+const SAME_DAY_CLAIM_RE = /\bsame[- ]day\b/gi;
+
+const NEGATION_PREFIX_WINDOW = 64;
+const NEGATION_SUFFIX_WINDOW = 48;
+
+const PRE_NEGATION_RE =
+  /\b(?:do\s+not|does\s+not|did\s+not|don't|doesn't|didn't|is\s+not|are\s+not|am\s+not|was\s+not|were\s+not|isn't|aren't|wasn't|weren't|cannot|can\s+not|can't|will\s+not|won't|would\s+not|wouldn't|should\s+not|shouldn't|not(?!\s+(?:only|just)\b)|never|neither|nor|without|unable\s+to|unavailable|closed)\b/i;
+
+const PRE_NO_NEGATION_RE =
+  /\bno\s+(?:(?:after[- ]hours|overnight|emergency|urgent|weekend|holiday|guaranteed|round[- ]the[- ]clock|around[- ]the[- ]clock|24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|same[- ]day|service|dispatch|coverage|support|availability|appointments?|repairs?|calls?|or|and|,|\/|-)\s+)*$/i;
+
+const POST_NEGATION_RE =
+  /\b(?:(?:is|are|was|were)\s+not|isn't|aren't|wasn't|weren't|not\s+(?:available|offered|open|provided|guaranteed|included|supported|applicable|operating)|unavailable|never\s+(?:available|offered|open|provided|guaranteed|included)|(?:do|does)\s+not\s+(?:offer|provide|apply|operate|guarantee|include|run|cover|answer)|(?:don't|doesn't)\s+(?:offer|provide|apply|operate|guarantee|include|run|cover|answer)|(?:cannot|can\s+not|can't|won't|will\s+not)\s+(?:offer|provide|guarantee|respond|dispatch|be\s+guaranteed|be\s+available)|(?:is|are)\s+closed)\b/i;
+
+function normalizeApostrophes(text: string): string {
+  return text.replace(/[\u2018\u2019]/g, "'");
+}
+
+function findClauseStart(text: string, matchStart: number): number {
+  const windowStart = Math.max(0, matchStart - NEGATION_PREFIX_WINDOW);
+  let slice = text.slice(windowStart, matchStart);
+  let offset = windowStart;
+
+  // Hard punctuation / dash clause boundaries
+  const hardRe = /[.!?;|\n\r—–:]|\s-\s/g;
+  let lastBreak = 0;
+  for (const m of slice.matchAll(hardRe)) {
+    lastBreak = (m.index ?? 0) + m[0].length;
+  }
+  if (lastBreak > 0) {
+    offset += lastBreak;
+    slice = slice.slice(lastBreak);
+  }
+
+  // Contrast conjunctions or comma-introduced independent clauses break prior negation scope
+  const softBreakRe =
+    /\b(?:but|however|though|although|yet|whereas|instead)\b|,\s+(?:and|so|plus|we|our|you|they|it|book|call|get|contact|open|available|offering|providing)\b|\band\s+(?:we\s+)?(?:offer|provide|deliver|guarantee|respond|operate|are|have)\b/gi;
+  let softBreak = 0;
+  for (const m of slice.matchAll(softBreakRe)) {
+    softBreak = (m.index ?? 0) + m[0].length;
+  }
+  if (softBreak > 0) {
+    offset += softBreak;
+  }
+
+  return offset;
+}
+
+function findClauseEnd(text: string, matchEnd: number): number {
+  const windowEnd = Math.min(text.length, matchEnd + NEGATION_SUFFIX_WINDOW);
+  const slice = text.slice(matchEnd, windowEnd);
+
+  const hardMatch = slice.match(/[.!?;|\n\r—–:,]|\s-\s/);
+  let endOffset = hardMatch?.index ?? slice.length;
+
+  const subSlice = slice.slice(0, endOffset);
+  const softMatch = subSlice.match(
+    /\b(?:but|however|though|although|yet|whereas|instead|so|that|which|who|where|when|because|since|if|unless|while)\b/i,
+  );
+  if (softMatch?.index !== undefined) {
+    endOffset = Math.min(endOffset, softMatch.index);
+  }
+
+  return matchEnd + endOffset;
+}
+
+/**
+ * Returns true iff the matched availability claim at `[matchStart, matchEnd)`
+ * sits inside a negated clause (e.g. "We do not offer 24/7 service",
+ * "24/7 service is not available", "No 24/7 dispatch", "We aren't open 24 hours").
+ */
+function isClaimMatchNegated(
+  text: string,
+  matchStart: number,
+  matchEnd: number,
+): boolean {
+  // If a pattern captured a leading separator (e.g. " — Available 24/7"),
+  // advance past it so preceding clauses before the dash are not misread.
+  const matchedSlice = text.slice(matchStart, matchEnd);
+  const leadSep = matchedSlice.match(/^\s*[—–-]\s*/);
+  const effectiveStart = leadSep ? matchStart + leadSep[0].length : matchStart;
+
+  const clauseStart = findClauseStart(text, effectiveStart);
+  const clauseEnd = findClauseEnd(text, matchEnd);
+  const prefix = normalizeApostrophes(text.slice(clauseStart, effectiveStart));
+  const suffix = normalizeApostrophes(text.slice(matchEnd, clauseEnd));
+
+  if (
+    PRE_NEGATION_RE.test(prefix) ||
+    PRE_NO_NEGATION_RE.test(prefix) ||
+    /\bnon[-–]?$/i.test(prefix)
+  ) {
+    return true;
+  }
+
+  return POST_NEGATION_RE.test(suffix);
+}
+
+/**
+ * Returns true iff `text` contains at least one non-negated match for `re`.
+ */
+function hasAffirmativeClaimMatch(text: string, re: RegExp): boolean {
+  const flags = re.flags.includes("g") ? re.flags : `${re.flags}g`;
+  const scanner = new RegExp(re.source, flags);
+  for (const m of text.matchAll(scanner)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (!isClaimMatchNegated(text, start, end)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function replaceAffirmativeMatches(
+  text: string,
+  re: RegExp,
+  replacer: (match: string) => string,
+): { text: string; changed: boolean } {
+  let changed = false;
+  const flags = re.flags.includes("g") ? re.flags : `${re.flags}g`;
+  const scanner = new RegExp(re.source, flags);
+  const next = text.replace(scanner, (match, ...args) => {
+    const offset = args[args.length - 2] as number;
+    const fullStr = args[args.length - 1] as string;
+    if (isClaimMatchNegated(fullStr, offset, offset + match.length)) {
+      return match;
+    }
+    const replacement = replacer(match);
+    if (replacement !== match) {
+      changed = true;
+    }
+    return replacement;
+  });
+  return { text: changed ? next : text, changed };
+}
+
+/**
+ * Returns true when an FAQ answer explicitly negates availability (e.g.
+ * "No, we do not offer 24/7 service." or "We are not available 24/7.")
+ * without making an affirmative 24/7 assertion.
+ */
+function isNegated247FaqAnswer(answer: string): boolean {
+  if (!answer.trim()) return false;
+  if (hasAffirmativeClaimMatch(answer, UNGATED_247_COPY_RE)) {
+    return false;
+  }
+  const normalized = normalizeApostrophes(answer.trim());
+  if (/^no\b/i.test(normalized)) {
+    return true;
+  }
+  const scanner = new RegExp(UNGATED_247_COPY_RE.source, "gi");
+  for (const m of answer.matchAll(scanner)) {
+    const start = m.index ?? 0;
+    if (isClaimMatchNegated(answer, start, start + m[0].length)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Returns true ONLY when the provided tenant-entered hours or claim text
- * explicitly indicates round-the-clock (24/7 / 24-hour) service.
+ * explicitly indicates affirmative round-the-clock (24/7 / 24-hour) service.
  */
 export function isRoundTheClockHoursOrClaim(
   text: string | null | undefined,
 ): boolean {
   if (typeof text !== "string" || !text.trim()) return false;
-  return ROUND_THE_CLOCK_CLAIM_RE.test(text);
+  return hasAffirmativeClaimMatch(text, ROUND_THE_CLOCK_CLAIM_RE);
 }
 
 /**
- * Returns true ONLY when the provided tenant-entered text explicitly claims
- * same-day service or same-day resolution.
+ * Returns true ONLY when the provided tenant-entered text explicitly makes an
+ * affirmative same-day service or same-day resolution claim.
  */
 export function isSameDayClaim(text: string | null | undefined): boolean {
   if (typeof text !== "string" || !text.trim()) return false;
-  return SAME_DAY_CLAIM_RE.test(text);
+  return hasAffirmativeClaimMatch(text, SAME_DAY_CLAIM_RE);
 }
 
 export interface TenantClaimAuthority {
@@ -1637,22 +1796,33 @@ export function extractStoredBentoOperatingHours(
  * (`generate-site-content.ts`).
  *
  * Precedence:
+ *   0. Conservative no-context default: when `context` is omitted (`undefined`
+ *      or `null`), stored-value fallback authority does NOT apply and claims
+ *      default to NOT authorized (neutral copy).
  *   1. Authoritative entered operating hours on `context` (top-level, then
  *      nested onboarding/brand/contact/intake sources, ignoring legacy
  *      placeholders) decide whenever present — entered business hours override
  *      stored section hours and secondary claim text.
- *   2. Only when no authoritative entered hours exist anywhere, a non-legacy
- *      stored section `operatingHours` fallback (`fallbackOperatingHours`) may
- *      serve as fallback authority.
- *   3. Only when no hours exist anywhere, explicit `claims247` / `claimsSameDay`
- *      flags or non-SEO `tenantClaimText` decide. SEO keywords and other
- *      non-operational fields never count.
+ *   2. Only when `context` was supplied and no authoritative entered hours
+ *      exist anywhere, a non-legacy stored section `operatingHours` fallback
+ *      (`fallbackOperatingHours`) may serve as fallback authority.
+ *   3. Only when `context` was supplied and no hours exist anywhere, explicit
+ *      `claims247` / `claimsSameDay` flags or non-SEO `tenantClaimText` decide.
+ *      SEO keywords and other non-operational fields never count.
  */
 export function resolveTenantClaimAuthority(
   context?: TenantSectionContext | null,
   fallbackOperatingHours?: string | null,
 ): TenantClaimAuthority {
-  const enteredHours = cleanAuthoritativeHours(context?.operatingHours);
+  if (context === undefined || context === null) {
+    return {
+      effectiveOperatingHours: null,
+      allow247: false,
+      allowSameDay: false,
+    };
+  }
+
+  const enteredHours = cleanAuthoritativeHours(context.operatingHours);
   const storedHours = enteredHours
     ? null
     : cleanAuthoritativeHours(fallbackOperatingHours);
@@ -1660,26 +1830,26 @@ export function resolveTenantClaimAuthority(
 
   const allow247 = enteredHours
     ? isRoundTheClockHoursOrClaim(enteredHours) &&
-      (typeof context?.claims247 === "boolean" ? context.claims247 : true)
+      (typeof context.claims247 === "boolean" ? context.claims247 : true)
     : storedHours
       ? isRoundTheClockHoursOrClaim(storedHours)
-      : typeof context?.claims247 === "boolean"
+      : typeof context.claims247 === "boolean"
         ? context.claims247
-        : isRoundTheClockHoursOrClaim(context?.tenantClaimText);
+        : isRoundTheClockHoursOrClaim(context.tenantClaimText);
 
   const allowSameDay = enteredHours
-    ? typeof context?.claimsSameDay === "boolean"
+    ? typeof context.claimsSameDay === "boolean"
       ? context.claimsSameDay
       : isSameDayClaim(enteredHours) ||
-        isSameDayClaim(context?.tenantClaimText)
+        isSameDayClaim(context.tenantClaimText)
     : storedHours
       ? isSameDayClaim(storedHours) ||
-        (typeof context?.claimsSameDay === "boolean"
+        (typeof context.claimsSameDay === "boolean"
           ? context.claimsSameDay
-          : isSameDayClaim(context?.tenantClaimText))
-      : typeof context?.claimsSameDay === "boolean"
+          : isSameDayClaim(context.tenantClaimText))
+      : typeof context.claimsSameDay === "boolean"
         ? context.claimsSameDay
-        : isSameDayClaim(context?.tenantClaimText);
+        : isSameDayClaim(context.tenantClaimText);
 
   return {
     effectiveOperatingHours,
@@ -1716,22 +1886,40 @@ export function tenantClaimsSameDay(
     .allowSameDay;
 }
 
+const CTA_OR_HEADING_AVAILABLE_247_RE =
+  /(?:\s*[—–-]\s*)?\bavailable\s+(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|day\s+and\s+night|day\s+or\s+night|any\s*time|round[- ]the[- ]clock|around[- ]the[- ]clock)\b/gi;
+
+const CTA_OR_HEADING_BARE_247_RE =
+  /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|day\s+and\s+night|day\s+or\s+night|any\s*time)\b/gi;
+
+const BODY_AVAILABLE_247_RE =
+  /\bavailable\s+(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|day\s+and\s+night|day\s+or\s+night|any\s*time|round[- ]the[- ]clock|around[- ]the[- ]clock)\b/gi;
+
+const BODY_BARE_247_RE =
+  /\b(?:day\s+and\s+night|day\s+or\s+night|24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|any\s*time)\b/gi;
+
 export function neutralizeUngated247Text(
   text: string,
   kind: "heading" | "cta" | "body",
 ): string {
-  if (!text || !UNGATED_247_COPY_RE.test(text)) return text;
+  if (!text || !hasAffirmativeClaimMatch(text, UNGATED_247_COPY_RE)) {
+    return text;
+  }
 
   if (kind === "cta") {
-    const cleaned = text
-      .replace(
-        /(?:\s*[—–-]\s*)?\bavailable\s+(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|day\s+and\s+night|day\s+or\s+night|any\s*time|round[- ]the[- ]clock|around[- ]the[- ]clock)\b/gi,
-        "",
-      )
-      .replace(
-        /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|day\s+and\s+night|day\s+or\s+night|any\s*time)\b/gi,
-        "",
-      )
+    const pass1 = replaceAffirmativeMatches(
+      text,
+      CTA_OR_HEADING_AVAILABLE_247_RE,
+      () => "",
+    );
+    const pass2 = replaceAffirmativeMatches(
+      pass1.text,
+      CTA_OR_HEADING_BARE_247_RE,
+      () => "",
+    );
+    if (!pass1.changed && !pass2.changed) return text;
+
+    const cleaned = pass2.text
       .replace(/\s{2,}/g, " ")
       .replace(/^\s*[—–\-|:]\s*/, "")
       .replace(/\s*[—–\-|:]\s*$/, "")
@@ -1740,15 +1928,19 @@ export function neutralizeUngated247Text(
   }
 
   if (kind === "heading") {
-    const cleaned = text
-      .replace(
-        /(?:\s*[—–-]\s*)?\bavailable\s+(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|day\s+and\s+night|day\s+or\s+night|any\s*time|round[- ]the[- ]clock|around[- ]the[- ]clock)\b/gi,
-        "",
-      )
-      .replace(
-        /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|day\s+and\s+night|day\s+or\s+night|any\s*time)\b/gi,
-        "",
-      )
+    const pass1 = replaceAffirmativeMatches(
+      text,
+      CTA_OR_HEADING_AVAILABLE_247_RE,
+      () => "",
+    );
+    const pass2 = replaceAffirmativeMatches(
+      pass1.text,
+      CTA_OR_HEADING_BARE_247_RE,
+      () => "",
+    );
+    if (!pass1.changed && !pass2.changed) return text;
+
+    const cleaned = pass2.text
       .replace(/\s{2,}/g, " ")
       .replace(/^\s*[—–\-|:]\s*/, "")
       .replace(/\s*[—–\-|:]\s*$/, "")
@@ -1758,23 +1950,30 @@ export function neutralizeUngated247Text(
   }
 
   // kind === "body"
-  return text
-    .replace(/\breach us any\s*time\b/gi, (match) =>
+  const pass1 = replaceAffirmativeMatches(
+    text,
+    /\breach us any\s*time\b/gi,
+    (match) =>
       match[0] === "R"
         ? "Contact us for urgent help"
         : "contact us for urgent help",
-    )
-    .replace(
-      /\bavailable\s+(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|day\s+and\s+night|day\s+or\s+night|any\s*time|round[- ]the[- ]clock|around[- ]the[- ]clock)\b/gi,
-      (match) =>
-        match[0] === "A"
-          ? "Available during business hours"
-          : "available during business hours",
-    )
-    .replace(
-      /\b(?:day\s+and\s+night|day\s+or\s+night|24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?(?:\s+a\s+day)?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|any\s*time)\b/gi,
-      "during business hours",
-    )
+  );
+  const pass2 = replaceAffirmativeMatches(
+    pass1.text,
+    BODY_AVAILABLE_247_RE,
+    (match) =>
+      match[0] === "A"
+        ? "Available during business hours"
+        : "available during business hours",
+  );
+  const pass3 = replaceAffirmativeMatches(
+    pass2.text,
+    BODY_BARE_247_RE,
+    () => "during business hours",
+  );
+  if (!pass1.changed && !pass2.changed && !pass3.changed) return text;
+
+  return pass3.text
     .replace(
       /\bduring business hours(?:\s+during business hours)+\b/gi,
       "during business hours",
@@ -1784,20 +1983,31 @@ export function neutralizeUngated247Text(
 }
 
 export function neutralizeUngatedSameDayStepTitle(title: string): string {
-  if (!title || !SAME_DAY_CLAIM_RE.test(title)) return title;
-  if (/^same[- ]day\s+resolv(?:e|ed|ing|ution)\b/i.test(title.trim())) {
+  if (!title || !hasAffirmativeClaimMatch(title, SAME_DAY_CLAIM_RE)) {
+    return title;
+  }
+  const trimmed = title.trim();
+  const resolveMatch = trimmed.match(
+    /^same[- ]day\s+resolv(?:e|ed|ing|ution)\b/i,
+  );
+  if (
+    resolveMatch &&
+    !isClaimMatchNegated(trimmed, 0, resolveMatch[0].length)
+  ) {
     return "We Resolve It";
   }
-  return title.replace(/\bsame[- ]day\b/gi, (match) =>
+  return replaceAffirmativeMatches(title, SAME_DAY_CLAIM_RE, (match) =>
     match[0] === "S" ? "Prompt" : "prompt",
-  );
+  ).text;
 }
 
 export function neutralizeUngatedSameDayText(text: string): string {
-  if (!text || !SAME_DAY_CLAIM_RE.test(text)) return text;
-  return text.replace(/\bsame[- ]day\b/gi, (match) =>
+  if (!text || !hasAffirmativeClaimMatch(text, SAME_DAY_CLAIM_RE)) {
+    return text;
+  }
+  return replaceAffirmativeMatches(text, SAME_DAY_CLAIM_RE, (match) =>
     match[0] === "S" ? "Prompt" : "prompt",
-  );
+  ).text;
 }
 
 function collectClaimStrings(values: unknown[]): string {
@@ -2062,7 +2272,11 @@ function gateSectionContent(
       const q = typeof item.question === "string" ? item.question : "";
       const a = typeof item.answer === "string" ? item.answer : "";
 
-      if (!allow247 && UNGATED_247_COPY_RE.test(q)) {
+      if (
+        !allow247 &&
+        hasAffirmativeClaimMatch(q, UNGATED_247_COPY_RE) &&
+        !isNegated247FaqAnswer(a)
+      ) {
         item.question = "Do you handle emergencies?";
         item.answer =
           "Call us and we'll help as quickly as we can during our business hours.";
@@ -2185,19 +2399,21 @@ export function applyTenantContextToSections(
   tenantContext?: TenantSectionContext,
   fallbackOperatingHours?: string | null,
 ): SectionConfig[] {
+  const hasTenantContext =
+    tenantContext !== undefined && tenantContext !== null;
   const enteredHours = cleanAuthoritativeHours(tenantContext?.operatingHours);
   const enteredServiceArea = cleanAuthoritativeServiceArea(
     tenantContext?.serviceArea,
   );
   const targetLocation = cleanOptionalText(tenantContext?.targetLocation);
 
-  // Only consult non-legacy hours stored on bento-emergency (or an explicit
-  // caller-supplied fallback) when no higher-precedence entered/top-level
-  // operatingHours were provided on tenantContext — derived via the shared
-  // `resolveTenantClaimAuthority` helper.
-  const bentoStoredHours =
-    extractStoredBentoOperatingHours(sections) ??
-    cleanAuthoritativeHours(fallbackOperatingHours);
+  // Stored-value fallback authority applies ONLY when tenantContext was
+  // supplied; with no context (e.g. sitemap / generic resolution), claims
+  // default conservatively to NOT authorized (neutral copy).
+  const bentoStoredHours = hasTenantContext
+    ? (extractStoredBentoOperatingHours(sections) ??
+      cleanAuthoritativeHours(fallbackOperatingHours))
+    : null;
   const { allow247, allowSameDay } = resolveTenantClaimAuthority(
     tenantContext,
     bentoStoredHours,
@@ -2243,15 +2459,13 @@ export function applyTenantContextToSections(
       }
     }
 
-    if (
-      section.section === "services"
-    ) {
+    if (section.section === "services") {
       // Carry non-legacy stored bento fallback hours onto the services section
-      // config ONLY when no authoritative entered hours exist, so renderers
-      // like ServiceGrid (which receive `tenant`, `config`, `content` from
-      // SectionRenderer) evaluate the exact same shared derivation as
-      // generation without stale fallback leakage.
-      if (!enteredHours && bentoStoredHours) {
+      // config ONLY when tenantContext was supplied and no authoritative
+      // entered hours exist, so renderers like ServiceGrid (which receive
+      // `tenant`, `config`, `content` from SectionRenderer) evaluate the exact
+      // same shared derivation as generation without stale fallback leakage.
+      if (hasTenantContext && !enteredHours && bentoStoredHours) {
         if (currentConfig.fallbackOperatingHours !== bentoStoredHours) {
           currentConfig.fallbackOperatingHours = bentoStoredHours;
           configChanged = true;
