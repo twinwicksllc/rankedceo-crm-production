@@ -1,4 +1,4 @@
-import type { GeneratedSiteVariant } from "@/lib/waas/types";
+import type { GeneratedSiteVariant, WaasTenant } from "@/lib/waas/types";
 import type {
   SectionConfig,
   SiteTemplate,
@@ -14,6 +14,7 @@ import {
 } from "@/lib/waas/templates/registry";
 import {
   extractBentoConfigFromSections,
+  extractExistingBentoConfig,
   gateVariantMetadataText,
   sanitizeSections as sanitizeGeneratedSections,
   type ExistingBentoConfig,
@@ -36,6 +37,7 @@ function buildGeminiPrompt(
   template: SiteTemplate,
   tier1: GeneratedSiteVariant,
   claimAuthority: TenantClaimAuthority,
+  serviceAreaOverride?: string | null,
 ): string {
   const { allow247, allowSameDay, effectiveOperatingHours } = claimAuthority;
 
@@ -93,7 +95,7 @@ function buildGeminiPrompt(
     `Business name: ${profile.businessName}`,
     `Trade: ${profile.trade}`,
     `Location: ${profile.location}`,
-    `Service area: ${profile.serviceArea}`,
+    `Service area: ${serviceAreaOverride || profile.serviceArea}`,
     effectiveOperatingHours
       ? `Operating hours: ${effectiveOperatingHours}`
       : "",
@@ -168,6 +170,37 @@ function resolveTier2TenantContext(
     ...extracted,
     claims247: authority.allow247,
     claimsSameDay: authority.allowSameDay,
+  };
+}
+
+export interface InitialSiteTier2Context {
+  tenantContext: TenantSectionContext;
+  existingBento: ExistingBentoConfig | null;
+}
+
+/**
+ * Build the Tier 2 tenant context and existing Bento config from the full
+ * `WaasTenant` record (plus Tier 1 sections fallback) using the exact same
+ * shared extractors (`extractTenantSectionContext` and
+ * `extractExistingBentoConfig`) as `generate-site-content.ts`, so initial-site
+ * Tier 2 enhancement and admin variant generation pass identical context for
+ * the same tenant.
+ */
+export function buildInitialSiteTier2Context(
+  tenant: WaasTenant,
+  tier1Sections?: SectionConfig[] | null,
+): InitialSiteTier2Context {
+  const tenantContext = extractTenantSectionContext(tenant);
+  const tenantBento = extractExistingBentoConfig(tenant);
+  const existingBento = tenantBento
+    ? extractExistingBentoConfig(tenant, {
+        existingBentoConfig: tenantBento,
+        existingSections: tier1Sections ?? null,
+      })
+    : extractBentoConfigFromSections(tier1Sections);
+  return {
+    tenantContext,
+    existingBento,
   };
 }
 
@@ -302,6 +335,7 @@ export async function runGeminiEnhancement(
   template: SiteTemplate,
   supabaseClient?: SiteTemplateDbClient,
   tenantContext?: TenantSectionContext,
+  existingBento?: ExistingBentoConfig | null,
 ): Promise<void> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return;
@@ -409,7 +443,10 @@ export async function runGeminiEnhancement(
         ? configSnap.client_selected_template_slug
         : null;
 
-    const existingBento = extractBentoConfigFromSections(tier1.sections);
+    const resolvedExistingBento =
+      existingBento !== undefined
+        ? existingBento
+        : extractBentoConfigFromSections(tier1.sections);
     const resolvedTenantContext = resolveTier2TenantContext(
       profile,
       tier1.sections,
@@ -417,10 +454,16 @@ export async function runGeminiEnhancement(
     );
     const claimAuthority = resolveTenantClaimAuthority(
       resolvedTenantContext,
-      existingBento?.operatingHours,
+      resolvedExistingBento?.operatingHours,
     );
 
-    const prompt = buildGeminiPrompt(profile, template, tier1, claimAuthority);
+    const prompt = buildGeminiPrompt(
+      profile,
+      template,
+      tier1,
+      claimAuthority,
+      resolvedTenantContext?.serviceArea,
+    );
 
     const response = await fetch(
       `${GEMINI_API_BASE}/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`,
@@ -463,7 +506,7 @@ export async function runGeminiEnhancement(
 
     const enhancedSections = sanitizeTier2Sections(parsed.sections ?? parsed, {
       tenantContext: resolvedTenantContext,
-      existingBento,
+      existingBento: resolvedExistingBento,
       tier1Sections: tier1.sections,
       profile,
     });
