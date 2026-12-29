@@ -458,15 +458,6 @@ steps:
     value: "QA Test"
     intent: Hosted checkout asks for the name on the card
 
-  - id: s9_client_fill_postal_code
-    type: fill
-    persona: client
-    severity: info
-    description: Fill billing postal code (shown for some countries only)
-    selector: 'input#billingPostalCode'
-    value: "80202"
-    intent: Present when the billing country requires it; info-level because it is not always shown
-
   - id: s9_client_submit_checkout
     type: click
     persona: client
@@ -483,6 +474,17 @@ steps:
     selector: '[data-testid="billing-tab-content"]'
     timeout_ms: 60000
     intent: After Stripe checkout, client should be redirected back to the billing tab
+
+  - id: s9_client_assert_success_banner
+    type: wait_for
+    persona: client
+    severity: error
+    description: Checkout success banner is shown
+    # billing-tab.tsx renders this for the ?checkout=success return only. The
+    # billing tab alone also matches a cancelled checkout (cancelUrl).
+    selector: '[data-testid="checkout-success-banner"]'
+    timeout_ms: 15000
+    intent: Proof that checkout returned through the success URL, not the cancel URL
 
   # ═══════════════════════════════════════════════════════════════════════════
   # SCENE 10: Handoff — Client → Admin (verify subscription in DB)
@@ -580,6 +582,17 @@ steps:
     selector: '[data-testid="billing-tab-content"]'
     timeout_ms: 15000
     intent: Billing tab should load and show updated plan information
+
+  - id: s14_client_assert_plan_premium
+    type: wait_for
+    persona: client
+    severity: warning
+    description: Current plan card shows Premium
+    # Scoped to the "Current plan" heading, so an upgrade card cannot match. Also
+    # shows billing data loaded, so the hidden check below is not vacuous.
+    selector: '[data-testid="billing-tab-content"] p:has-text("Current plan") + div h3:has-text("Premium")'
+    timeout_ms: 8000
+    intent: The processed upgrade leaves the tenant on the Premium plan
 
   - id: s14_client_assert_no_upgrade_cards
     type: wait_for
