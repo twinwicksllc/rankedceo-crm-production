@@ -4417,3 +4417,345 @@ test("PR #381 R8 (5080908068): resolveSections without tenantContext does not un
     undefined,
   );
 });
+
+// ---------------------------------------------------------------------------
+// 28. PR #381 R9 (5081035528): Tier 1 variantLabel and variantRationale are
+//     claim-gated for business-hours tenants on the emergency ("24/7 Response")
+//     template, preserved as built for genuine 24/7 tenants, without renaming
+//     the template catalog display name.
+// ---------------------------------------------------------------------------
+
+test("PR #381 R9 (5081035528): Tier 1 emergency variant persists gated variantLabel/variantRationale for business-hours tenant and keeps them for genuine 24/7 tenant", async () => {
+  const emergencyTemplate = getTemplate("emergency");
+  assert.equal(emergencyTemplate.name, "24/7 Response");
+
+  const makePersistStub = () => {
+    const persisted: {
+      variantRow: Record<string, unknown> | null;
+      configRow: Record<string, unknown> | null;
+    } = { variantRow: null, configRow: null };
+
+    const client: SiteTemplateDbClient = {
+      from(table: string) {
+        if (table === "tenant_site_variants") {
+          return {
+            async upsert(payload: Record<string, unknown>) {
+              persisted.variantRow = payload;
+              return { error: null };
+            },
+          };
+        }
+        if (table === "site_templates") {
+          return {
+            select() {
+              return {
+                eq() {
+                  return {
+                    async maybeSingle() {
+                      return {
+                        data: { id: "tpl-emergency", slug: "emergency" },
+                        error: null,
+                      };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        }
+        if (table === "tenant_site_config") {
+          return {
+            async upsert(payload: Record<string, unknown>) {
+              persisted.configRow = payload;
+              return { error: null };
+            },
+          };
+        }
+        throw new Error(`Unexpected table: ${table}`);
+      },
+    };
+
+    return { client, persisted };
+  };
+
+  const forbidden =
+    /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|open\s+24\b|day\s+and\s+night|day\s+or\s+night|any\s*time|same[- ]day)\b/i;
+
+  // 1. Business-hours tenant on emergency template: variantLabel & variantRationale carry no 24/7 assertion
+  const bizTenant = makeFinalCheckPlumber({
+    operatingHours: "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+    usp: "Dependable weekday plumbing across Lake County",
+  });
+  const bizTier1 = buildTier1Variant(bizTenant, emergencyTemplate);
+  const bizDb = makePersistStub();
+  await persistTier1Variant(bizTenant.id, bizTier1, bizDb.client);
+
+  const bizLabel = String(bizDb.persisted.variantRow?.variant_label ?? "");
+  const bizRationale = String(
+    bizDb.persisted.variantRow?.variant_rationale ?? "",
+  );
+  assert.equal(bizLabel, bizTier1.variantLabel);
+  assert.equal(bizRationale, bizTier1.variantRationale);
+  assert.ok(bizLabel.length > 0, "Expected non-empty gated variantLabel");
+  assert.ok(
+    bizRationale.length > 0,
+    "Expected non-empty gated variantRationale",
+  );
+  assert.ok(
+    !forbidden.test(bizLabel) &&
+      !isRoundTheClockHoursOrClaim(bizLabel) &&
+      !isSameDayClaim(bizLabel),
+    `Business-hours Tier 1 variantLabel leaked ungated claim: ${bizLabel}`,
+  );
+  assert.ok(
+    !forbidden.test(bizRationale) &&
+      !isRoundTheClockHoursOrClaim(bizRationale) &&
+      !isSameDayClaim(bizRationale),
+    `Business-hours Tier 1 variantRationale leaked ungated claim: ${bizRationale}`,
+  );
+
+  // Template catalog display name must NOT be renamed or mutated
+  assert.equal(emergencyTemplate.name, "24/7 Response");
+  assert.equal(getTemplate("emergency").name, "24/7 Response");
+
+  // 2. Genuine 24/7 tenant on emergency template: variantLabel & variantRationale stay as built
+  const tenant247 = makeFinalCheckPlumber({ operatingHours: "24/7" });
+  const tier1247 = buildTier1Variant(tenant247, emergencyTemplate);
+  const db247 = makePersistStub();
+  await persistTier1Variant(tenant247.id, tier1247, db247.client);
+
+  const label247 = String(db247.persisted.variantRow?.variant_label ?? "");
+  const rationale247 = String(
+    db247.persisted.variantRow?.variant_rationale ?? "",
+  );
+  assert.equal(label247, "24/7 Response — Plumbing");
+  assert.equal(label247, tier1247.variantLabel);
+  assert.match(rationale247, /using the "24\/7 Response" template/);
+  assert.equal(rationale247, tier1247.variantRationale);
+
+  // 3. Stored bento operatingHours "24/7" with no entered hours unlocks 24/7 metadata via shared derivation
+  const stored247Tenant = {
+    ...makeFinalCheckPlumber({ operatingHours: null }),
+    brand_config: {
+      ...makeFinalCheckPlumber({ operatingHours: null }).brand_config,
+      bento_emergency: { operatingHours: "24/7" },
+    },
+  } as unknown as WaasTenant;
+  const stored247Tier1 = buildTier1Variant(stored247Tenant, emergencyTemplate);
+  assert.equal(stored247Tier1.variantLabel, "24/7 Response — Plumbing");
+  assert.match(
+    stored247Tier1.variantRationale,
+    /using the "24\/7 Response" template/,
+  );
+
+  // 4. Authoritative entered business hours override stale stored bento "24/7" for metadata too
+  const overrideTenant = {
+    ...makeFinalCheckPlumber({ operatingHours: null }),
+    onboarding_data: {
+      operating_hours: "Mon-Fri 9AM-5PM",
+    },
+    brand_config: {
+      ...makeFinalCheckPlumber({ operatingHours: null }).brand_config,
+      bento_emergency: { operatingHours: "24/7" },
+    },
+  } as unknown as WaasTenant;
+  const overrideTier1 = buildTier1Variant(overrideTenant, emergencyTemplate);
+  assert.ok(
+    !forbidden.test(overrideTier1.variantLabel) &&
+      !isRoundTheClockHoursOrClaim(overrideTier1.variantLabel),
+    `Entered business hours must override stale bento 24/7 in variantLabel: ${overrideTier1.variantLabel}`,
+  );
+  assert.ok(
+    !forbidden.test(overrideTier1.variantRationale) &&
+      !isRoundTheClockHoursOrClaim(overrideTier1.variantRationale),
+    `Entered business hours must override stale bento 24/7 in variantRationale: ${overrideTier1.variantRationale}`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 29. PR #381 R9 (5081122598): Tier 1 preserves tenant-entered Bento fields
+//     (brands, responseMinutes, dispatchFee) and leaves unentered fields empty
+//     (never pack defaults, never AI values).
+// ---------------------------------------------------------------------------
+
+test("PR #381 R9 (5081122598): buildTier1Variant + persistTier1Variant preserves entered Bento brands/responseMinutes/dispatchFee and leaves unentered ones empty", async () => {
+  const emergencyTemplate = getTemplate("emergency");
+
+  const makePersistStub = () => {
+    const persisted: {
+      variantRow: Record<string, unknown> | null;
+      configRow: Record<string, unknown> | null;
+    } = { variantRow: null, configRow: null };
+
+    const client: SiteTemplateDbClient = {
+      from(table: string) {
+        if (table === "tenant_site_variants") {
+          return {
+            async upsert(payload: Record<string, unknown>) {
+              persisted.variantRow = payload;
+              return { error: null };
+            },
+          };
+        }
+        if (table === "site_templates") {
+          return {
+            select() {
+              return {
+                eq() {
+                  return {
+                    async maybeSingle() {
+                      return {
+                        data: { id: "tpl-emergency", slug: "emergency" },
+                        error: null,
+                      };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        }
+        if (table === "tenant_site_config") {
+          return {
+            async upsert(payload: Record<string, unknown>) {
+              persisted.configRow = payload;
+              return { error: null };
+            },
+          };
+        }
+        throw new Error(`Unexpected table: ${table}`);
+      },
+    };
+
+    return { client, persisted };
+  };
+
+  // 1. Full tenant-entered Bento values in brand_config.bento_emergency are preserved in Tier 1 & persisted stores
+  const inputBrands = ["Kohler", "Rheem", "Bradford White"];
+  const fullBentoTenant = {
+    ...makeFinalCheckPlumber({ operatingHours: "Mon-Fri 8AM-5PM" }),
+    brand_config: {
+      ...makeFinalCheckPlumber({ operatingHours: "Mon-Fri 8AM-5PM" })
+        .brand_config,
+      bento_emergency: {
+        brands: inputBrands,
+        responseMinutes: 35,
+        dispatchFee: 65,
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const fullTier1 = buildTier1Variant(fullBentoTenant, emergencyTemplate);
+  const fullDb = makePersistStub();
+  await persistTier1Variant(fullBentoTenant.id, fullTier1, fullDb.client);
+
+  const fullVariantSections = fullDb.persisted.variantRow
+    ?.sections_json as SectionConfig[];
+  const fullActiveSections = fullDb.persisted.configRow
+    ?.active_sections_json as SectionConfig[];
+  assert.deepEqual(fullActiveSections, fullVariantSections);
+
+  const fullBento = fullActiveSections.find(
+    (s) => s.section === "bento-emergency",
+  );
+  assert.ok(fullBento, "Expected bento-emergency section in Tier 1 variant");
+  assert.deepEqual(fullBento.config.brands, [
+    "Kohler",
+    "Rheem",
+    "Bradford White",
+  ]);
+  assert.notEqual(
+    fullBento.config.brands,
+    inputBrands,
+    "Preserved brands array should be cloned rather than aliasing input",
+  );
+  assert.equal(fullBento.config.responseMinutes, 35);
+  assert.equal(fullBento.config.dispatchFee, 65);
+  assert.equal(fullBento.config.operatingHours, "Mon-Fri 8AM-5PM");
+  assert.equal(
+    fullBento.config.serviceArea,
+    "Gurnee and surrounding Lake County",
+  );
+
+  // 2. Partial entered Bento (brands + $0 dispatchFee entered; responseMinutes unentered)
+  const partialBentoTenant = {
+    ...makeFinalCheckPlumber({ operatingHours: "Mon-Fri 8AM-5PM" }),
+    brand_config: {
+      ...makeFinalCheckPlumber({ operatingHours: "Mon-Fri 8AM-5PM" })
+        .brand_config,
+      bento_config: {
+        brands: ["Moen", "Delta"],
+        dispatchFee: 0,
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const partialTier1 = buildTier1Variant(partialBentoTenant, emergencyTemplate);
+  const partialBento = partialTier1.sections.find(
+    (s) => s.section === "bento-emergency",
+  );
+  assert.deepEqual(partialBento?.config.brands, ["Moen", "Delta"]);
+  assert.equal(partialBento?.config.dispatchFee, 0);
+  assert.equal(
+    partialBento?.config.responseMinutes,
+    undefined,
+    "Unentered responseMinutes must stay empty (never pack default 45)",
+  );
+
+  // 3. Stored active_sections_json with only responseMinutes + stale "24/7" hours:
+  //    preserves entered responseMinutes, leaves brands/dispatchFee empty, and
+  //    overrides stale stored hours with authoritative entered business hours.
+  const activeSectionsTenant = {
+    ...makeFinalCheckPlumber({ operatingHours: null }),
+    onboarding_data: {
+      operating_hours: "Mon-Fri 9AM-5PM",
+    },
+    active_sections_json: [
+      {
+        section: "bento-emergency",
+        enabled: true,
+        order: 0,
+        config: {
+          responseMinutes: 50,
+          operatingHours: "24/7",
+        },
+      },
+    ],
+  } as unknown as WaasTenant;
+
+  const activeTier1 = buildTier1Variant(
+    activeSectionsTenant,
+    emergencyTemplate,
+  );
+  const activeBento = activeTier1.sections.find(
+    (s) => s.section === "bento-emergency",
+  );
+  assert.equal(activeBento?.config.responseMinutes, 50);
+  assert.equal(activeBento?.config.brands, undefined);
+  assert.equal(activeBento?.config.dispatchFee, undefined);
+  assert.equal(activeBento?.config.operatingHours, "Mon-Fri 9AM-5PM");
+
+  // 4. Tenant with NO entered Bento values: brands, responseMinutes, dispatchFee all stay empty
+  const emptyBentoTenant = makeFinalCheckPlumber({
+    operatingHours: "Mon-Fri 8AM-5PM",
+  });
+  const emptyTier1 = buildTier1Variant(emptyBentoTenant, emergencyTemplate);
+  const emptyBento = emptyTier1.sections.find(
+    (s) => s.section === "bento-emergency",
+  );
+  assert.equal(
+    emptyBento?.config.brands,
+    undefined,
+    "Unentered brands must stay empty (never pack defaults)",
+  );
+  assert.equal(
+    emptyBento?.config.responseMinutes,
+    undefined,
+    "Unentered responseMinutes must stay empty",
+  );
+  assert.equal(
+    emptyBento?.config.dispatchFee,
+    undefined,
+    "Unentered dispatchFee must stay empty",
+  );
+});
