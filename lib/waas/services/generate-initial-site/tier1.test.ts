@@ -874,3 +874,68 @@ test("buildInitialSiteTier2Context + runGeminiEnhancement gates nested business 
     else process.env.GEMINI_API_KEY = prevKey;
   }
 });
+
+test("buildTier1Variant + persistTier1Variant gates emergency template for a business-hours tenant before persistence", async () => {
+  const businessHoursTenant = {
+    ...tenant,
+    id: "00000000-0000-4000-8000-000000000108",
+    usp: "Dependable weekday plumbing across Lake County",
+    onboarding_data: {
+      operating_hours: "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+      service_area: "Gurnee and surrounding Lake County",
+    },
+    brand_config: {
+      business_name: "Final Check Plumbing LLC",
+      selected_template_slug: "emergency",
+      contact: {
+        phone: "555-010-2470",
+        email: "owner@finalcheck.example",
+        operating_hours: "24/7",
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const emergencyTemplate = getTemplate("emergency");
+  const tier1 = buildTier1Variant(businessHoursTenant, emergencyTemplate);
+  const { client, state } = createFakeSupabase({
+    tenantSiteConfig: {
+      tenant_id: businessHoursTenant.id,
+      client_selected_template_slug: "emergency",
+    },
+  });
+
+  await persistTier1Variant(businessHoursTenant.id, tier1, client);
+
+  const persistedSections = state.tenantSiteConfig?.active_sections_json as Array<{
+    section: string;
+    config?: Record<string, unknown>;
+    content?: Record<string, unknown>;
+  }>;
+  assert.ok(Array.isArray(persistedSections) && persistedSections.length > 0);
+  assert.deepEqual(state.variants[0]?.sections_json, persistedSections);
+
+  const forbidden =
+    /\b(?:24\s*\/\s*7|24\s*hours?|day\s+and\s+night|any\s*time|same[- ]day)\b/i;
+  for (const section of persistedSections) {
+    const text = JSON.stringify(section.content ?? {});
+    assert.ok(
+      !forbidden.test(text),
+      `Tier 1 persisted section "${section.section}" must not carry ungated claim: ${text}`,
+    );
+  }
+
+  assert.equal(
+    persistedSections.find((s) => s.section === "trust")?.config?.urgencyBadge,
+    false,
+  );
+  assert.equal(
+    persistedSections.find((s) => s.section === "booking")?.config
+      ?.urgencyLabel,
+    false,
+  );
+  assert.equal(
+    persistedSections.find((s) => s.section === "bento-emergency")?.config
+      ?.operatingHours,
+    "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+  );
+});
