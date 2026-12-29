@@ -1,4 +1,5 @@
 import {
+  applyTenantContextToSections,
   findTemplateBySlug,
   getTemplate,
   ALL_TEMPLATES,
@@ -29,6 +30,7 @@ import {
   buildProcessContent,
   getStrategyDirectives,
 } from "./section-builders";
+import { buildInitialSiteTier2Context } from "./tier2";
 
 // ---------------------------------------------------------------------------
 // Tier 1 — Deterministic build
@@ -177,12 +179,27 @@ export function buildTier1Variant(
     .filter(Boolean)
     .join(" ");
 
+  // Gate Tier 1 sections through the same shared claim-authority derivation
+  // used by Tier 2 and variant generation BEFORE persistence so a
+  // business-hours tenant's first-persisted variant carries no ungated 24/7
+  // or same-day assertions.
+  const orderedSections = normalizeOrder(sections);
+  const { tenantContext, existingBento } = buildInitialSiteTier2Context(
+    tenant,
+    orderedSections,
+  );
+  const gatedSections = applyTenantContextToSections(
+    orderedSections,
+    tenantContext,
+    existingBento?.operatingHours,
+  );
+
   return {
     variantIndex: TIER1_VARIANT_INDEX,
     variantLabel,
     variantRationale,
     templateSlug: template.slug,
-    sections: normalizeOrder(sections),
+    sections: gatedSections,
   };
 }
 
