@@ -224,9 +224,34 @@ export async function createBillingPortalSession(
 // ---------------------------------------------------------------------------
 // createCheckoutSession
 // Creates a Stripe Checkout session for a tenant to subscribe to a paid plan.
-// On success, Stripe redirects to successUrl with ?session_id={CHECKOUT_SESSION_ID}
+// On success, Stripe redirects to successUrl with session_id={CHECKOUT_SESSION_ID}
+// appended using `?` or `&` as appropriate.
 // The webhook handler will update the tenant's Stripe fields after payment.
 // ---------------------------------------------------------------------------
+
+// Not exported — "use server" files may only export async functions.
+function appendCheckoutSessionId(successUrl: string): string {
+  const param = "session_id={CHECKOUT_SESSION_ID}";
+  try {
+    const parsed = new URL(successUrl);
+    // Assign `search` directly rather than using searchParams.set:
+    // URLSearchParams percent-encodes `{` and `}`, which prevents Stripe from
+    // substituting `{CHECKOUT_SESSION_ID}`.
+    const existing = parsed.search.replace(/^\?/, "").replace(/&+$/, "");
+    parsed.search = existing ? `${existing}&${param}` : param;
+    return parsed.toString();
+  } catch {
+    const hashIndex = successUrl.indexOf("#");
+    const base = hashIndex === -1 ? successUrl : successUrl.slice(0, hashIndex);
+    const hash = hashIndex === -1 ? "" : successUrl.slice(hashIndex);
+    const sep = base.includes("?")
+      ? base.endsWith("?") || base.endsWith("&")
+        ? ""
+        : "&"
+      : "?";
+    return `${base}${sep}${param}${hash}`;
+  }
+}
 
 export interface CheckoutArgs {
   tenantId: string;
@@ -326,7 +351,7 @@ export async function createCheckoutSession(
       mode: "subscription",
       customer: customerId,
       line_items: [{ price: priceId, quantity: 1 }],
-      success_url: `${successUrl}?session_id={CHECKOUT_SESSION_ID}`,
+      success_url: appendCheckoutSessionId(successUrl),
       cancel_url: cancelUrl,
       metadata: {
         waas_tenant_id: tenantId,
