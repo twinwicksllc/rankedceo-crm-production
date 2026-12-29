@@ -264,7 +264,7 @@ export function extractExistingBentoConfig(
   );
 }
 
-function applyExistingBentoConfigToSections(
+export function applyExistingBentoConfigToSections(
   sections: SectionConfig[],
   existingBento: ExistingBentoConfig | null,
 ): SectionConfig[] {
