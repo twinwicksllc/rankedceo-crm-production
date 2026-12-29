@@ -779,7 +779,7 @@ function parseJsonResponse(text: string): unknown {
  * `applyTenantContextToSections`). AI-emitted values for these fields are
  * always dropped when no tenant-entered value exists.
  */
-function sanitizeSections(
+export function sanitizeSections(
   value: unknown,
   existingBento: ExistingBentoConfig | null,
 ): SectionConfig[] {
@@ -818,9 +818,15 @@ function sanitizeSectionsRaw(
     .map((row, index) => {
       const section = row.section as SectionId;
       const rawConfig =
-        row.config && typeof row.config === "object"
+        row.config && typeof row.config === "object" && !Array.isArray(row.config)
           ? { ...(row.config as Record<string, unknown>) }
           : {};
+      if (section === "services") {
+        // Never allow AI output to inject a fallbackOperatingHours hint;
+        // applyTenantContextToSections derives it exclusively from stored
+        // bento-emergency hours when no entered hours exist.
+        delete rawConfig.fallbackOperatingHours;
+      }
       if (section === "bento-emergency") {
         // Carry forward tenant-entered values from stored config only;
         // always drop AI-emitted values when no tenant-entered value exists.
@@ -867,7 +873,7 @@ function sanitizeSectionsRaw(
     });
 }
 
-function gateVariantMetadataText(
+export function gateVariantMetadataText(
   text: string,
   kind: "heading" | "body",
   allow247: boolean,
