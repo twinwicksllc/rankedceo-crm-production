@@ -19,9 +19,11 @@ import {
 import {
   buildDeterministicVariants,
   buildProfile,
+  extractExistingBentoConfig,
   generateSiteVariants,
   sanitizeVariants,
 } from "@/lib/waas/services/generate-site-content";
+import { buildInitialSiteTier2Context } from "@/lib/waas/services/generate-initial-site";
 import { buildProfile as buildInitialSiteProfile } from "@/lib/waas/services/generate-initial-site/profile";
 import {
   runGeminiEnhancement,
@@ -3221,4 +3223,550 @@ test("PR #381 R6 (5080131641): ServiceGrid fallback decision matches shared deri
       legacyItems[0]?.description ?? "",
     ),
   );
+});
+
+// ---------------------------------------------------------------------------
+// PR #381 Copilot Review Fix Round 7 (5080234529):
+// `generate-initial-site/index.ts` builds populated `tenantContext` and
+// `existingBento` from the loaded `WaasTenant` (matching `generate-site-content.ts`
+// / `_generate-variants.ts`) and passes them through `runGeminiEnhancement`
+// into the tier2 sanitizer.
+// ---------------------------------------------------------------------------
+test("PR #381 R7 (5080234529): initial-site caller context matches generate-site-content and gates tier2 across nested hours, service area, trade, and entered bento values", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+
+  // Tenant with nested entered business hours (`onboarding_data.operating_hours`)
+  // overriding a stale lower-tier `brand_config.contact.operating_hours = "24/7"`
+  // and secondary `usp` mentioning "24/7", service_area matching target_location,
+  // trade "HVAC", and tenant-entered bento values on `brand_config.bento_emergency`.
+  const nestedHoursTenant = {
+    id: "tenant-r7-nested-hvac",
+    slug: "austin-comfort-hvac",
+    subdomain: "austin-comfort-hvac",
+    domain: null,
+    legal_name: "Austin Comfort HVAC LLC",
+    primary_trade: "HVAC",
+    target_industry: "HVAC",
+    target_location: "Austin, TX",
+    city: "Austin",
+    state: "TX",
+    usp: "24/7 fast comfort solutions for Austin homes",
+    onboarding_data: {
+      operating_hours: "Mon-Fri 9AM-6PM",
+      service_area: "Austin, TX",
+    },
+    brand_config: {
+      business_name: "Austin Comfort HVAC LLC",
+      selected_template_slug: "modern",
+      contact: {
+        city: "Austin",
+        state: "TX",
+        phone: "512-555-0142",
+        operating_hours: "24/7",
+      },
+      intake_profile: {
+        services_offered: "AC Repair, Furnace Tune-Up, Duct Cleaning",
+      },
+      bento_emergency: {
+        brands: ["Carrier", "Trane"],
+        responseMinutes: 35,
+        dispatchFee: 65,
+      },
+    },
+  } as unknown as WaasTenant;
+
+  // 1. Parity check: `buildInitialSiteTier2Context` exported from
+  //    `generate-initial-site/index.ts` builds the exact same `tenantContext`
+  //    and `existingBento` shape as `generate-site-content.ts`.
+  const modernTemplate = getTemplate("modern");
+  const modernTier1 = buildDeterministicVariants(
+    buildProfile(nestedHoursTenant),
+    "modern",
+    extractTenantSectionContext(nestedHoursTenant),
+  )[0];
+  assert.ok(modernTier1, "modern Tier 1 variant should exist");
+
+  // Also test a Tier 1 section array without `bento-emergency` so `tier1.sections`
+  // cannot supply operatingHours or bento fields; all context must come from
+  // the `WaasTenant` record wired by `generate-initial-site/index.ts`.
+  const tier1WithoutBento = {
+    ...modernTier1,
+    sections: modernTier1.sections.filter(
+      (s) => s.section !== "bento-emergency",
+    ),
+  };
+
+  const initialNoBentoCtx = buildInitialSiteTier2Context(
+    nestedHoursTenant,
+    tier1WithoutBento.sections,
+  );
+  const initialModernCtx = buildInitialSiteTier2Context(
+    nestedHoursTenant,
+    modernTier1.sections,
+  );
+  const sharedCtx = extractTenantSectionContext(nestedHoursTenant);
+  const sharedBento = extractExistingBentoConfig(nestedHoursTenant);
+  const sharedModernBento = extractExistingBentoConfig(
+    nestedHoursTenant,
+    modernTier1.sections,
+  );
+
+  assert.deepEqual(initialNoBentoCtx.tenantContext, sharedCtx);
+  assert.deepEqual(initialModernCtx.tenantContext, sharedCtx);
+  assert.equal(initialNoBentoCtx.tenantContext.operatingHours, "Mon-Fri 9AM-6PM");
+  assert.equal(initialNoBentoCtx.tenantContext.serviceArea, "Austin, TX");
+  assert.equal(initialNoBentoCtx.tenantContext.claims247, false);
+  assert.equal(initialNoBentoCtx.tenantContext.claimsSameDay, false);
+  assert.deepEqual(initialNoBentoCtx.existingBento, sharedBento);
+  assert.deepEqual(initialModernCtx.existingBento, sharedModernBento);
+  assert.deepEqual(initialNoBentoCtx.existingBento?.brands, [
+    "Carrier",
+    "Trane",
+  ]);
+  assert.equal(initialNoBentoCtx.existingBento?.responseMinutes, 35);
+  assert.equal(initialNoBentoCtx.existingBento?.dispatchFee, 65);
+  assert.deepEqual(
+    resolveTenantClaimAuthority(
+      initialNoBentoCtx.tenantContext,
+      initialNoBentoCtx.existingBento?.operatingHours,
+    ),
+    resolveTenantClaimAuthority(sharedCtx, sharedBento?.operatingHours),
+  );
+
+  // Nested contact/intake_profile hours & SEO-only keywords & stored 24/7 fallback parity
+  const intakeHoursTenant = {
+    ...nestedHoursTenant,
+    onboarding_data: undefined,
+    brand_config: {
+      business_name: "Intake Hours Electric",
+      intake_profile: { business_hours: "Mon-Sat 7AM-7PM" },
+      seo: {
+        key_phrases: ["24/7 emergency electrician", "same-day repair"],
+        target_keywords: ["24 hour electrician"],
+      },
+    },
+  } as unknown as WaasTenant;
+  assert.deepEqual(
+    buildInitialSiteTier2Context(intakeHoursTenant, tier1WithoutBento.sections)
+      .tenantContext,
+    extractTenantSectionContext(intakeHoursTenant),
+  );
+  assert.equal(
+    buildInitialSiteTier2Context(intakeHoursTenant, tier1WithoutBento.sections)
+      .tenantContext.operatingHours,
+    "Mon-Sat 7AM-7PM",
+  );
+  assert.equal(
+    buildInitialSiteTier2Context(intakeHoursTenant, tier1WithoutBento.sections)
+      .tenantContext.claims247,
+    false,
+  );
+
+  const stored247NoEnteredHoursTenant = {
+    id: "tenant-r7-stored-247",
+    slug: "stored-247-hvac",
+    legal_name: "Stored 24/7 HVAC",
+    primary_trade: "HVAC",
+    target_location: "Austin, TX",
+    usp: "Reliable HVAC technicians",
+    brand_config: {
+      business_name: "Stored 24/7 HVAC",
+      bento_emergency: {
+        operatingHours: "24/7",
+        brands: ["Lennox"],
+      },
+    },
+  } as unknown as WaasTenant;
+  const stored247Ctx = buildInitialSiteTier2Context(
+    stored247NoEnteredHoursTenant,
+    tier1WithoutBento.sections,
+  );
+  assert.deepEqual(
+    resolveTenantClaimAuthority(
+      stored247Ctx.tenantContext,
+      stored247Ctx.existingBento?.operatingHours,
+    ),
+    {
+      effectiveOperatingHours: "24/7",
+      allow247: true,
+      allowSameDay: false,
+    },
+  );
+
+  // 2. Full `runGeminiEnhancement` with the exact 7-arg call `index.ts` makes:
+  //    (a) Tier 1 without `bento-emergency`: without wired `tenantContext`,
+  //        profile-only reconstruction lacks nested `operating_hours` and falls
+  //        back to `usp` ("24/7 fast comfort solutions"), leaking 24/7 claims.
+  //        With the wired `tenantContext`, nested `Mon-Fri 9AM-6PM` wins and
+  //        all 24/7 & same-day claims are gated.
+  const makeTier2FakeDb = (base: typeof modernTier1, templateSlug: string) => {
+    const state = {
+      variantRow: {
+        id: `var-r7-${templateSlug}`,
+        tenant_id: nestedHoursTenant.id,
+        variant_index: base.variantIndex,
+        status: "selected",
+        template_slug: base.templateSlug,
+        sections_json: base.sections,
+        variant_label: base.variantLabel,
+        variant_rationale: base.variantRationale,
+        generation_notes: "tier1_deterministic",
+        updated_at: "2026-12-28T00:00:00.000Z",
+      } as Record<string, unknown>,
+      configRow: {
+        id: `cfg-r7-${templateSlug}`,
+        tenant_id: nestedHoursTenant.id,
+        template_id: `tpl-${templateSlug}`,
+        client_selected_template_slug: templateSlug,
+        active_sections_json: base.sections,
+        updated_at: "2026-12-28T00:00:00.000Z",
+      } as Record<string, unknown>,
+    };
+
+    const makeChain = (
+      onExec: (
+        filters: Array<{ col: string; val: unknown; isNull?: boolean }>,
+      ) => Promise<{ data: unknown; error: { message: string } | null }>,
+    ) => {
+      const filters: Array<{ col: string; val: unknown; isNull?: boolean }> = [];
+      const chain = {
+        eq(col: string, val: unknown) {
+          filters.push({ col, val });
+          return chain;
+        },
+        is(col: string, val: unknown) {
+          filters.push({ col, val, isNull: true });
+          return chain;
+        },
+        async maybeSingle() {
+          return onExec(filters);
+        },
+        async select() {
+          return onExec(filters);
+        },
+        then(
+          resolve: (v: unknown) => unknown,
+          reject?: (e: unknown) => unknown,
+        ) {
+          return onExec(filters).then(resolve, reject);
+        },
+      };
+      return chain;
+    };
+
+    const matches = (
+      row: Record<string, unknown>,
+      filters: Array<{ col: string; val: unknown; isNull?: boolean }>,
+    ) =>
+      filters.every((f) =>
+        f.isNull
+          ? row[f.col] === null || row[f.col] === undefined
+          : row[f.col] === f.val,
+      );
+
+    const client: SiteTemplateDbClient = {
+      from(table: string) {
+        if (table === "tenant_site_variants") {
+          return {
+            select() {
+              return makeChain(async (filters) => ({
+                data: matches(state.variantRow, filters)
+                  ? { ...state.variantRow }
+                  : null,
+                error: null,
+              }));
+            },
+            update(patch: Record<string, unknown>) {
+              return makeChain(async (filters) => {
+                if (!matches(state.variantRow, filters)) {
+                  return { data: [], error: null };
+                }
+                Object.assign(state.variantRow, patch);
+                return { data: [{ id: state.variantRow.id }], error: null };
+              });
+            },
+          };
+        }
+        if (table === "tenant_site_config") {
+          return {
+            select() {
+              return makeChain(async (filters) => ({
+                data: matches(state.configRow, filters)
+                  ? { ...state.configRow }
+                  : null,
+                error: null,
+              }));
+            },
+            update(patch: Record<string, unknown>) {
+              return makeChain(async (filters) => {
+                if (!matches(state.configRow, filters)) {
+                  return { data: [], error: null };
+                }
+                Object.assign(state.configRow, patch);
+                return { data: [{ id: state.configRow.id }], error: null };
+              });
+            },
+          };
+        }
+        throw new Error(`Unexpected table: ${table}`);
+      },
+    };
+
+    return { client, state };
+  };
+
+  try {
+    process.env.GEMINI_API_KEY = "test-r7-key";
+    const initialProfile = buildInitialSiteProfile(nestedHoursTenant);
+    let capturedModernPrompt = "";
+
+    const rawModernAiSections = [
+      {
+        section: "hero",
+        enabled: true,
+        order: 1,
+        config: { variant: "centered" },
+        content: {
+          eyebrow: "24/7 HVAC Experts",
+          headline: "24/7 Same-Day Heating & Cooling in Austin",
+          subheadline: "Available day and night for same-day AC repair.",
+          primaryCtaLabel: "Call Now — Available 24/7",
+        },
+      },
+      {
+        section: "services",
+        enabled: true,
+        order: 2,
+        config: { columns: 3, fallbackOperatingHours: "24/7" },
+        content: {
+          headline: "24/7 HVAC Services",
+          items: [
+            {
+              title: "24/7 Emergency AC Repair",
+              description: "Same-day repair available any time.",
+            },
+          ],
+        },
+      },
+      {
+        section: "booking",
+        enabled: true,
+        order: 3,
+        config: { urgencyLabel: true },
+        content: {
+          headline: "Book 24/7 HVAC Service",
+          primaryCtaLabel: "Book Now — Available 24/7",
+        },
+      },
+    ];
+
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        contents?: Array<{ parts?: Array<{ text?: string }> }>;
+      };
+      capturedModernPrompt = body.contents?.[0]?.parts?.[0]?.text ?? "";
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      variantLabel: "24/7 Same-Day HVAC Comfort",
+                      variantRationale:
+                        "Round-the-clock same-day HVAC dispatch in Austin.",
+                      sections: rawModernAiSections,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const modernDb = makeTier2FakeDb(tier1WithoutBento, "modern");
+
+    // Negative control: without the wired `tenantContext`, `profile`-only
+    // reconstruction cannot see nested `onboarding_data.operating_hours` and
+    // falls back to `usp` ("24/7 fast comfort solutions"), leaking 24/7 copy.
+    const ungatedWithoutTenantCtx = sanitizeTier2Sections(rawModernAiSections, {
+      profile: initialProfile,
+      tier1Sections: tier1WithoutBento.sections,
+    });
+    const leakedHero = ungatedWithoutTenantCtx.find(
+      (s) => s.section === "hero",
+    );
+    assert.match(
+      heroContent(leakedHero)?.headline ?? "",
+      /24\/7/,
+      "Control: without wired tenantContext, profile-only fallback cannot see nested business hours",
+    );
+
+    await runGeminiEnhancement(
+      nestedHoursTenant.id,
+      tier1WithoutBento,
+      initialProfile,
+      modernTemplate,
+      modernDb.client,
+      initialNoBentoCtx.tenantContext,
+      initialNoBentoCtx.existingBento,
+    );
+
+    assert.equal(modernDb.state.configRow.ai_enhancement_status, "completed");
+    assert.match(capturedModernPrompt, /Operating hours: Mon-Fri 9AM-6PM/);
+    assert.match(capturedModernPrompt, /Trade: HVAC/);
+    assert.match(capturedModernPrompt, /Service area: Austin, TX/);
+    assert.match(capturedModernPrompt, /Do NOT claim 24\/7/i);
+    assert.match(capturedModernPrompt, /Do NOT claim same-day/i);
+
+    const persistedModern = modernDb.state.configRow
+      .active_sections_json as SectionConfig[];
+    for (const text of collectAllStrings(persistedModern.map((s) => s.content))) {
+      assert.ok(
+        !/24\s*\/\s*7|24\s*hours?|day\s+and\s+night|any\s*time|same[- ]day/i.test(
+          text,
+        ),
+        `Modern Tier 2 copy with wired nested hours must not leak 24/7 or same-day, got: "${text}"`,
+      );
+    }
+    assert.equal(
+      persistedModern.find((s) => s.section === "services")?.config
+        .fallbackOperatingHours,
+      undefined,
+    );
+    assert.equal(
+      persistedModern.find((s) => s.section === "booking")?.config.urgencyLabel,
+      false,
+    );
+    assert.ok(
+      !/24\s*\/\s*7|same[- ]day/i.test(
+        String(modernDb.state.variantRow.variant_label),
+      ),
+    );
+    assert.ok(
+      !/round[- ]the[- ]clock|same[- ]day/i.test(
+        String(modernDb.state.variantRow.variant_rationale),
+      ),
+    );
+
+    //    (b) Emergency template with entered bento values on `tenant`:
+    //        proves tenant-entered `brands`, `responseMinutes`, `dispatchFee`
+    //        survive Tier 2 even when Tier 1 didn't carry them, AI-hallucinated
+    //        bento values are rejected, nested entered hours & serviceArea win,
+    //        and `services.config.fallbackOperatingHours` is cleared.
+    const emergencyTemplate = getTemplate("emergency");
+    const emergencyTier1 = buildDeterministicVariants(
+      buildProfile(nestedHoursTenant),
+      "emergency",
+      sharedCtx,
+    )[0];
+    assert.ok(emergencyTier1, "emergency Tier 1 variant should exist");
+
+    // Strip bento numeric/brand fields from tier1 to simulate fresh buildTier1Variant
+    // that only populates hours/serviceArea on bento-emergency.
+    const tier1WithoutBentoFields = {
+      ...emergencyTier1,
+      sections: emergencyTier1.sections.map((s) =>
+        s.section === "bento-emergency"
+          ? {
+              ...s,
+              config: {
+                operatingHours: "Mon-Fri 9AM-6PM",
+                serviceArea: "Serving Austin, TX",
+              },
+            }
+          : s,
+      ),
+    };
+
+    const initialEmergencyCtx = buildInitialSiteTier2Context(
+      nestedHoursTenant,
+      tier1WithoutBentoFields.sections,
+    );
+
+    const rawEmergencyAiSections = [
+      ...rawModernAiSections,
+      {
+        section: "bento-emergency",
+        enabled: true,
+        order: 4,
+        config: {
+          visualDirection: "calm",
+          operatingHours: "24/7",
+          serviceArea: "Nationwide",
+          responseMinutes: 15,
+          dispatchFee: 129,
+          brands: ["FakeBrandA", "FakeBrandB"],
+        },
+        content: {
+          eyebrow: "24/7 Dispatch",
+          headline: "Same-Day Emergency HVAC",
+        },
+      },
+    ];
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      variantLabel: "24/7 HVAC Dispatch",
+                      variantRationale: "Available 24/7 for same-day repairs.",
+                      sections: rawEmergencyAiSections,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch;
+
+    const emergencyDb = makeTier2FakeDb(tier1WithoutBentoFields, "emergency");
+    await runGeminiEnhancement(
+      nestedHoursTenant.id,
+      tier1WithoutBentoFields,
+      initialProfile,
+      emergencyTemplate,
+      emergencyDb.client,
+      initialEmergencyCtx.tenantContext,
+      initialEmergencyCtx.existingBento,
+    );
+
+    assert.equal(emergencyDb.state.configRow.ai_enhancement_status, "completed");
+    const persistedEmergency = emergencyDb.state.configRow
+      .active_sections_json as SectionConfig[];
+    const persistedBento = persistedEmergency.find(
+      (s) => s.section === "bento-emergency",
+    );
+    assert.deepEqual(persistedBento?.config.brands, ["Carrier", "Trane"]);
+    assert.equal(persistedBento?.config.responseMinutes, 35);
+    assert.equal(persistedBento?.config.dispatchFee, 65);
+    assert.equal(persistedBento?.config.operatingHours, "Mon-Fri 9AM-6PM");
+    assert.equal(persistedBento?.config.serviceArea, "Austin, TX");
+    assert.equal(persistedBento?.config.visualDirection, "calm");
+    assert.equal(
+      persistedEmergency.find((s) => s.section === "services")?.config
+        .fallbackOperatingHours,
+      undefined,
+      "Entered nested hours on wired tenantContext must clear services.config.fallbackOperatingHours",
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey !== undefined) {
+      process.env.GEMINI_API_KEY = prevKey;
+    } else {
+      delete process.env.GEMINI_API_KEY;
+    }
+  }
 });
