@@ -4111,14 +4111,21 @@ test("PR #381 R8 (5080908034): buildTier1Variant + persistTier1Variant for a bus
   assert.deepEqual(activeSections, variantSections);
 
   const forbidden =
-    /\b(?:24\s*\/\s*7|24\s*hours?|day\s+and\s+night|any\s*time|same[- ]day)\b/i;
+    /\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*[-–]?\s*hours?|24\s*hrs?|twenty[- ]four\s+hours?|round[- ]the[- ]clock|around[- ]the[- ]clock|open\s+24\b|day\s+and\s+night|day\s+or\s+night|any\s*time|same[- ]day)\b/i;
 
   for (const section of activeSections) {
-    const serializedContent = JSON.stringify(section.content ?? {});
-    assert.ok(
-      !forbidden.test(serializedContent),
-      `Tier 1 persisted section "${section.section}" leaked ungated claim: ${serializedContent}`,
-    );
+    const sectionStrings = collectAllStrings([
+      section.content ?? {},
+      section.config ?? {},
+    ]);
+    for (const text of sectionStrings) {
+      assert.ok(
+        !forbidden.test(text) &&
+          !isRoundTheClockHoursOrClaim(text) &&
+          !isSameDayClaim(text),
+        `Tier 1 persisted section "${section.section}" leaked ungated claim: ${text}`,
+      );
+    }
   }
 
   assert.equal(
@@ -4139,16 +4146,49 @@ test("PR #381 R8 (5080908034): buildTier1Variant + persistTier1Variant for a bus
       .serviceArea,
     "Gurnee and surrounding Lake County",
   );
-  assert.equal(
-    faqContent(activeSections.find((s) => s.section === "faq"))?.items?.[0]
-      ?.question,
-    "Do you handle emergencies?",
+
+  // FAQ entry still exists as a neutral question (no 24/7 or same-day claim;
+  // do not pin any exact neutral phrasing).
+  const faqItems = faqContent(
+    activeSections.find((s) => s.section === "faq"),
+  )?.items;
+  assert.ok(
+    Array.isArray(faqItems) && faqItems.length > 0,
+    "Tier 1 persisted FAQ section should contain at least one FAQ entry",
   );
-  assert.equal(
-    howItWorksContent(activeSections.find((s) => s.section === "how-it-works"))
-      ?.steps?.[2]?.title,
-    "We Resolve It",
+  const firstFaqQuestion = faqItems[0]?.question?.trim() ?? "";
+  assert.ok(
+    firstFaqQuestion.length > 0 && firstFaqQuestion.endsWith("?"),
+    `Tier 1 persisted FAQ entry should still exist as a question, got: ${JSON.stringify(firstFaqQuestion)}`,
   );
+  assert.ok(
+    !forbidden.test(firstFaqQuestion) &&
+      !isRoundTheClockHoursOrClaim(firstFaqQuestion) &&
+      !isSameDayClaim(firstFaqQuestion),
+    `Tier 1 persisted FAQ question must not assert 24/7 or same-day: ${firstFaqQuestion}`,
+  );
+
+  // Process steps still exist without any same-day or 24/7 claim (do not pin
+  // any exact neutral step phrasing).
+  const howSteps = howItWorksContent(
+    activeSections.find((s) => s.section === "how-it-works"),
+  )?.steps;
+  assert.ok(
+    Array.isArray(howSteps) && howSteps.length > 0,
+    "Tier 1 persisted how-it-works section should contain process steps",
+  );
+  for (const step of howSteps) {
+    assert.ok(
+      typeof step.title === "string" && step.title.trim().length > 0,
+      "Tier 1 persisted process step should have a non-empty title",
+    );
+    assert.ok(
+      !forbidden.test(step.title) &&
+        !isRoundTheClockHoursOrClaim(step.title) &&
+        !isSameDayClaim(step.title),
+      `Tier 1 persisted process step leaked ungated claim: ${step.title}`,
+    );
+  }
 
   // Control: 24/7 tenant keeps 24/7 assertions in Tier 1 while ungated same-day stays neutral
   const roundClockTenant = makeFinalCheckPlumber({ operatingHours: "24/7" });
@@ -4163,17 +4203,31 @@ test("PR #381 R8 (5080908034): buildTier1Variant + persistTier1Variant for a bus
       .urgencyLabel,
     true,
   );
-  assert.match(
-    heroContent(tier1RoundClock.sections.find((s) => s.section === "hero"))
-      ?.eyebrow ?? "",
-    /24\/7/,
-  );
   assert.equal(
-    howItWorksContent(
-      tier1RoundClock.sections.find((s) => s.section === "how-it-works"),
-    )?.steps?.[2]?.title,
-    "We Resolve It",
+    tier1RoundClock.sections.find((s) => s.section === "bento-emergency")
+      ?.config.operatingHours,
+    "24/7",
   );
+  const roundClockStrings = collectAllStrings(
+    tier1RoundClock.sections.map((s) => s.content ?? {}),
+  );
+  assert.ok(
+    roundClockStrings.some((text) => isRoundTheClockHoursOrClaim(text)),
+    "24/7 tenant Tier 1 variant should preserve 24/7 assertions in section content",
+  );
+  const roundClockHowSteps = howItWorksContent(
+    tier1RoundClock.sections.find((s) => s.section === "how-it-works"),
+  )?.steps;
+  assert.ok(
+    Array.isArray(roundClockHowSteps) && roundClockHowSteps.length > 0,
+    "24/7 tenant Tier 1 how-it-works section should contain process steps",
+  );
+  for (const step of roundClockHowSteps) {
+    assert.ok(
+      !isSameDayClaim(step.title) && !/\bsame[- ]day\b/i.test(step.title),
+      `24/7 tenant Tier 1 process step must keep ungated same-day neutral: ${step.title}`,
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------
