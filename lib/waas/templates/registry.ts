@@ -2244,6 +2244,30 @@ export function applyTenantContextToSections(
     }
 
     if (
+      section.section === "services"
+    ) {
+      // Carry non-legacy stored bento fallback hours onto the services section
+      // config ONLY when no authoritative entered hours exist, so renderers
+      // like ServiceGrid (which receive `tenant`, `config`, `content` from
+      // SectionRenderer) evaluate the exact same shared derivation as
+      // generation without stale fallback leakage.
+      if (!enteredHours && bentoStoredHours) {
+        if (currentConfig.fallbackOperatingHours !== bentoStoredHours) {
+          currentConfig.fallbackOperatingHours = bentoStoredHours;
+          configChanged = true;
+        }
+      } else if (
+        Object.prototype.hasOwnProperty.call(
+          currentConfig,
+          "fallbackOperatingHours",
+        )
+      ) {
+        delete currentConfig.fallbackOperatingHours;
+        configChanged = true;
+      }
+    }
+
+    if (
       section.section === "trust" &&
       !allow247 &&
       currentConfig.urgencyBadge === true
