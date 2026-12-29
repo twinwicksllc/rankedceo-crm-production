@@ -30,10 +30,25 @@ const fakeSupabase = {
     }),
   }),
 };
+let checkoutSessionParams: Array<Record<string, unknown>> = [];
+class FakeStripe {
+  checkout = {
+    sessions: {
+      create: async (params: Record<string, unknown>) => {
+        checkoutSessionParams.push(params);
+        return { url: "https://checkout.stripe.com/c/pay/cs_test_123" };
+      },
+    },
+  };
+}
+const fakeStripeModule = Object.assign(FakeStripe, {
+  __esModule: true,
+  default: FakeStripe,
+});
 const mocks: Record<string, unknown> = {
   "@supabase/supabase-js": fakeSupabase,
   "next/cache": { revalidatePath: () => {} },
-  stripe: { default: class {} },
+  stripe: fakeStripeModule,
   "@/lib/waas/client-edit/edit-session": {},
   "@/lib/waas/portal-url": {},
   "@/lib/waas/launch": {},
@@ -48,6 +63,8 @@ loader._load = function (this: unknown, ...args: unknown[]) {
 };
 process.env.NEXT_PUBLIC_WAAS_SUPABASE_URL = "http://supabase.test";
 process.env.WAAS_SUPABASE_SERVICE_ROLE_KEY = "test-key";
+process.env.STRIPE_SECRET_KEY = "sk_test_fake";
+process.env.WAAS_STRIPE_PRICE_STANDARD_YEARLY = "price_standard_yearly_test";
 
 const billing = () => import("./billing");
 
@@ -106,3 +123,118 @@ for (const [name, error] of [
     assert.equal(selects.length, 1);
   });
 }
+
+test("createCheckoutSession appends session_id with & when successUrl already has query params", async () => {
+  checkoutSessionParams = [];
+  tenantRow = {
+    stripe_customer_id: "cus_123",
+    brand_config: { business_name: "Acme HVAC" },
+    slug: "acme-hvac",
+  };
+  const successUrl =
+    "https://portal.rankedceo.com/edit/tok-123?tab=billing&checkout=success";
+  const cancelUrl = "https://portal.rankedceo.com/edit/tok-123?tab=billing";
+
+  const res = await (await billing()).createCheckoutSession({
+    tenantId: "t5",
+    packageTier: "standard",
+    interval: "year",
+    successUrl,
+    cancelUrl,
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.data?.url, "https://checkout.stripe.com/c/pay/cs_test_123");
+  assert.equal(checkoutSessionParams.length, 1);
+
+  const built = String(checkoutSessionParams[0].success_url);
+  assert.equal(
+    built,
+    `${successUrl}&session_id={CHECKOUT_SESSION_ID}`,
+  );
+  assert.equal(checkoutSessionParams[0].cancel_url, cancelUrl);
+
+  const parsedPlaceholder = new URL(built);
+  assert.equal(parsedPlaceholder.searchParams.get("tab"), "billing");
+  assert.equal(parsedPlaceholder.searchParams.get("checkout"), "success");
+  assert.equal(
+    parsedPlaceholder.searchParams.get("session_id"),
+    "{CHECKOUT_SESSION_ID}",
+  );
+
+  const parsedReturned = new URL(
+    built.replace("{CHECKOUT_SESSION_ID}", "cs_test_abc123"),
+  );
+  assert.equal(parsedReturned.searchParams.get("tab"), "billing");
+  assert.equal(parsedReturned.searchParams.get("checkout"), "success");
+  assert.equal(parsedReturned.searchParams.get("session_id"), "cs_test_abc123");
+});
+
+test("createCheckoutSession appends session_id with ? when successUrl has no query string", async () => {
+  checkoutSessionParams = [];
+  tenantRow = {
+    stripe_customer_id: "cus_123",
+    brand_config: { business_name: "Acme HVAC" },
+    slug: "acme-hvac",
+  };
+  const successUrl = "https://portal.rankedceo.com/edit/tok-123";
+  const cancelUrl = "https://portal.rankedceo.com/edit/tok-123?tab=billing";
+
+  const res = await (await billing()).createCheckoutSession({
+    tenantId: "t6",
+    packageTier: "standard",
+    interval: "year",
+    successUrl,
+    cancelUrl,
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(checkoutSessionParams.length, 1);
+
+  const built = String(checkoutSessionParams[0].success_url);
+  assert.equal(built, `${successUrl}?session_id={CHECKOUT_SESSION_ID}`);
+
+  const parsedPlaceholder = new URL(built);
+  assert.equal(parsedPlaceholder.searchParams.get("checkout"), null);
+  assert.equal(
+    parsedPlaceholder.searchParams.get("session_id"),
+    "{CHECKOUT_SESSION_ID}",
+  );
+
+  const parsedReturned = new URL(
+    built.replace("{CHECKOUT_SESSION_ID}", "cs_test_xyz789"),
+  );
+  assert.equal(parsedReturned.searchParams.get("session_id"), "cs_test_xyz789");
+});
+
+test("createCheckoutSession preserves hash fragment when appending session_id", async () => {
+  checkoutSessionParams = [];
+  tenantRow = {
+    stripe_customer_id: "cus_123",
+    brand_config: { business_name: "Acme HVAC" },
+    slug: "acme-hvac",
+  };
+  const successUrl =
+    "https://portal.rankedceo.com/edit/tok-123?tab=billing&checkout=success#summary";
+
+  const res = await (await billing()).createCheckoutSession({
+    tenantId: "t7",
+    packageTier: "standard",
+    interval: "year",
+    successUrl,
+    cancelUrl: "https://portal.rankedceo.com/edit/tok-123?tab=billing",
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(checkoutSessionParams.length, 1);
+
+  const built = String(checkoutSessionParams[0].success_url);
+  const parsed = new URL(built);
+  assert.equal(parsed.searchParams.get("tab"), "billing");
+  assert.equal(parsed.searchParams.get("checkout"), "success");
+  assert.equal(
+    parsed.searchParams.get("session_id"),
+    "{CHECKOUT_SESSION_ID}",
+  );
+  assert.equal(parsed.hash, "#summary");
+});
