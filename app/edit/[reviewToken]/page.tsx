@@ -21,7 +21,10 @@ import { loadLaunchState, type LaunchState } from "@/lib/waas/launch-state";
 import { resolveClientEditSession } from "@/lib/waas/client-edit/edit-session";
 import type { ClientEditSession } from "@/lib/waas/client-edit/edit-session";
 import { buildEditableFields } from "@/lib/waas/client-edit/editable-fields";
-import { extractTenantSectionContext } from "@/lib/waas/templates/registry";
+import {
+  applyTenantContextToSections,
+  extractTenantSectionContext,
+} from "@/lib/waas/templates/registry";
 import {
   getTenantPortalData,
   getTenantAuditHistory,
@@ -349,8 +352,13 @@ export default async function ClientEditorPage({
     sessionContext.targetLocation ??
     null;
 
+  const gatedSections = applyTenantContextToSections(sections, {
+    ...sessionContext,
+    targetLocation,
+  });
+
   const editableFields = buildEditableFields({
-    sections,
+    sections: gatedSections,
     brandConfig: session.brandConfig,
     primaryTrade,
     operatingHours: sessionContext.operatingHours ?? null,

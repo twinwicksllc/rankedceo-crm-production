@@ -16,6 +16,7 @@ import {
   TIER1_VARIANT_INDEX,
 } from "./tier1";
 import { runGeminiEnhancement } from "./tier2";
+import { buildInitialSiteTier2Context } from "./index";
 import { buildProfile } from "./profile";
 
 // tenant_site_variants.variant_index has CHECK (variant_index BETWEEN 1 AND 3)
@@ -713,4 +714,398 @@ test("buildProfile and buildTier1Variant render tenant-supplied services (string
   // 5. Fallback to content pack defaults ONLY when tenant provided no services
   const noServicesProfile = buildProfile(tenant);
   assert.ok(noServicesProfile.services.length > 0);
+});
+
+test("buildInitialSiteTier2Context + runGeminiEnhancement gates nested business hours and preserves entered bento values", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = "test-gemini-key";
+
+  const nestedHoursTenant = {
+    ...tenant,
+    id: "00000000-0000-4000-8000-000000000099",
+    primary_trade: "HVAC",
+    target_industry: "HVAC",
+    target_location: "Austin, TX",
+    usp: "24/7 fast service across Austin",
+    onboarding_data: {
+      operating_hours: "Mon-Fri 9AM-6PM",
+      service_area: "Austin, TX",
+    },
+    brand_config: {
+      business_name: "Austin Comfort HVAC LLC",
+      selected_template_slug: "modern",
+      contact: {
+        phone: "512-555-0142",
+        email: "owner@austincomfort.example",
+        operating_hours: "24/7",
+      },
+      bento_emergency: {
+        brands: ["Carrier", "Trane"],
+        responseMinutes: 35,
+        dispatchFee: 65,
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const modernTemplate = getTemplate("modern");
+  const tier1 = buildTier1Variant(nestedHoursTenant, modernTemplate);
+  const profile = buildProfile(nestedHoursTenant);
+  const { tenantContext, existingBento } = buildInitialSiteTier2Context(
+    nestedHoursTenant,
+    tier1.sections,
+  );
+
+  assert.equal(tenantContext.operatingHours, "Mon-Fri 9AM-6PM");
+  assert.equal(tenantContext.serviceArea, "Austin, TX");
+  assert.equal(tenantContext.claims247, false);
+  assert.deepEqual(existingBento?.brands, ["Carrier", "Trane"]);
+  assert.equal(existingBento?.responseMinutes, 35);
+  assert.equal(existingBento?.dispatchFee, 65);
+
+  let capturedPrompt = "";
+  const enhancedPayload = {
+    variantLabel: "24/7 Same-Day HVAC",
+    variantRationale: "Round-the-clock same-day repairs.",
+    sections: tier1.sections.map((s) => {
+      if (s.section === "hero") {
+        return {
+          ...s,
+          content: {
+            ...(s.content ?? {}),
+            headline: "24/7 Same-Day HVAC in Austin",
+          },
+        };
+      }
+      if (s.section === "bento-emergency") {
+        return {
+          ...s,
+          config: {
+            ...(s.config ?? {}),
+            brands: ["FakeAIBrand"],
+            responseMinutes: 15,
+            dispatchFee: 199,
+            operatingHours: "24/7",
+            serviceArea: "Nationwide",
+          },
+        };
+      }
+      return s;
+    }),
+  };
+
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      contents?: Array<{ parts?: Array<{ text?: string }> }>;
+    };
+    capturedPrompt = body.contents?.[0]?.parts?.[0]?.text ?? "";
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          { content: { parts: [{ text: JSON.stringify(enhancedPayload) }] } },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const { client, state } = createTier2FakeSupabase({
+      variantRow: {
+        id: "var-r7-1",
+        tenant_id: nestedHoursTenant.id,
+        variant_index: tier1.variantIndex,
+        status: "selected",
+        template_slug: tier1.templateSlug,
+        sections_json: tier1.sections,
+        generation_notes: "tier1_deterministic",
+        updated_at: "2026-12-28T00:00:00.000Z",
+      },
+      configRow: {
+        id: "cfg-r7-1",
+        tenant_id: nestedHoursTenant.id,
+        template_id: "tpl-modern",
+        client_selected_template_slug: "modern",
+        active_sections_json: tier1.sections,
+        updated_at: "2026-12-28T00:00:00.000Z",
+      },
+    });
+
+    await runGeminiEnhancement(
+      nestedHoursTenant.id,
+      tier1,
+      profile,
+      modernTemplate,
+      client,
+      tenantContext,
+      existingBento,
+    );
+
+    assert.equal(state.configRow.ai_enhancement_status, "completed");
+    assert.match(capturedPrompt, /Operating hours: Mon-Fri 9AM-6PM/);
+    assert.match(capturedPrompt, /Do NOT claim 24\/7/i);
+    const activeSections = state.configRow.active_sections_json as Array<{
+      section: string;
+      config?: Record<string, unknown>;
+      content?: { headline?: string };
+    }>;
+    const hero = activeSections.find((s) => s.section === "hero");
+    assert.ok(
+      !/24\s*\/\s*7|same[- ]day/i.test(hero?.content?.headline ?? ""),
+      `Expected gated headline, got: ${hero?.content?.headline ?? ""}`,
+    );
+    const bento = activeSections.find((s) => s.section === "bento-emergency");
+    assert.deepEqual(bento?.config?.brands, ["Carrier", "Trane"]);
+    assert.equal(bento?.config?.responseMinutes, 35);
+    assert.equal(bento?.config?.dispatchFee, 65);
+    assert.equal(bento?.config?.operatingHours, "Mon-Fri 9AM-6PM");
+    assert.equal(bento?.config?.serviceArea, "Austin, TX");
+    assert.ok(
+      !/24\s*\/\s*7|same[- ]day/i.test(String(state.variantRow.variant_label)),
+    );
+    assert.ok(
+      !/round[- ]the[- ]clock|same[- ]day/i.test(
+        String(state.variantRow.variant_rationale),
+      ),
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test("buildTier1Variant + persistTier1Variant gates emergency template for a business-hours tenant before persistence", async () => {
+  const businessHoursTenant = {
+    ...tenant,
+    id: "00000000-0000-4000-8000-000000000108",
+    usp: "Dependable weekday plumbing across Lake County",
+    onboarding_data: {
+      operating_hours: "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+      service_area: "Gurnee and surrounding Lake County",
+    },
+    brand_config: {
+      business_name: "Final Check Plumbing LLC",
+      selected_template_slug: "emergency",
+      contact: {
+        phone: "555-010-2470",
+        email: "owner@finalcheck.example",
+        operating_hours: "24/7",
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const emergencyTemplate = getTemplate("emergency");
+  const tier1 = buildTier1Variant(businessHoursTenant, emergencyTemplate);
+  const { client, state } = createFakeSupabase({
+    tenantSiteConfig: {
+      tenant_id: businessHoursTenant.id,
+      client_selected_template_slug: "emergency",
+    },
+  });
+
+  await persistTier1Variant(businessHoursTenant.id, tier1, client);
+
+  const persistedSections = state.tenantSiteConfig?.active_sections_json as Array<{
+    section: string;
+    config?: Record<string, unknown>;
+    content?: Record<string, unknown>;
+  }>;
+  assert.ok(Array.isArray(persistedSections) && persistedSections.length > 0);
+  assert.deepEqual(state.variants[0]?.sections_json, persistedSections);
+
+  const forbidden =
+    /\b(?:24\s*\/\s*7|24\s*hours?|day\s+and\s+night|any\s*time|same[- ]day)\b/i;
+  for (const section of persistedSections) {
+    const text = JSON.stringify(section.content ?? {});
+    assert.ok(
+      !forbidden.test(text),
+      `Tier 1 persisted section "${section.section}" must not carry ungated claim: ${text}`,
+    );
+  }
+
+  assert.equal(
+    persistedSections.find((s) => s.section === "trust")?.config?.urgencyBadge,
+    false,
+  );
+  assert.equal(
+    persistedSections.find((s) => s.section === "booking")?.config
+      ?.urgencyLabel,
+    false,
+  );
+  assert.equal(
+    persistedSections.find((s) => s.section === "bento-emergency")?.config
+      ?.operatingHours,
+    "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+  );
+});
+
+test("buildTier1Variant + persistTier1Variant gates variantLabel and variantRationale on emergency template for business-hours tenant while keeping them for 24/7 tenant", async () => {
+  const emergencyTemplate = getTemplate("emergency");
+  assert.equal(emergencyTemplate.name, "24/7 Response");
+
+  const businessHoursTenant = {
+    ...tenant,
+    id: "00000000-0000-4000-8000-000000000109",
+    usp: "Dependable weekday plumbing across Lake County",
+    onboarding_data: {
+      operating_hours: "Mon-Fri 8AM-5PM",
+      service_area: "Lake County, IL",
+    },
+    brand_config: {
+      business_name: "Final Check Plumbing LLC",
+      selected_template_slug: "emergency",
+      contact: {
+        phone: "555-010-2470",
+        email: "owner@finalcheck.example",
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const bizVariant = buildTier1Variant(businessHoursTenant, emergencyTemplate);
+  const { client: bizClient, state: bizState } = createFakeSupabase({
+    tenantSiteConfig: {
+      tenant_id: businessHoursTenant.id,
+      client_selected_template_slug: "emergency",
+    },
+  });
+  await persistTier1Variant(businessHoursTenant.id, bizVariant, bizClient);
+
+  const persistedBizLabel = String(bizState.variants[0]?.variant_label ?? "");
+  const persistedBizRationale = String(
+    bizState.variants[0]?.variant_rationale ?? "",
+  );
+  assert.equal(persistedBizLabel, bizVariant.variantLabel);
+  assert.equal(persistedBizRationale, bizVariant.variantRationale);
+  assert.ok(persistedBizLabel.length > 0);
+  assert.ok(persistedBizRationale.length > 0);
+  assert.ok(
+    !/\b(?:24\s*\/\s*7|24\s*hours?|round[- ]the[- ]clock|same[- ]day)\b/i.test(
+      persistedBizLabel,
+    ),
+    `Business-hours Tier 1 variant_label must not assert 24/7: ${persistedBizLabel}`,
+  );
+  assert.ok(
+    !/\b(?:24\s*\/\s*7|24\s*hours?|round[- ]the[- ]clock|same[- ]day)\b/i.test(
+      persistedBizRationale,
+    ),
+    `Business-hours Tier 1 variant_rationale must not assert 24/7: ${persistedBizRationale}`,
+  );
+
+  // Catalog display name stays untouched
+  assert.equal(getTemplate("emergency").name, "24/7 Response");
+
+  // Control: genuine 24/7 tenant keeps original label and rationale
+  const tenant247 = {
+    ...businessHoursTenant,
+    id: "00000000-0000-4000-8000-000000000110",
+    onboarding_data: {
+      operating_hours: "24/7",
+      service_area: "Lake County, IL",
+    },
+  } as unknown as WaasTenant;
+
+  const variant247 = buildTier1Variant(tenant247, emergencyTemplate);
+  const { client: client247, state: state247 } = createFakeSupabase({
+    tenantSiteConfig: {
+      tenant_id: tenant247.id,
+      client_selected_template_slug: "emergency",
+    },
+  });
+  await persistTier1Variant(tenant247.id, variant247, client247);
+
+  assert.equal(state247.variants[0]?.variant_label, "24/7 Response — Plumbing");
+  assert.match(
+    String(state247.variants[0]?.variant_rationale ?? ""),
+    /using the "24\/7 Response" template/,
+  );
+});
+
+test("buildTier1Variant + persistTier1Variant preserves entered Bento brands/responseMinutes/dispatchFee and leaves unentered fields empty", async () => {
+  const emergencyTemplate = getTemplate("emergency");
+
+  // 1. Full entered Bento values preserved across both persisted stores
+  const fullBentoTenant = {
+    ...tenant,
+    id: "00000000-0000-4000-8000-000000000111",
+    usp: "Dependable weekday plumbing across Lake County",
+    onboarding_data: {
+      operating_hours: "Mon-Fri 8AM-5PM",
+      service_area: "Lake County, IL",
+    },
+    brand_config: {
+      business_name: "Final Check Plumbing LLC",
+      selected_template_slug: "emergency",
+      bento_emergency: {
+        brands: ["Kohler", "Rheem"],
+        responseMinutes: 35,
+        dispatchFee: 65,
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const fullVariant = buildTier1Variant(fullBentoTenant, emergencyTemplate);
+  const { client, state } = createFakeSupabase({
+    tenantSiteConfig: {
+      tenant_id: fullBentoTenant.id,
+      client_selected_template_slug: "emergency",
+    },
+  });
+  await persistTier1Variant(fullBentoTenant.id, fullVariant, client);
+
+  const persistedSections = state.tenantSiteConfig
+    ?.active_sections_json as Array<{
+    section: string;
+    config?: Record<string, unknown>;
+  }>;
+  assert.deepEqual(state.variants[0]?.sections_json, persistedSections);
+
+  const fullBento = persistedSections.find(
+    (s) => s.section === "bento-emergency",
+  );
+  assert.deepEqual(fullBento?.config?.brands, ["Kohler", "Rheem"]);
+  assert.equal(fullBento?.config?.responseMinutes, 35);
+  assert.equal(fullBento?.config?.dispatchFee, 65);
+  assert.equal(fullBento?.config?.operatingHours, "Mon-Fri 8AM-5PM");
+  assert.equal(fullBento?.config?.serviceArea, "Lake County, IL");
+
+  // 2. Partial entered Bento: entered fields preserved ($0 dispatch fee included), unentered stays empty
+  const partialTenant = {
+    ...fullBentoTenant,
+    id: "00000000-0000-4000-8000-000000000112",
+    brand_config: {
+      business_name: "Final Check Plumbing LLC",
+      selected_template_slug: "emergency",
+      bento_emergency: {
+        brands: ["Moen"],
+        dispatchFee: 0,
+      },
+    },
+  } as unknown as WaasTenant;
+
+  const partialVariant = buildTier1Variant(partialTenant, emergencyTemplate);
+  const partialBento = partialVariant.sections.find(
+    (s) => s.section === "bento-emergency",
+  );
+  assert.deepEqual(partialBento?.config?.brands, ["Moen"]);
+  assert.equal(partialBento?.config?.dispatchFee, 0);
+  assert.equal(partialBento?.config?.responseMinutes, undefined);
+
+  // 3. No entered Bento fields: brands, responseMinutes, dispatchFee all stay empty
+  const emptyTenant = {
+    ...fullBentoTenant,
+    id: "00000000-0000-4000-8000-000000000113",
+    brand_config: {
+      business_name: "Final Check Plumbing LLC",
+      selected_template_slug: "emergency",
+    },
+  } as unknown as WaasTenant;
+
+  const emptyVariant = buildTier1Variant(emptyTenant, emergencyTemplate);
+  const emptyBento = emptyVariant.sections.find(
+    (s) => s.section === "bento-emergency",
+  );
+  assert.equal(emptyBento?.config?.brands, undefined);
+  assert.equal(emptyBento?.config?.responseMinutes, undefined);
+  assert.equal(emptyBento?.config?.dispatchFee, undefined);
 });

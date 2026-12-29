@@ -1,11 +1,24 @@
-import { stripUnverifiedReviewData } from "@/lib/waas/reviews";
-import type { GeneratedSiteVariant } from "@/lib/waas/types";
+import type { GeneratedSiteVariant, WaasTenant } from "@/lib/waas/types";
 import type {
   SectionConfig,
-  SectionId,
   SiteTemplate,
   SeoStrategy,
 } from "@/lib/waas/templates/types";
+import {
+  applyTenantContextToSections,
+  extractStoredBentoOperatingHours,
+  extractTenantSectionContext,
+  resolveTenantClaimAuthority,
+  type TenantClaimAuthority,
+  type TenantSectionContext,
+} from "@/lib/waas/templates/registry";
+import {
+  extractBentoConfigFromSections,
+  extractExistingBentoConfig,
+  gateVariantMetadataText,
+  sanitizeSections as sanitizeGeneratedSections,
+  type ExistingBentoConfig,
+} from "@/lib/waas/services/generate-site-content";
 import {
   getAdminClient,
   normalizeOrder,
@@ -23,7 +36,20 @@ function buildGeminiPrompt(
   profile: GenerationProfile,
   template: SiteTemplate,
   tier1: GeneratedSiteVariant,
+  claimAuthority: TenantClaimAuthority,
+  serviceAreaOverride?: string | null,
 ): string {
+  const { allow247, allowSameDay, effectiveOperatingHours } = claimAuthority;
+
+  const emergencyInstruction =
+    allow247 && allowSameDay
+      ? 'Use urgency language throughout: "fast", "24/7", "same-day". Every CTA must convey immediacy. Hero headline must include a strong availability signal.'
+      : allow247
+        ? 'Use urgency language throughout: "fast", "24/7", "urgent". Every CTA must convey immediacy without claiming same-day resolution unless explicitly stated. Hero headline must include a strong availability signal.'
+        : allowSameDay
+          ? 'Use urgency language throughout: "fast", "prompt", "same-day". Every CTA must convey immediacy without claiming 24/7 availability. Hero headline must include a strong availability signal.'
+          : 'Use urgency language throughout: "fast", "prompt", "priority". Every CTA must convey immediacy without claiming 24/7 or same-day availability. Hero headline must include a strong availability signal.';
+
   const strategyInstructions: Record<SeoStrategy, string> = {
     "local-service":
       'Weight "[City] [Trade]" keyword clusters throughout headlines and subheadlines. Ensure NAP-style information is present in the hero and about sections.',
@@ -31,8 +57,7 @@ function buildGeminiPrompt(
       "Emphasise credentials, certifications, years of experience, and E-E-A-T signals. Every section should reinforce expertise and trustworthiness.",
     "visual-portfolio":
       "Lead with project outcomes and visual language. Hero and services copy should invoke imagery of completed work and transformation.",
-    emergency:
-      'Use urgency language throughout: "fast", "24/7", "same-day". Every CTA must convey immediacy. Hero headline must include a strong availability signal.',
+    emergency: emergencyInstruction,
     consultative:
       "Use a consultative, educational tone. FAQ and How-It-Works sections must be detailed and step-oriented. Avoid salesy language.",
     conversion:
@@ -55,6 +80,13 @@ function buildGeminiPrompt(
     "Return ONLY valid JSON matching the input structure exactly — same keys, same section IDs.",
     "Do NOT add or remove sections. Do NOT change enabled/order values.",
     "Do NOT invent factual claims, certifications, or specific numbers unless they appear in the business inputs.",
+    "Never populate bento-emergency config.brands, config.responseMinutes, or config.dispatchFee unless explicitly provided by the business.",
+    !allow247
+      ? "Do NOT claim 24/7 availability, 24-hour service, day-and-night response, or any-time availability (even if the template is named '24/7 Response'). Use neutral emergency/urgent copy that respects the business's actual operating hours."
+      : "",
+    !allowSameDay
+      ? "Do NOT claim same-day resolution or same-day availability unless explicitly stated by the business."
+      : "",
     "",
     `SEO strategy: ${template.seo_strategy}`,
     strategyInstructions[template.seo_strategy],
@@ -63,7 +95,10 @@ function buildGeminiPrompt(
     `Business name: ${profile.businessName}`,
     `Trade: ${profile.trade}`,
     `Location: ${profile.location}`,
-    `Service area: ${profile.serviceArea}`,
+    `Service area: ${serviceAreaOverride || profile.serviceArea}`,
+    effectiveOperatingHours
+      ? `Operating hours: ${effectiveOperatingHours}`
+      : "",
     `Target audience: ${profile.targetAudience}`,
     `USP: ${profile.usp}`,
     `Tagline: ${profile.tagline || "none provided"}`,
@@ -80,51 +115,132 @@ function buildGeminiPrompt(
     .join("\n");
 }
 
-/**
- * AI output must never carry review data (fabricated reviews or ratings);
- * only owner-entered data from the editor is ever shown on a site.
- */
-function sanitizeSections(value: unknown): SectionConfig[] {
-  return stripUnverifiedReviewData(sanitizeSectionsRaw(value));
+function resolveTier2TenantContext(
+  profile: GenerationProfile | null,
+  tier1Sections: SectionConfig[] | null,
+  explicitTenantContext?: TenantSectionContext | null,
+): TenantSectionContext | undefined {
+  if (explicitTenantContext) return explicitTenantContext;
+  if (!profile) return undefined;
+
+  const profileRec = profile as unknown as Record<string, unknown>;
+  const locationTrimmed =
+    typeof profile.location === "string" ? profile.location.trim() : "";
+  const targetLocation =
+    locationTrimmed && locationTrimmed.toLowerCase() !== "your local area"
+      ? locationTrimmed
+      : null;
+
+  const areaTrimmed =
+    typeof profile.serviceArea === "string" ? profile.serviceArea.trim() : "";
+  const distinctServiceArea =
+    areaTrimmed &&
+    areaTrimmed.toLowerCase() !== "your local area" &&
+    areaTrimmed !== locationTrimmed
+      ? areaTrimmed
+      : null;
+
+  // Exclude SEO keyPhrases: only non-SEO tenant claim fields and authoritative
+  // operating hours may influence claim authority.
+  const extracted = extractTenantSectionContext({
+    operatingHours: profileRec.operatingHours,
+    operating_hours: profileRec.operating_hours,
+    businessHours: profileRec.businessHours,
+    business_hours: profileRec.business_hours,
+    hours: profileRec.hours,
+    serviceArea: distinctServiceArea,
+    targetLocation,
+    usp: profile.usp,
+    brand_config: {
+      tagline: profile.tagline,
+      content: {
+        usp: profile.usp,
+        primary_cta: profile.primaryCta,
+        about_narrative: profile.aboutNarrative,
+        value_propositions: profile.valuePropositions,
+      },
+    },
+  });
+
+  // Reconcile against Tier 1's stored non-legacy bento operatingHours fallback
+  // via the single shared claim-authority derivation.
+  const fallbackHours = extractStoredBentoOperatingHours(tier1Sections);
+  const authority = resolveTenantClaimAuthority(extracted, fallbackHours);
+  return {
+    ...extracted,
+    claims247: authority.allow247,
+    claimsSameDay: authority.allowSameDay,
+  };
 }
 
-function sanitizeSectionsRaw(value: unknown): SectionConfig[] {
-  if (!Array.isArray(value)) return [];
-  const allowed: SectionId[] = [
-    "hero",
-    "answer-first-aeo",
-    "bento-emergency",
-    "services",
-    "trust",
-    "financing",
-    "booking",
-    "reviews",
-    "about",
-    "faq",
-    "how-it-works",
-    "gallery",
-  ];
-  return value
-    .filter((row) => row && typeof row === "object")
-    .map((row) => row as Record<string, unknown>)
-    .filter(
-      (row) =>
-        typeof row.section === "string" &&
-        allowed.includes(row.section as SectionId),
-    )
-    .map((row, index) => ({
-      section: row.section as SectionId,
-      enabled: typeof row.enabled === "boolean" ? row.enabled : true,
-      order: typeof row.order === "number" ? row.order : index + 1,
-      config:
-        row.config && typeof row.config === "object"
-          ? (row.config as Record<string, unknown>)
-          : {},
-      content:
-        row.content && typeof row.content === "object"
-          ? (row.content as Record<string, unknown>)
-          : undefined,
-    }));
+export interface InitialSiteTier2Context {
+  tenantContext: TenantSectionContext;
+  existingBento: ExistingBentoConfig | null;
+}
+
+/**
+ * Build the Tier 2 tenant context and existing Bento config from the full
+ * `WaasTenant` record (plus Tier 1 sections fallback) using the exact same
+ * shared extractors (`extractTenantSectionContext` and
+ * `extractExistingBentoConfig`) as `generate-site-content.ts`, so initial-site
+ * Tier 2 enhancement and admin variant generation pass identical context for
+ * the same tenant.
+ */
+export function buildInitialSiteTier2Context(
+  tenant: WaasTenant,
+  tier1Sections?: SectionConfig[] | null,
+): InitialSiteTier2Context {
+  const tenantContext = extractTenantSectionContext(tenant);
+  const tenantBento = extractExistingBentoConfig(tenant);
+  const existingBento = tenantBento
+    ? extractExistingBentoConfig(tenant, {
+        existingBentoConfig: tenantBento,
+        existingSections: tier1Sections ?? null,
+      })
+    : extractBentoConfigFromSections(tier1Sections);
+  return {
+    tenantContext,
+    existingBento,
+  };
+}
+
+export interface SanitizeTier2Options {
+  tenantContext?: TenantSectionContext | null;
+  existingBento?: ExistingBentoConfig | null;
+  tier1Sections?: SectionConfig[] | null;
+  profile?: GenerationProfile | null;
+}
+
+/**
+ * Sanitize Tier 2 Gemini sections using the exact same shared sanitizer and
+ * claim-authority gating used by `generateSiteVariants`:
+ *   - Strips fabricated review data and AI-invented `bento-emergency`
+ *     `brands`, `responseMinutes`, `dispatchFee`, `operatingHours`, and
+ *     `serviceArea` unless backed by tenant-entered data (`existingBento`),
+ *     while preserving legitimate section config fields.
+ *   - Applies `applyTenantContextToSections` (which delegates to the shared
+ *     `resolveTenantClaimAuthority` derivation) so 24/7 and same-day claims
+ *     are neutralized unless authorized.
+ */
+export function sanitizeTier2Sections(
+  value: unknown,
+  options: SanitizeTier2Options = {},
+): SectionConfig[] {
+  const existingBento =
+    options.existingBento !== undefined
+      ? options.existingBento
+      : extractBentoConfigFromSections(options.tier1Sections);
+  const tenantContext = resolveTier2TenantContext(
+    options.profile ?? null,
+    options.tier1Sections ?? null,
+    options.tenantContext,
+  );
+  const sanitized = sanitizeGeneratedSections(value, existingBento);
+  return applyTenantContextToSections(
+    sanitized,
+    tenantContext,
+    existingBento?.operatingHours,
+  );
 }
 
 const OPTIONAL_TIER2_CONFIG_COLUMNS = new Set([
@@ -218,6 +334,8 @@ export async function runGeminiEnhancement(
   profile: GenerationProfile,
   template: SiteTemplate,
   supabaseClient?: SiteTemplateDbClient,
+  tenantContext?: TenantSectionContext,
+  existingBento?: ExistingBentoConfig | null,
 ): Promise<void> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return;
@@ -325,7 +443,27 @@ export async function runGeminiEnhancement(
         ? configSnap.client_selected_template_slug
         : null;
 
-    const prompt = buildGeminiPrompt(profile, template, tier1);
+    const resolvedExistingBento =
+      existingBento !== undefined
+        ? existingBento
+        : extractBentoConfigFromSections(tier1.sections);
+    const resolvedTenantContext = resolveTier2TenantContext(
+      profile,
+      tier1.sections,
+      tenantContext,
+    );
+    const claimAuthority = resolveTenantClaimAuthority(
+      resolvedTenantContext,
+      resolvedExistingBento?.operatingHours,
+    );
+
+    const prompt = buildGeminiPrompt(
+      profile,
+      template,
+      tier1,
+      claimAuthority,
+      resolvedTenantContext?.serviceArea,
+    );
 
     const response = await fetch(
       `${GEMINI_API_BASE}/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`,
@@ -366,7 +504,12 @@ export async function runGeminiEnhancement(
     const cleaned = text.trim().replace(/```json\n?|\n?```/g, "");
     const parsed = JSON.parse(cleaned) as Record<string, unknown>;
 
-    const enhancedSections = sanitizeSections(parsed.sections ?? parsed);
+    const enhancedSections = sanitizeTier2Sections(parsed.sections ?? parsed, {
+      tenantContext: resolvedTenantContext,
+      existingBento: resolvedExistingBento,
+      tier1Sections: tier1.sections,
+      profile,
+    });
     if (enhancedSections.length < 3) {
       throw new Error("Gemini returned fewer than 3 sections — discarding");
     }
@@ -420,18 +563,32 @@ export async function runGeminiEnhancement(
     const enhancedNow = new Date().toISOString();
     const normalizedEnhanced = normalizeOrder(enhancedSections);
 
+    const rawVariantLabel =
+      typeof parsed.variantLabel === "string" && parsed.variantLabel.trim()
+        ? parsed.variantLabel.trim()
+        : tier1.variantLabel;
+    const rawVariantRationale =
+      typeof parsed.variantRationale === "string" &&
+      parsed.variantRationale.trim()
+        ? parsed.variantRationale.trim()
+        : tier1.variantRationale;
+
     let variantUpdateQuery = supabase
       .from("tenant_site_variants")
       .update({
         sections_json: normalizedEnhanced,
-        variant_label:
-          typeof parsed.variantLabel === "string"
-            ? parsed.variantLabel
-            : tier1.variantLabel,
-        variant_rationale:
-          typeof parsed.variantRationale === "string"
-            ? parsed.variantRationale
-            : tier1.variantRationale,
+        variant_label: gateVariantMetadataText(
+          rawVariantLabel,
+          "heading",
+          claimAuthority.allow247,
+          claimAuthority.allowSameDay,
+        ),
+        variant_rationale: gateVariantMetadataText(
+          rawVariantRationale,
+          "body",
+          claimAuthority.allow247,
+          claimAuthority.allowSameDay,
+        ),
         generation_notes: "tier2_gemini",
         updated_at: enhancedNow,
       })

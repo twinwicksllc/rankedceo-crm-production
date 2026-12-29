@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildEditableFields } from "./editable-fields";
+import {
+  buildEditableFields,
+  getBentoConfigDefaults,
+  getSuggestedBentoBrands,
+} from "./editable-fields";
 import type { SectionConfig } from "@/lib/waas/templates/types";
 
 // ---------------------------------------------------------------------------
@@ -139,6 +143,79 @@ test("buildEditableFields serializes array config values (brands) as a comma-joi
   const brands = fields.find((f) => f.path === "sections[0].config.brands");
   assert.equal(brands?.kind, "string_list");
   assert.equal(brands?.value, "Kohler, Moen");
+});
+
+// ---------------------------------------------------------------------------
+// JOB-012: pack defaultBrands must never populate editable/stored brands
+// unless explicitly entered by the tenant, while remaining available as an
+// explicit suggestion source (JOB-007 / JOB-010).
+// ---------------------------------------------------------------------------
+
+test("JOB-012: buildEditableFields leaves brands empty for a plumber with no entered brands", () => {
+  const fields = buildEditableFields({
+    sections: [bentoSection()],
+    brandConfig: {
+      business_name: "Final Check Plumbing LLC",
+      operating_hours: "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+      service_area: "Gurnee and surrounding Lake County",
+    },
+    primaryTrade: "Plumbing",
+    operatingHours: "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+    serviceArea: "Gurnee and surrounding Lake County",
+    targetLocation: "Gurnee, IL",
+  });
+
+  const byPath = (path: string) => fields.find((f) => f.path === path);
+
+  assert.equal(
+    byPath("sections[0].config.brands")?.value,
+    "",
+    "pack defaultBrands must not pre-fill editable Brands Serviced",
+  );
+  assert.equal(byPath("sections[0].config.responseMinutes")?.value, "");
+  assert.equal(byPath("sections[0].config.dispatchFee")?.value, "");
+  assert.equal(
+    byPath("sections[0].config.operatingHours")?.value,
+    "Mon-Fri 8AM-5PM, Sat 9AM-1PM",
+  );
+  assert.equal(
+    byPath("sections[0].config.serviceArea")?.value,
+    "Gurnee and surrounding Lake County",
+  );
+
+  // Explicit suggestion helper still returns trade-correct plumber brands (JOB-007).
+  assert.deepEqual(getSuggestedBentoBrands("Plumbing"), [
+    "Kohler",
+    "Moen",
+    "Delta",
+    "Bradford White",
+  ]);
+  assert.equal(
+    getBentoConfigDefaults({ primaryTrade: "Plumbing" }).brands,
+    "",
+  );
+});
+
+test("JOB-012: buildEditableFields preserves tenant-entered brands for a plumber", () => {
+  const fieldsFromArray = buildEditableFields({
+    sections: [bentoSection({ brands: ["Kohler", "Moen"] })],
+    brandConfig: {},
+    primaryTrade: "Plumbing",
+  });
+  assert.equal(
+    fieldsFromArray.find((f) => f.path === "sections[0].config.brands")?.value,
+    "Kohler, Moen",
+  );
+
+  const fieldsFromCsv = buildEditableFields({
+    sections: [bentoSection({ brands: "Delta, Bradford White" })],
+    brandConfig: {},
+    primaryTrade: "Plumbing",
+  });
+  assert.equal(
+    fieldsFromCsv.find((f) => f.path === "sections[0].config.brands")?.value,
+    "Delta, Bradford White",
+  );
 });
 
 test("buildEditableFields does not surface config fields for disabled sections", () => {

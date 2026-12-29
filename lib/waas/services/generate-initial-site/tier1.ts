@@ -1,8 +1,14 @@
 import {
+  applyTenantContextToSections,
   findTemplateBySlug,
   getTemplate,
+  resolveTenantClaimAuthority,
   ALL_TEMPLATES,
 } from "@/lib/waas/templates/registry";
+import {
+  applyExistingBentoConfigToSections,
+  gateVariantMetadataText,
+} from "@/lib/waas/services/generate-site-content";
 import {
   ensureSiteTemplateRecord,
   extractSelectedTemplateSlugFromBrandConfig,
@@ -29,6 +35,7 @@ import {
   buildProcessContent,
   getStrategyDirectives,
 } from "./section-builders";
+import { buildInitialSiteTier2Context } from "./tier2";
 
 // ---------------------------------------------------------------------------
 // Tier 1 — Deterministic build
@@ -168,8 +175,8 @@ export function buildTier1Variant(
   });
 
   // Build label and rationale from template metadata (honest pre-AI Tier 1 state)
-  const variantLabel = `${template.name} — ${profile.trade}`;
-  const variantRationale = [
+  const rawVariantLabel = `${template.name} — ${profile.trade}`;
+  const rawVariantRationale = [
     `Deterministic starter build (Tier 1, pre-AI) using the "${template.name}" template (${template.seo_strategy} SEO strategy).`,
     template.mood ? `Aesthetic: ${template.mood}.` : "",
     `Tuned for ${profile.trade} businesses in ${profile.location}. AI copy polish runs after launch payment (Tier 2).`,
@@ -177,12 +184,48 @@ export function buildTier1Variant(
     .filter(Boolean)
     .join(" ");
 
+  // Apply tenant-entered Bento fields and gate Tier 1 sections + variant
+  // metadata through the same shared claim-authority derivation used by
+  // Tier 2 and variant generation BEFORE persistence so a business-hours
+  // tenant's first-persisted variant carries no ungated 24/7 or same-day
+  // assertions while preserving tenant-entered Bento values.
+  const orderedSections = normalizeOrder(sections);
+  const { tenantContext, existingBento } = buildInitialSiteTier2Context(
+    tenant,
+    orderedSections,
+  );
+  const sectionsWithExistingBento = applyExistingBentoConfigToSections(
+    orderedSections,
+    existingBento,
+  );
+  const gatedSections = applyTenantContextToSections(
+    sectionsWithExistingBento,
+    tenantContext,
+    existingBento?.operatingHours,
+  );
+  const { allow247, allowSameDay } = resolveTenantClaimAuthority(
+    tenantContext,
+    existingBento?.operatingHours,
+  );
+  const variantLabel = gateVariantMetadataText(
+    rawVariantLabel,
+    "heading",
+    allow247,
+    allowSameDay,
+  );
+  const variantRationale = gateVariantMetadataText(
+    rawVariantRationale,
+    "body",
+    allow247,
+    allowSameDay,
+  );
+
   return {
     variantIndex: TIER1_VARIANT_INDEX,
     variantLabel,
     variantRationale,
     templateSlug: template.slug,
-    sections: normalizeOrder(sections),
+    sections: gatedSections,
   };
 }
 

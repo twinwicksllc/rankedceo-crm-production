@@ -7,8 +7,13 @@
 
 import { revalidatePath } from "next/cache";
 import type { WaasTenant } from "@/lib/waas/types";
-import { generateSiteVariants } from "@/lib/waas/services/generate-site-content";
+import {
+  extractBentoConfigFromSections,
+  generateSiteVariants,
+  type ExistingVariantInput,
+} from "@/lib/waas/services/generate-site-content";
 import { resolveEffectiveSelectedTemplateSlug } from "@/lib/waas/templates/site-template-db";
+import type { SectionConfig } from "@/lib/waas/templates/types";
 import { getAdminClient, isMissingSchemaTable } from "./_shared";
 import type { ActionResult } from "./_shared";
 
@@ -22,10 +27,43 @@ interface GenerateVariantsDeps {
 
 interface SiteConfigTemplateRow {
   client_selected_template_slug?: string | null;
+  active_sections_json?: SectionConfig[] | null;
   site_templates?:
     | { slug?: string | null }
     | Array<{ slug?: string | null }>
     | null;
+}
+
+/**
+ * Combine stored sections from `tenant_site_config.active_sections_json`
+ * (primary source) and the tenant's currently selected variant in
+ * `tenant_site_variants` (fallback for in-progress client-editor Bento edits)
+ * into the `existing` input accepted by `generateSiteVariants`.
+ */
+export function buildExistingVariantInput(
+  activeSections: SectionConfig[] | null | undefined,
+  selectedVariantSections?: SectionConfig[] | null,
+): ExistingVariantInput {
+  const active =
+    Array.isArray(activeSections) && activeSections.length > 0
+      ? activeSections
+      : null;
+  const selected =
+    Array.isArray(selectedVariantSections) &&
+    selectedVariantSections.length > 0
+      ? selectedVariantSections
+      : null;
+
+  if (!active && !selected) return undefined;
+  if (active && !selected) return active;
+  if (!active && selected) return selected;
+
+  const activeBento = extractBentoConfigFromSections(active);
+  if (!activeBento) return selected;
+  return {
+    existingBentoConfig: activeBento,
+    existingSections: selected,
+  };
 }
 
 function safeRevalidatePath(path: string, type?: "layout" | "page"): void {
@@ -55,15 +93,17 @@ export async function generateAndStoreSiteVariantsUnguarded(
         error: tenantError?.message ?? "Tenant not found",
       };
 
-    // Resolve the tenant's current template selection from tenant_site_config
-    // (preferring an explicitly applied/selected template over stale
-    // onboarding brand_config.selected_template_slug).
+    // Resolve the tenant's current template selection and stored sections from
+    // tenant_site_config (preferring an explicitly applied/selected template
+    // over stale onboarding brand_config.selected_template_slug).
     let siteConfig: SiteConfigTemplateRow | null = null;
     let siteConfigError: { message?: string } | null = null;
     {
       const initial = await supabase
         .from("tenant_site_config")
-        .select("client_selected_template_slug, site_templates(slug)")
+        .select(
+          "client_selected_template_slug, active_sections_json, site_templates(slug)",
+        )
         .eq("tenant_id", tenantId)
         .maybeSingle();
       // Cast through unknown so both the primary query and the schema-gap
@@ -71,15 +111,35 @@ export async function generateAndStoreSiteVariantsUnguarded(
       siteConfig = initial.data as unknown as SiteConfigTemplateRow | null;
       siteConfigError = initial.error;
     }
+    let hasClientSlugColumn = true;
     if (
       siteConfigError &&
       /client_selected_template_slug/i.test(siteConfigError.message ?? "")
     ) {
+      hasClientSlugColumn = false;
       const retry = await supabase
         .from("tenant_site_config")
-        .select("site_templates(slug)")
+        .select("active_sections_json, site_templates(slug)")
         .eq("tenant_id", tenantId)
         .maybeSingle();
+      siteConfig = retry.data as unknown as SiteConfigTemplateRow | null;
+      siteConfigError = retry.error;
+    }
+    if (
+      siteConfigError &&
+      /active_sections_json/i.test(siteConfigError.message ?? "")
+    ) {
+      const retry = hasClientSlugColumn
+        ? await supabase
+            .from("tenant_site_config")
+            .select("client_selected_template_slug, site_templates(slug)")
+            .eq("tenant_id", tenantId)
+            .maybeSingle()
+        : await supabase
+            .from("tenant_site_config")
+            .select("site_templates(slug)")
+            .eq("tenant_id", tenantId)
+            .maybeSingle();
       siteConfig = retry.data as unknown as SiteConfigTemplateRow | null;
       siteConfigError = retry.error;
     }
@@ -94,10 +154,47 @@ export async function generateAndStoreSiteVariantsUnguarded(
       brandConfig: (tenant as WaasTenant).brand_config,
     });
 
+    const activeSections: SectionConfig[] | null = Array.isArray(
+      configRow?.active_sections_json,
+    )
+      ? configRow.active_sections_json
+      : null;
+
+    // Also inspect the currently selected variant (best-effort) so tenant
+    // Bento edits saved in the client editor survive regeneration even when
+    // active_sections_json has not yet been synced with those fields.
+    let selectedVariantSections: SectionConfig[] | null = null;
+    {
+      const { data: selectedVariantRow, error: selectedVariantError } =
+        await supabase
+          .from("tenant_site_variants")
+          .select("sections_json")
+          .eq("tenant_id", tenantId)
+          .eq("status", "selected")
+          .order("updated_at", { ascending: false })
+          .order("variant_index", { ascending: true })
+          .limit(1)
+          .maybeSingle();
+      if (!selectedVariantError && selectedVariantRow) {
+        const rawSections = (
+          selectedVariantRow as unknown as { sections_json?: unknown }
+        ).sections_json;
+        if (Array.isArray(rawSections)) {
+          selectedVariantSections = rawSections as SectionConfig[];
+        }
+      }
+    }
+
+    const existingInput = buildExistingVariantInput(
+      activeSections,
+      selectedVariantSections,
+    );
+
     const variants = await generateSiteVariants(
       tenant as WaasTenant,
       notes,
       selectedTemplateSlug,
+      existingInput,
     );
     const now = new Date().toISOString();
     const payload = variants.map((variant) => ({

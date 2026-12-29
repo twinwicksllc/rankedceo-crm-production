@@ -5,7 +5,7 @@ import {
   buildTier1Variant,
   persistTier1Variant,
 } from "./tier1";
-import { runGeminiEnhancement } from "./tier2";
+import { buildInitialSiteTier2Context, runGeminiEnhancement } from "./tier2";
 import { buildProfile } from "./profile";
 import { getAdminClient } from "./_shared";
 import { sendTenantNotification } from "@/lib/waas/services/notifications";
@@ -15,6 +15,10 @@ import { advanceFunnelStage } from "@/lib/waas/funnel";
 import { upsertTenantSiteConfigWithFallback } from "@/lib/waas/templates/site-template-db";
 
 export type { InitialSiteBuildResult } from "./types";
+export {
+  buildInitialSiteTier2Context,
+  type InitialSiteTier2Context,
+} from "./tier2";
 
 export async function generateInitialSiteFromTemplate(
   tenantId: string,
@@ -63,7 +67,19 @@ export async function generateInitialSiteFromTemplate(
     const profile = buildProfile(tenant);
     let tier2Promise: Promise<void> | undefined;
     if (tier2Dispatched) {
-      tier2Promise = runGeminiEnhancement(tenantId, tier1, profile, template)
+      const { tenantContext, existingBento } = buildInitialSiteTier2Context(
+        tenant,
+        tier1.sections,
+      );
+      tier2Promise = runGeminiEnhancement(
+        tenantId,
+        tier1,
+        profile,
+        template,
+        supabase,
+        tenantContext,
+        existingBento,
+      )
         .then(async () => {
           const { data: configRow, error: statusError } = await supabase
             .from("tenant_site_config")

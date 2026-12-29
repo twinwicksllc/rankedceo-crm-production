@@ -7,7 +7,7 @@ export const TRADE_SERVICES: Record<string, { icon: string; label: string }[]> =
     { icon: "🔧", label: "Pipe Repair & Replacement" },
     { icon: "🚿", label: "Water Heater Services" },
     { icon: "🏠", label: "Fixture Installation" },
-    { icon: "🚨", label: "24/7 Emergency Service" },
+    { icon: "🚨", label: "Emergency Service" },
     { icon: "🔍", label: "Leak Detection" },
   ],
   HVAC: [
@@ -16,7 +16,7 @@ export const TRADE_SERVICES: Record<string, { icon: string; label: string }[]> =
     { icon: "🌬️", label: "Air Quality & Filtration" },
     { icon: "🔧", label: "Maintenance Plans" },
     { icon: "🌡️", label: "Thermostat Upgrades" },
-    { icon: "🚨", label: "24/7 Emergency Service" },
+    { icon: "🚨", label: "Emergency Service" },
   ],
   Electrical: [
     { icon: "⚡", label: "Panel Upgrades" },
@@ -24,7 +24,7 @@ export const TRADE_SERVICES: Record<string, { icon: string; label: string }[]> =
     { icon: "🔌", label: "Outlet & Switch Repair" },
     { icon: "🏠", label: "Whole-Home Rewiring" },
     { icon: "🔋", label: "EV Charger Installation" },
-    { icon: "🚨", label: "24/7 Emergency Service" },
+    { icon: "🚨", label: "Emergency Service" },
   ],
   Roofing: [
     { icon: "🏠", label: "Roof Replacement" },
@@ -72,7 +72,7 @@ export const TRADE_SERVICES: Record<string, { icon: string; label: string }[]> =
     { icon: "💰", label: "Upfront Pricing" },
     { icon: "🛡️", label: "Licensed & Insured" },
     { icon: "📞", label: "Free Estimates" },
-    { icon: "🚨", label: "24/7 Availability" },
+    { icon: "🚨", label: "Urgent Service Support" },
   ],
 };
 

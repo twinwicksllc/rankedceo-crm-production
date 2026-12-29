@@ -123,7 +123,7 @@ export function buildProfile(tenant: WaasTenant): GenerationProfile {
       nonEmptyString(content.usp) ??
       "Trusted local service with fast response",
     tagline: nonEmptyString(brand.tagline) ?? "",
-    primaryCta: nonEmptyString(content.primary_cta) ?? "Book a Free Estimate",
+    primaryCta: nonEmptyString(content.primary_cta) ?? "Request Service",
     aboutNarrative:
       nonEmptyString(content.about_narrative) ??
       `${businessName} serves clients in ${location} with reliable ${trade.toLowerCase()} services.`,

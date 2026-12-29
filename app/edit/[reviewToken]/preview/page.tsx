@@ -11,6 +11,7 @@ import { ThemeProvider } from "@/components/waas/ThemeProvider";
 import { SiteHeader } from "@/components/waas/SiteHeader";
 import { SiteFooter } from "@/components/waas/SiteFooter";
 import {
+  applyTenantContextToSections,
   extractTenantSectionContext,
   getTemplate,
   resolveSections,
@@ -152,7 +153,10 @@ async function loadPreviewData(session: {
     ) {
       return {
         tenant,
-        sections: rowData.sections_json as SectionConfig[],
+        sections: applyTenantContextToSections(
+          rowData.sections_json as SectionConfig[],
+          tenantContext,
+        ),
         siteConfig: configRow,
       };
     }
@@ -205,7 +209,10 @@ async function loadPreviewData(session: {
     const variantSections = (variantRow as { sections_json?: unknown } | null)
       ?.sections_json;
     if (Array.isArray(variantSections) && variantSections.length > 0) {
-      sections = variantSections as SectionConfig[];
+      sections = applyTenantContextToSections(
+        variantSections as SectionConfig[],
+        tenantContext,
+      );
     }
   } else if (!sections) {
     const { data: selectedVariantRow } = await supabase
@@ -222,7 +229,10 @@ async function loadPreviewData(session: {
       selectedVariantRow as { sections_json?: unknown } | null
     )?.sections_json;
     if (Array.isArray(variantSections) && variantSections.length > 0) {
-      sections = variantSections as SectionConfig[];
+      sections = applyTenantContextToSections(
+        variantSections as SectionConfig[],
+        tenantContext,
+      );
     }
   }
 

@@ -679,7 +679,7 @@ function fieldsForReviews(
 
 // ---------------------------------------------------------------------------
 // Trade- and tenant-aware defaults for Bento Emergency config fields.
-// Never fabricates responseMinutes, dispatchFee, or cross-trade brands.
+// Never fabricates responseMinutes, dispatchFee, or brands.
 // ---------------------------------------------------------------------------
 
 export interface BentoConfigDefaultsContext {
@@ -688,6 +688,20 @@ export interface BentoConfigDefaultsContext {
   serviceArea?: string | null;
   targetLocation?: string | null;
   brandConfig?: BrandConfigLike;
+}
+
+/**
+ * Explicit trade-correct brand suggestions (JOB-007).
+ * Available as an opt-in suggestion source only — NEVER pre-filled into
+ * editable field values, persisted to stored config, or rendered unless
+ * explicitly entered by the tenant (JOB-010 / JOB-012).
+ */
+export function getSuggestedBentoBrands(
+  primaryTrade?: string | null,
+): string[] {
+  const trade = primaryTrade?.trim();
+  if (!trade) return [];
+  return [...(getContentPack(trade)?.defaultBrands ?? [])];
 }
 
 function firstNonEmptyString(
@@ -711,9 +725,6 @@ function formatBrandCityState(brand?: BrandConfigLike): string {
 export function getBentoConfigDefaults(
   context?: BentoConfigDefaultsContext,
 ): Record<string, string> {
-  const trade = context?.primaryTrade?.trim();
-  const packBrands = trade ? (getContentPack(trade)?.defaultBrands ?? []) : [];
-
   const brand = context?.brandConfig;
   const operatingHours = firstNonEmptyString(
     context?.operatingHours,
@@ -741,7 +752,7 @@ export function getBentoConfigDefaults(
     dispatchFee: "",
     operatingHours,
     serviceArea,
-    brands: packBrands.join(", "),
+    brands: "",
   };
 }
 

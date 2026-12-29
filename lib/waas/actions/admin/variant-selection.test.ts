@@ -575,6 +575,94 @@ test("r5070070340: generateAndStoreSiteVariants honors linked site_templates.slu
   }
 });
 
+test("r5079928876: generateAndStoreSiteVariants preserves stored bento-emergency values from active_sections_json and selected variant", async () => {
+  // 1. Primary path: tenant_site_config.active_sections_json holds tenant-entered
+  //    Bento config (brands, responseMinutes, dispatchFee, operatingHours, serviceArea).
+  const db = createInitialDbState();
+  db.siteConfig.active_sections_json = [
+    ...makeVariantSections("Old Active Default"),
+    {
+      id: "bento-1",
+      section: "bento-emergency",
+      enabled: true,
+      order: 4,
+      config: {
+        brands: ["Kohler", "Moen"],
+        responseMinutes: 30,
+        dispatchFee: 75,
+        operatingHours: "Mon-Fri 7AM-6PM",
+        serviceArea: "Austin and Travis County",
+      },
+      content: {},
+    },
+  ];
+  installFakePostgrest(db);
+
+  const res = await generateAndStoreSiteVariantsUnguarded(
+    TENANT_ID,
+    "Refresh copy",
+  );
+  assert.equal(res.success, true, res.error);
+  assert.equal(db.variants.length, 3);
+  for (const v of db.variants) {
+    const bento = v.sections_json.find((s) => s.section === "bento-emergency");
+    assert.ok(bento, `variant ${v.variant_index} must include bento-emergency`);
+    const cfg = bento.config as Record<string, unknown>;
+    assert.deepEqual(cfg.brands, ["Kohler", "Moen"]);
+    assert.equal(cfg.responseMinutes, 30);
+    assert.equal(cfg.dispatchFee, 75);
+    assert.equal(cfg.operatingHours, "Mon-Fri 7AM-6PM");
+    assert.equal(cfg.serviceArea, "Austin and Travis County");
+  }
+
+  // 2. Fallback path: active_sections_json lacks Bento fields while the tenant's
+  //    selected variant in tenant_site_variants carries client-edited Bento values.
+  const dbFallback = createInitialDbState();
+  dbFallback.variants[1].status = "selected";
+  dbFallback.variants[1].sections_json = [
+    ...makeVariantSections("Variant 2 Edited"),
+    {
+      id: "bento-selected",
+      section: "bento-emergency",
+      enabled: true,
+      order: 4,
+      config: {
+        brands: ["Bradford White", "Navien"],
+        responseMinutes: 25,
+        dispatchFee: 65,
+      },
+      content: {},
+    },
+  ];
+  installFakePostgrest(dbFallback);
+
+  const fallbackRes = await generateAndStoreSiteVariantsUnguarded(TENANT_ID);
+  assert.equal(fallbackRes.success, true, fallbackRes.error);
+  for (const v of dbFallback.variants) {
+    const bento = v.sections_json.find((s) => s.section === "bento-emergency");
+    assert.ok(bento);
+    const cfg = bento.config as Record<string, unknown>;
+    assert.deepEqual(cfg.brands, ["Bradford White", "Navien"]);
+    assert.equal(cfg.responseMinutes, 25);
+    assert.equal(cfg.dispatchFee, 65);
+  }
+
+  // 3. No stored Bento values -> regeneration must NOT fabricate optional values.
+  const dbFresh = createInitialDbState();
+  installFakePostgrest(dbFresh);
+
+  const freshRes = await generateAndStoreSiteVariantsUnguarded(TENANT_ID);
+  assert.equal(freshRes.success, true, freshRes.error);
+  for (const v of dbFresh.variants) {
+    const bento = v.sections_json.find((s) => s.section === "bento-emergency");
+    assert.ok(bento);
+    const cfg = bento.config as Record<string, unknown>;
+    assert.equal(cfg.brands, undefined);
+    assert.equal(cfg.responseMinutes, undefined);
+    assert.equal(cfg.dispatchFee, undefined);
+  }
+});
+
 test("r5070069953: site-settings.ts applyTemplate updates tenant_site_config without mutating or retagging tenant_site_variants", async () => {
   const db = createInitialDbState();
   db.variants[1].status = "selected";
