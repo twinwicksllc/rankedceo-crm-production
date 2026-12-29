@@ -60,7 +60,7 @@ steps:
     persona: enduser
     severity: warning
     description: "Task 7 — Launch journey widget is visible on overview tab"
-    selector: '[aria-label="Website launch progress"], [data-testid="overview-tab-content"] h2'
+    selector: '[aria-label="Website launch progress"], [data-testid="overview-tab-content"] h2:has-text("Launch Journey")'
     timeout_ms: 10000
     intent: >
       Task 7 added the \"Your Launch Journey\" SLA timeline to the overview tab.
@@ -72,7 +72,7 @@ steps:
     persona: enduser
     severity: warning
     description: "Task 7 — Status strip heading uses plain English (not jargon)"
-    selector: '[data-testid="overview-tab-content"] h2, [aria-label="Website launch progress"] h2'
+    selector: '[data-testid="overview-tab-content"] h2:has-text("Launch Journey"), [aria-label="Website launch progress"] h2'
     contains: Journey
     timeout_ms: 8000
     intent: >

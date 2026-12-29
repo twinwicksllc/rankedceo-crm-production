@@ -322,15 +322,16 @@ steps:
     persona: client
     severity: critical
     description: Onboarding success screen renders after submission
-    # OnboardingSuccess renders with confetti and a heading containing the
-    # business name. It also renders a portal link if reviewToken is available.
-    selector: '[data-testid="onboarding-success"], h1:has-text("submitted"), h1:has-text("Success"), h2:has-text("submitted"), h2:has-text("What happens"), p:has-text("review")'
+    # OnboardingSuccess renders with confetti and the heading "You're in! 🎉",
+    # followed by a "What happens next" checklist. It has no root data-testid.
+    selector: 'h1:has-text("You''re in!")'
     timeout_ms: 30000
     intent: >
       After handleStep5Submit sets completed=true, OnboardingFlow renders
       <OnboardingSuccess>. This component shows a confirmation heading,
-      a 4-step timeline (email sent / review / build / live), and optionally
-      a "View Your Portal" link when reviewToken is available.
+      a 4-step checklist (email sent or answers saved / starter build being
+      prepared / preview in portal / team polishes and launches), and optionally
+      an "Open My Portal" link when reviewToken is available.
       A timeout here means the step 5 save is taking too long or the success
       component crashed.
 
@@ -338,7 +339,7 @@ steps:
     type: wait_for
     persona: client
     severity: warning
-    description: Portal link (View Your Portal) is visible on success screen
+    description: Portal link (Open My Portal) is visible on success screen
     # OnboardingSuccess renders a link to /edit/[reviewToken] when reviewToken != null
     selector: 'a[href*="/edit/"], button:has-text("portal"), a:has-text("portal"), a:has-text("Portal")'
     timeout_ms: 10000
