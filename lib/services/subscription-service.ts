@@ -13,6 +13,29 @@ import Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
 import { createAdminClient } from "@/lib/supabase/admin";
 
+function appendCheckoutSessionId(successUrl: string): string {
+  const param = "session_id={CHECKOUT_SESSION_ID}";
+  try {
+    const parsed = new URL(successUrl);
+    // Assign `search` directly rather than using searchParams.set:
+    // URLSearchParams percent-encodes `{` and `}`, which prevents Stripe from
+    // substituting `{CHECKOUT_SESSION_ID}`.
+    const existing = parsed.search.replace(/^\?/, "").replace(/&+$/, "");
+    parsed.search = existing ? `${existing}&${param}` : param;
+    return parsed.toString();
+  } catch {
+    const hashIndex = successUrl.indexOf("#");
+    const base = hashIndex === -1 ? successUrl : successUrl.slice(0, hashIndex);
+    const hash = hashIndex === -1 ? "" : successUrl.slice(hashIndex);
+    const sep = base.includes("?")
+      ? base.endsWith("?") || base.endsWith("&")
+        ? ""
+        : "&"
+      : "?";
+    return `${base}${sep}${param}${hash}`;
+  }
+}
+
 export class SubscriptionService {
   private supabase = createAdminClient();
 
@@ -110,7 +133,7 @@ export class SubscriptionService {
       customer: customerId,
       mode: "subscription",
       line_items: [{ price: priceId, quantity: 1 }],
-      success_url: `${successUrl}?session_id={CHECKOUT_SESSION_ID}`,
+      success_url: appendCheckoutSessionId(successUrl),
       cancel_url: cancelUrl,
       allow_promotion_codes: true,
       billing_address_collection: "required",
